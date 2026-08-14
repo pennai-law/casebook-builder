@@ -22,6 +22,13 @@ casebook --version
 casebook build path/to/manifest.yaml
 ```
 
+On a PEP 668 "externally managed" Python (e.g. Homebrew's), `pip install -e .`
+into the system interpreter will refuse to run. Install into a virtualenv
+instead (`python3 -m venv .venv && .venv/bin/pip install -e .`), or, if
+running `python3 -m casebook.cli ...` directly without installing, set
+`PYTHONPATH` to the repo root first — otherwise `casebook` is not importable
+from outside it and every invocation fails with `ModuleNotFoundError`.
+
 `casebook` is currently a skeleton: the `fetch`, `assemble`, `verify`,
 `render`, and `build` subcommands are stubbed and print
 `"<command>: not implemented yet"` until later work fills them in.

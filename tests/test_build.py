@@ -3,7 +3,7 @@ import json
 import pytest
 import yaml
 
-from casebook.build import UnitError, build_unit, load_unit
+from casebook.build import UnitError, build_unit, default_out_dir, load_unit
 
 RAW = (
     "Justice NELSON delivered the opinion of the court.\n"
@@ -112,3 +112,24 @@ def test_load_unit_rejects_manifest_missing_required_field(tmp_path):
     unit_path.write_text(yaml.safe_dump({"id": "x", "title": "X", "components": []}))
     with pytest.raises(UnitError):
         load_unit(unit_path)
+
+
+def test_build_unit_defaults_output_and_timing_log_to_content_dir_not_cwd(tmp_path, monkeypatch):
+    content_dir = tmp_path / "content"
+    content_dir.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    case = _write_case_component(content_dir)
+    unit_path = _write_unit(content_dir, [case])
+
+    exit_code, findings, pdf_path = build_unit(unit_path)  # no out_dir, no timing_log
+
+    assert exit_code == 0
+    assert pdf_path == content_dir / "build" / "part00.pdf"
+    assert pdf_path.exists()
+    assert (content_dir / "build" / "timings.jsonl").exists()
+    # nothing was written beside the process's cwd
+    assert not (elsewhere / "build").exists()
+    assert default_out_dir(unit_path) == content_dir.resolve() / "build"

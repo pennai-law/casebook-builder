@@ -116,3 +116,22 @@ def test_build_command_prints_timing_table_even_on_the_exception_path(tmp_path, 
     assert rc != 0
     assert "build failed" in captured.out
     assert "load:" in captured.out
+
+
+def test_build_command_defaults_output_to_content_dir_when_run_from_elsewhere(tmp_path, monkeypatch, capsys):
+    content_dir = tmp_path / "content"
+    content_dir.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    unit_path = _write_unit(content_dir)
+
+    rc = main(["build", str(unit_path)])  # no --out
+    captured = capsys.readouterr()
+
+    assert rc == 0
+    expected_pdf = content_dir.resolve() / "build" / "part00.pdf"
+    assert expected_pdf.exists()
+    assert str(expected_pdf) in captured.out
+    assert not (elsewhere / "build").exists()

@@ -6,7 +6,7 @@ import argparse
 from pathlib import Path
 
 from casebook import __version__
-from casebook.build import UnitError, build_unit
+from casebook.build import UnitError, build_unit, default_out_dir
 from casebook.specs import SpecError
 from casebook.timing import summarise
 
@@ -40,12 +40,22 @@ def _print_timing_summary(timing_log: Path) -> None:
 def _run_build(args: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="casebook build")
     parser.add_argument("unit", type=Path, help="path to the unit manifest (YAML)")
-    parser.add_argument("--out", type=Path, default=Path("build"), help="output directory for the rendered PDF")
+    parser.add_argument(
+        "--out", type=Path, default=None,
+        help="output directory for the rendered PDF (default: <content dir>/build)",
+    )
     opts = parser.parse_args(args)
-    timing_log = opts.out / "timings.jsonl"
+
+    # A build must be self-contained relative to its manifest, not the
+    # operator's cwd -- default the output directory (and, inside it, the
+    # timing log) to sit beside the content. `summarise()` below reads this
+    # same `timing_log`, so the printed table always reflects this run's
+    # location rather than some unrelated file at a default path.
+    out_dir = opts.out if opts.out is not None else default_out_dir(opts.unit)
+    timing_log = out_dir / "timings.jsonl"
 
     try:
-        exit_code, findings, pdf_path = build_unit(opts.unit, opts.out, timing_log=timing_log)
+        exit_code, findings, pdf_path = build_unit(opts.unit, out_dir, timing_log=timing_log)
     except (UnitError, SpecError, OSError) as exc:
         print(f"build failed: {exc}")
         _print_timing_summary(timing_log)
@@ -55,7 +65,7 @@ def _run_build(args: list[str]) -> int:
         print(f"[{finding.severity}] {finding.check}: {finding.message}")
 
     if pdf_path is not None:
-        print(f"built {pdf_path}")
+        print(f"built {pdf_path.resolve()}")
     else:
         print("build stopped before rendering (see errors above)")
 

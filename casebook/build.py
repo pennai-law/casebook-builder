@@ -39,6 +39,15 @@ def _unit_schema() -> dict:
     return json.loads(UNIT_SCHEMA_PATH.read_text())
 
 
+def default_out_dir(unit_path: Path) -> Path:
+    """Default build output directory: alongside the manifest, not wherever
+    the process happens to be running from. A build must be self-contained
+    relative to its content -- `casebook build` invoked from an unrelated
+    cwd must still put the PDF and timing log under the content tree, not
+    scattered beside wherever the operator's shell happened to be standing."""
+    return Path(unit_path).resolve().parent / "build"
+
+
 def load_unit(path: Path) -> dict:
     unit = yaml.safe_load(Path(path).read_text())
     validator = jsonschema.Draft202012Validator(_unit_schema())
@@ -53,17 +62,24 @@ def load_unit(path: Path) -> dict:
 
 
 def build_unit(
-    unit_path: Path, out_dir: Path, timing_log: Path | None = None
+    unit_path: Path, out_dir: Path | None = None, timing_log: Path | None = None
 ) -> tuple[int, list[Finding], Path | None]:
     """Build one unit end to end.
+
+    `out_dir` defaults to `default_out_dir(unit_path)` (content-relative,
+    not cwd-relative) when not given. `timing_log` defaults to
+    `out_dir / "timings.jsonl"` -- inside whichever `out_dir` is actually in
+    effect, so a build's timing log always lives with its own output.
 
     Returns (exit_code, findings, pdf_path). `pdf_path` is None when the
     build stopped before rendering (an error-severity finding surfaced by
     the pre-render verification). `exit_code` is 0 unless at least one
     finding is `error` severity -- warnings never fail a build.
     """
-    unit_path = Path(unit_path)
+    unit_path = Path(unit_path).resolve()
     content_dir = unit_path.parent
+    out_dir = Path(out_dir) if out_dir is not None else default_out_dir(unit_path)
+    timing_log = Path(timing_log) if timing_log is not None else out_dir / "timings.jsonl"
 
     # The unit id -- the identifier every later stage is timed under -- only
     # exists once the manifest has been loaded and validated, so this first
