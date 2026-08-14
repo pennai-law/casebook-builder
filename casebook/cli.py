@@ -3,15 +3,25 @@
 from __future__ import annotations
 
 import argparse
+import sys
 import uuid
 from pathlib import Path
 
 from casebook import __version__
+from casebook.assemble import AnchorError
 from casebook.build import UnitError, build_unit, default_out_dir
-from casebook.specs import SpecError
+from casebook.preview import render_preview
+from casebook.specs import SpecError, load_spec
 from casebook.timing import summarise
 
-COMMANDS = ("fetch", "assemble", "verify", "render", "build")
+COMMANDS = ("fetch", "assemble", "verify", "render", "build", "preview")
+
+# Errors that mean "the operator's input is wrong", as opposed to a bug in
+# the engine. AnchorError belongs here: a spec anchor that no longer matches
+# the raw text is the commonest real authoring error there is, and because
+# it is a plain ValueError it used to escape as a raw traceback and skip the
+# timing summary.
+INPUT_ERRORS = (UnitError, SpecError, AnchorError, OSError)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -76,7 +86,7 @@ def _run_build(args: list[str]) -> int:
         exit_code, findings, pdf_path = build_unit(
             opts.unit, out_dir, timing_log=timing_log, run_id=run_id
         )
-    except (UnitError, SpecError, OSError) as exc:
+    except INPUT_ERRORS as exc:
         print(f"build failed: {exc}")
         _print_timing_summary(timing_log, run_id)
         return 1
@@ -94,6 +104,35 @@ def _run_build(args: list[str]) -> int:
     return exit_code
 
 
+def _run_preview(args: list[str]) -> int:
+    """Write the human-review preview for one case.
+
+    The preview is the project's human review gate, and until now no CLI
+    command produced one.
+    """
+    parser = argparse.ArgumentParser(prog="casebook preview")
+    parser.add_argument("spec", type=Path, help="path to the case extraction spec (JSON)")
+    parser.add_argument("raw", type=Path, help="path to the raw opinion text")
+    parser.add_argument(
+        "--out", type=Path, default=None,
+        help="where to write the preview (default: <spec dir>/<spec stem>.preview.md)",
+    )
+    opts = parser.parse_args(args)
+
+    out_path = opts.out or opts.spec.parent / f"{opts.spec.stem}.preview.md"
+    try:
+        spec = load_spec(opts.spec)
+        text = render_preview(spec, opts.raw.read_text())
+    except INPUT_ERRORS as exc:
+        print(f"preview failed: {exc}", file=sys.stderr)
+        return 1
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(text)
+    print(f"wrote {out_path.resolve()}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     try:
@@ -108,8 +147,18 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if opts.command == "build":
         return _run_build(opts.args)
-    print(f"{opts.command}: not implemented yet")
-    return 0
+    if opts.command == "preview":
+        return _run_preview(opts.args)
+    # An unimplemented command must fail. `casebook verify anything` exiting
+    # 0 is the one direction a verification tool can never take: a CI step
+    # or a script calling a subcommand this build does not have would read
+    # the success and conclude the document was verified.
+    print(
+        f"{opts.command}: not implemented in this build; "
+        f"implemented commands are: build, preview",
+        file=sys.stderr,
+    )
+    return 2
 
 
 if __name__ == "__main__":

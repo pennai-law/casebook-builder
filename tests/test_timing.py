@@ -2,6 +2,8 @@ import json
 import time
 from pathlib import Path
 
+import pytest
+
 from casebook.timing import stage, summarise
 
 
@@ -64,3 +66,13 @@ def test_summarise_can_scope_to_a_single_run_id(tmp_path):
     lifetime = summarise(log)
     assert lifetime["assemble"]["count"] == 2
     assert lifetime["render"]["count"] == 1
+
+
+def test_log_path_is_required_so_no_call_can_fall_back_to_the_cwd():
+    """`DEFAULT_LOG` was cwd-relative. It was unreachable only because every
+    caller passed a path -- now it cannot come back."""
+    with pytest.raises(TypeError):
+        with stage("assemble", "part00"):
+            pass
+    with pytest.raises(TypeError):
+        summarise()

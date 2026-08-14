@@ -153,18 +153,6 @@ def build_styles() -> dict[str, ParagraphStyle]:
             textColor=MUTED,
             alignment=TA_LEFT,
         ),
-        "topic_kicker": ParagraphStyle(
-            "TopicKicker",
-            parent=base["Normal"],
-            fontName="Helvetica-Bold",
-            fontSize=8,
-            leading=10,
-            tracking=1.2,
-            textColor=ACCENT,
-            alignment=TA_LEFT,
-            spaceAfter=9,
-            keepWithNext=True,
-        ),
         "topic": ParagraphStyle(
             "Topic",
             parent=base["Normal"],
@@ -189,20 +177,6 @@ def build_styles() -> dict[str, ParagraphStyle]:
             keepWithNext=True,
             allowWidows=0,
             allowOrphans=0,
-        ),
-        "notes": ParagraphStyle(
-            "Notes",
-            parent=base["Normal"],
-            fontName="Helvetica-Bold",
-            fontSize=10.5,
-            leading=13,
-            tracking=0.45,
-            textColor=colors.white,
-            backColor=ACCENT,
-            borderPadding=(6, 8, 6, 8),
-            spaceBefore=11,
-            spaceAfter=13,
-            keepWithNext=True,
         ),
         "doctrine": ParagraphStyle(
             "Doctrine",
@@ -239,19 +213,6 @@ def build_styles() -> dict[str, ParagraphStyle]:
             alignment=TA_LEFT,
             spaceBefore=10,
             spaceAfter=5,
-            keepWithNext=True,
-        ),
-        "discussion": ParagraphStyle(
-            "Discussion",
-            parent=base["Normal"],
-            fontName="Helvetica-Bold",
-            fontSize=8.6,
-            leading=11,
-            tracking=0.25,
-            textColor=ACCENT_DARK,
-            alignment=TA_LEFT,
-            spaceBefore=9,
-            spaceAfter=6,
             keepWithNext=True,
         ),
         "body": ParagraphStyle(
@@ -512,16 +473,21 @@ def title_page_story(title: str, version: str) -> list[Flowable]:
 
 
 def topic_story(raw_title: str) -> list[Flowable]:
-    match = re.match(r"([A-Z])\.\s*(.*)", raw_title)
-    if match:
-        letter, title = match.groups()
-        kicker = f"TOPIC {letter}"
-    else:
-        kicker, title = "TOPIC", raw_title
+    """Typeset a level-1 heading.
+
+    The heading text is whatever the markdown says, typeset whole. This used
+    to synthesise the literal word "TOPIC" above it as a kicker -- and, for a
+    heading like "# A. Foo", "TOPIC A", stripping the "A." off the title on
+    the way through. Both are conventions inherited from a different course:
+    the engine is course-agnostic, no manifest field asks for a kicker, and
+    a renderer that deletes part of an author's heading is worse than one
+    that does not. Note the second-order effect of the strip: "A." vanished
+    from the page while remaining in the markdown, which verify_pdf's
+    content-loss check is entitled to flag.
+    """
     return [
         Spacer(1, 0.42 * inch),
-        Paragraph(kicker, STYLES["topic_kicker"]),
-        Paragraph(inline_markdown(title), STYLES["topic"]),
+        Paragraph(inline_markdown(raw_title), STYLES["topic"]),
         TopicRule(),
     ]
 
@@ -538,7 +504,6 @@ def is_source(line: str) -> bool:
 def build_story(markdown_text: str, base_dir: Path | None = None) -> list[Flowable]:
     lines = markdown_text.splitlines()
     story: list[Flowable] = []
-    current_section = "body"
     index = 0
     base_dir = Path(base_dir) if base_dir is not None else Path.cwd()
 
@@ -611,38 +576,32 @@ def build_story(markdown_text: str, base_dir: Path | None = None) -> list[Flowab
             index += 1
             continue
 
+        # Headings render by LEVEL, uniformly. There used to be a second
+        # axis: `## Notes and Questions.` (trailing period required) got a
+        # banner style and put the renderer into a "notes" mode that changed
+        # how the next `###` was typeset, and `#### Discussion Questions`
+        # got its own style. Those are conventions of one particular course,
+        # matched by exact string, in an engine whose whole premise is that
+        # nothing course-specific lives in `casebook/`. A manifest field to
+        # configure them would only relocate the problem, since nothing
+        # actually asks for them.
         if stripped.startswith("# "):
-            current_section = "body"
             story.extend(topic_story(stripped[2:].strip()))
             index += 1
             continue
 
         if stripped.startswith("## "):
-            heading = stripped[3:].strip()
-            if heading == "Notes and Questions.":
-                current_section = "notes"
-                story.append(Paragraph(heading, STYLES["notes"]))
-            else:
-                current_section = "case"
-                story.append(paragraph(heading, STYLES["case"]))
+            story.append(paragraph(stripped[3:].strip(), STYLES["case"]))
             index += 1
             continue
 
         if stripped.startswith("### "):
-            heading = stripped[4:].strip()
-            if current_section == "notes":
-                story.append(paragraph(heading, STYLES["squib"]))
-            else:
-                story.append(paragraph(heading.upper(), STYLES["subhead"]))
+            story.append(paragraph(stripped[4:].strip(), STYLES["squib"]))
             index += 1
             continue
 
         if stripped.startswith("#### "):
-            heading = stripped[5:].strip()
-            if heading == "Discussion Questions":
-                story.append(Paragraph(heading.upper(), STYLES["discussion"]))
-            else:
-                story.append(paragraph(heading.upper(), STYLES["subhead"]))
+            story.append(paragraph(stripped[5:].strip().upper(), STYLES["subhead"]))
             index += 1
             continue
 

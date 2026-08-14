@@ -184,3 +184,63 @@ def test_fence_with_empty_body_does_not_crash(tmp_path):
     md = "# Part 0\n\n:::statute empty section\n:::\n"
     out = render_pdf(md, tmp_path / "u.pdf", title="Part 0", version="v1")
     assert out.exists()
+
+
+# --- course-agnostic headings (Major 8) -------------------------------------
+
+HEADINGS = """# A. The Origins of the Nonobviousness Requirement
+
+## Notes and Questions.
+
+### A follow-up note
+
+#### Discussion Questions
+
+Body text after the headings.
+"""
+
+
+def test_no_synthesised_topic_kicker_and_no_letter_stripped_from_the_title(tmp_path):
+    """The renderer used to print the literal word "TOPIC" above a level-1
+    heading -- "TOPIC A" for "# A. Foo" -- and drop the "A." from the title
+    on the way through. Both are conventions of a different course, and the
+    strip silently deleted authored text from the page."""
+    out = render_pdf(HEADINGS, tmp_path / "u.pdf", title="Part 0", version="v1")
+    doc = fitz.open(out)
+    text = "".join(page.get_text() for page in doc)
+    doc.close()
+    flat = re.sub(r"\s+", " ", text)
+
+    assert "TOPIC" not in flat
+    assert "A. The Origins of the Nonobviousness Requirement" in flat
+
+
+def test_headings_render_by_level_not_by_matching_their_text(tmp_path):
+    """`## Notes and Questions.` (trailing period required) and
+    `#### Discussion Questions` used to be matched by exact string. A
+    heading that says something else must now be typeset the same way as
+    one that says those things."""
+    from casebook.render import STYLES, build_story
+
+    matched = build_story(HEADINGS)
+    renamed = build_story(
+        HEADINGS.replace("Notes and Questions.", "Problems")
+        .replace("Discussion Questions", "Questions for Discussion")
+    )
+
+    def styles(story):
+        return [f.style.name for f in story if hasattr(f, "style")]
+
+    assert styles(matched) == styles(renamed)
+    # and the level-3 heading is no longer typeset differently depending on
+    # what the level-2 heading above it happened to say
+    assert STYLES["squib"].name in styles(matched)
+
+
+def test_every_heading_survives_the_content_loss_check(tmp_path):
+    """The dropped "A." was exactly the kind of loss verify_pdf exists to
+    catch -- text present in the markdown and absent from the page."""
+    from casebook.verify import verify_pdf
+
+    out = render_pdf(HEADINGS, tmp_path / "u.pdf", title="Part 0", version="v1")
+    assert verify_pdf(out, HEADINGS) == []

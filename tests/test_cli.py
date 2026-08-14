@@ -195,3 +195,123 @@ def test_build_command_run_summary_is_this_run_only_and_surfaces_a_prior_failure
     # the lifetime view is the one place build 3 (itself clean) still shows
     # build 2's failure -- 3 total 'load' runs (one per build), one failed.
     assert any("load: 3 run(s)" in l and "1 FAILED" in l for l in lifetime_3)
+
+
+# --- unimplemented subcommands (Major 4) ------------------------------------
+
+
+@pytest.mark.parametrize("command", ["fetch", "assemble", "verify", "render"])
+def test_unimplemented_subcommands_fail_loudly(command, capsys):
+    """`casebook verify anything` used to print a note and exit 0. In a
+    verification tool that is the one direction that must never fail open."""
+    rc = main([command, "anything"])
+    captured = capsys.readouterr()
+    assert rc != 0
+    assert "not implemented" in captured.err
+    assert captured.out == ""
+
+
+# --- AnchorError at the CLI boundary (Major 5) ------------------------------
+
+
+def test_bad_anchor_is_reported_not_traced(tmp_path, capsys):
+    """AnchorError is a plain ValueError, so it escaped the CLI's handler as
+    a raw traceback and skipped the timing summary -- for the commonest real
+    authoring error there is."""
+    spec = dict(SPEC)
+    spec["blocks"] = [{"type": "keep", "start": "NOT IN THE DOCUMENT",
+                       "end": "doorknobs."}]
+    (tmp_path / "spec.json").write_text(json.dumps(spec))
+    (tmp_path / "raw.txt").write_text(RAW)
+    unit = {
+        "id": "part00", "title": "Part 0", "version": "v1",
+        "components": [{"kind": "case", "path": "spec.json", "raw": "raw.txt",
+                        "rights": "judicial-opinion"}],
+    }
+    unit_path = tmp_path / "unit.yaml"
+    unit_path.write_text(yaml.safe_dump(unit))
+
+    rc = main(["build", str(unit_path), "--out", str(tmp_path / "out")])
+    captured = capsys.readouterr()
+
+    assert rc != 0
+    assert "build failed" in captured.out
+    assert "NOT IN THE DOCUMENT" in captured.out
+    # the timing summary is still printed, as on every other failure path
+    assert "this run (" in captured.out
+
+
+# --- the preview subcommand (Major 7) ---------------------------------------
+
+
+PREVIEW_RAW = (
+    "Justice NELSON delivered the opinion of the court.\n"
+    "\n"
+    "The suit was brought against the defendants for infringement.\n"
+    "\n"
+    "The judgment is affirmed.\n"
+)
+
+PREVIEW_SPEC = {
+    "id": "hotchkiss",
+    "case_name": "Hotchkiss v. Greenwood",
+    "citation": "52 U.S. 248",
+    "source": {"provider": "cap", "retrieved": "2026-08-14",
+               "rights": "judicial-opinion"},
+    "status": "draft",
+    "blocks": [
+        {"type": "heading", "level": 1, "text": "Hotchkiss v. Greenwood"},
+        {"type": "keep", "start": "Justice NELSON", "end": "of the court."},
+        {"type": "omit", "start": "The suit", "end": "infringement.",
+         "notice": "ellipsis"},
+        {"type": "insert", "class": "editorial", "text": "the patentee"},
+        {"type": "keep", "start": "The judgment", "end": "affirmed."},
+    ],
+}
+
+
+def _write_preview_inputs(tmp_path):
+    (tmp_path / "case.json").write_text(json.dumps(PREVIEW_SPEC))
+    (tmp_path / "raw.md").write_text(PREVIEW_RAW)
+    return tmp_path / "case.json", tmp_path / "raw.md"
+
+
+def test_preview_command_writes_a_preview(tmp_path, capsys):
+    spec_path, raw_path = _write_preview_inputs(tmp_path)
+    out = tmp_path / "preview.md"
+
+    rc = main(["preview", str(spec_path), str(raw_path), "--out", str(out)])
+    captured = capsys.readouterr()
+
+    assert rc == 0
+    assert out.exists()
+    assert str(out.resolve()) in captured.out
+    text = out.read_text()
+    # omitted source struck...
+    assert "~~The suit was brought against the defendants for infringement.~~" in text
+    # ...and the editorial content the preview used to drop silently, marked
+    # as editorial rather than passed off as source
+    assert "{++# Hotchkiss v. Greenwood++}" in text
+    assert "{++[the patentee]++}" in text
+
+
+def test_preview_command_defaults_its_output_beside_the_spec(tmp_path):
+    spec_path, raw_path = _write_preview_inputs(tmp_path)
+    rc = main(["preview", str(spec_path), str(raw_path)])
+    assert rc == 0
+    assert (tmp_path / "case.preview.md").exists()
+
+
+def test_preview_command_reports_a_bad_anchor_on_stderr(tmp_path, capsys):
+    spec = dict(PREVIEW_SPEC)
+    spec["blocks"] = [{"type": "keep", "start": "NOT IN THE DOCUMENT",
+                       "end": "affirmed."}]
+    (tmp_path / "case.json").write_text(json.dumps(spec))
+    (tmp_path / "raw.md").write_text(PREVIEW_RAW)
+
+    rc = main(["preview", str(tmp_path / "case.json"), str(tmp_path / "raw.md")])
+    captured = capsys.readouterr()
+
+    assert rc != 0
+    assert "preview failed" in captured.err
+    assert not (tmp_path / "case.preview.md").exists()

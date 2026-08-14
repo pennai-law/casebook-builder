@@ -8,12 +8,19 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-DEFAULT_LOG = Path("build/timings.jsonl")
+# There is deliberately no default log path. One used to exist -- a
+# cwd-relative "build/timings.jsonl" -- and it was unreachable only because
+# every caller happened to pass a path. A build's timings belong beside its
+# own output (build.py derives the path from the manifest), and a default
+# that silently writes beside whatever directory the operator's shell was
+# standing in is a regression waiting for the first caller that forgets.
+# Requiring the argument makes that regression impossible rather than
+# merely absent.
 
 
 @contextmanager
-def stage(name: str, unit: str, log_path: Path | None = None, run_id: str | None = None):
-    log_path = Path(log_path or DEFAULT_LOG)
+def stage(name: str, unit: str, log_path: Path, run_id: str | None = None):
+    log_path = Path(log_path)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     started = datetime.now(timezone.utc).isoformat()
     t0 = time.perf_counter()
@@ -36,7 +43,7 @@ def stage(name: str, unit: str, log_path: Path | None = None, run_id: str | None
             fh.write(json.dumps(row) + "\n")
 
 
-def summarise(log_path: Path | None = None, run_id: str | None = None) -> dict:
+def summarise(log_path: Path, run_id: str | None = None) -> dict:
     """Aggregate the timing log by stage.
 
     With no `run_id`, this is a lifetime view across every row ever
@@ -49,7 +56,7 @@ def summarise(log_path: Path | None = None, run_id: str | None = None) -> dict:
     explicitly; nothing here silently narrows the log_path-only lifetime
     view, which stays exactly as it always has.
     """
-    log_path = Path(log_path or DEFAULT_LOG)
+    log_path = Path(log_path)
     if not log_path.exists():
         return {}
     totals: dict[str, dict] = {}

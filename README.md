@@ -29,6 +29,20 @@ running `python3 -m casebook.cli ...` directly without installing, set
 `PYTHONPATH` to the repo root first — otherwise `casebook` is not importable
 from outside it and every invocation fails with `ModuleNotFoundError`.
 
-`casebook` is currently a skeleton: the `fetch`, `assemble`, `verify`,
-`render`, and `build` subcommands are stubbed and print
-`"<command>: not implemented yet"` until later work fills them in.
+Two subcommands are implemented:
+
+- `casebook build <manifest.yaml>` runs a unit end to end — load and
+  validate the manifest, assemble each case from its spec and raw text,
+  verify, render the PDF, then verify the rendered PDF for content loss.
+  It writes the PDF, an assembly audit (`<unit>.audit.json`) and a timing
+  log beside the manifest (override with `--out`), prints every finding,
+  and exits non-zero if any finding is error severity.
+- `casebook preview <spec.json> <raw.md>` writes the human-review preview:
+  the raw text with omitted spans struck through and every editorial
+  insertion marked, so a reviewer can see at a glance what is source and
+  what is not.
+
+`fetch`, `assemble`, `verify` and `render` have no subcommand yet — the
+library functions behind them are implemented and used by `build`, but
+invoking them from the CLI prints to stderr and exits non-zero rather than
+reporting a success it did not perform.

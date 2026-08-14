@@ -10,38 +10,78 @@ from __future__ import annotations
 from casebook.assemble import _apply_fixes, _find
 from casebook.specs import validate_spec
 
+# CriticMarkup-style insertion marks. Struck source keeps the `~~` it has
+# always used; anything the spec ADDS to the source is wrapped in `{++ ++}`
+# so a reviewer can tell editorial text from opinion text at a glance. That
+# distinction is the whole point of the artefact: the preview is the human
+# review gate, and the content that most needs a human is precisely the
+# content that is not verbatim.
+INSERT_OPEN = "{++"
+INSERT_CLOSE = "++}"
+
+
+def _mark(text: str) -> str:
+    return f"{INSERT_OPEN}{text}{INSERT_CLOSE}"
+
 
 def render_preview(spec: dict, raw: str) -> str:
-    """Render `raw` with omitted spans struck through.
+    """Render `raw` with omitted spans struck through and inserted content
+    marked.
 
     Anchors are resolved against the fixed text -- the same text `assemble`
     resolves anchors against -- not the original `raw`, so the preview can
     never disagree with the assembled document about what a fix changed or
     where an anchor lands.
+
+    `insert` and `heading` blocks carry no anchors; like `assemble`, this
+    places them at the cursor, i.e. immediately after the preceding
+    anchored block. Silently dropping them, as this used to, hid from the
+    review artefact exactly the content that is NOT verbatim -- the content
+    a human reviewer is there to judge.
     """
     validate_spec(spec)
     working, _ = _apply_fixes(raw, spec.get("fixes", {}))
     spans: list[tuple[int, int]] = []
+    additions: list[tuple[int, str]] = []
     cursor = 0
     for block in spec["blocks"]:
-        if block["type"] not in ("keep", "omit"):
-            continue
-        start = _find(working, block["start"], cursor, f"{block['type']} start")
-        end = _find(working, block["end"], start, f"{block['type']} end") + len(block["end"])
-        if block["type"] == "omit":
-            spans.append((start, end))
-        cursor = end
+        kind = block["type"]
+        if kind in ("keep", "omit"):
+            start = _find(working, block["start"], cursor, f"{kind} start")
+            end = _find(working, block["end"], start, f"{kind} end") + len(block["end"])
+            if kind == "omit":
+                spans.append((start, end))
+            cursor = end
+        elif kind == "insert":
+            text = block["text"]
+            additions.append(
+                (cursor, f"[{text}]" if block["class"] == "editorial" else text)
+            )
+        elif kind == "heading":
+            additions.append((cursor, "#" * block["level"] + " " + block["text"]))
 
     out: list[str] = []
     last = 0
-    for start, end in sorted(spans):
-        assert start >= last, (
+    # Struck spans and additions are interleaved by position. An addition
+    # sorts before a span STARTING at the same offset: an insert recorded at
+    # the cursor belongs before whatever the next block strikes there.
+    events: list[tuple[int, int, object]] = [
+        *((pos, 0, ("add", text)) for pos, text in additions),
+        *((start, 1, ("strike", end)) for start, end in spans),
+    ]
+    for pos, _rank, payload in sorted(events, key=lambda e: (e[0], e[1])):
+        assert pos >= last, (
             "omit spans out of order or overlapping -- unreachable under "
             "_find's forward-authoritative contract; a preview must never "
             "silently drop a struck span"
         )
-        out.append(working[last:start])
-        out.append("~~" + working[start:end] + "~~")
-        last = end
+        out.append(working[last:pos])
+        if payload[0] == "strike":
+            end = payload[1]
+            out.append("~~" + working[pos:end] + "~~")
+            last = end
+        else:
+            out.append(_mark(payload[1]))
+            last = pos
     out.append(working[last:])
     return "".join(out)
