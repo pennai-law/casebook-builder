@@ -79,3 +79,73 @@ def test_image_without_alt_text_is_rejected(tmp_path):
     md = "# Part 0\n\n![](figures/fig1.png)\n"
     with pytest.raises(AltTextMissing):
         render_pdf(md, tmp_path / "u.pdf", title="Part 0", version="v1")
+
+
+def test_real_image_renders_end_to_end(tmp_path):
+    from PIL import Image as PILImage
+
+    fig_dir = tmp_path / "figures"
+    fig_dir.mkdir()
+    img_path = fig_dir / "fig1.png"
+    PILImage.new("RGB", (100, 60), color=(200, 30, 30)).save(img_path)
+
+    md = "# Part 0\n\n![a red rectangle test figure](figures/fig1.png)\n"
+    out = render_pdf(md, tmp_path / "u.pdf", title="Part 0", version="v1", base_dir=tmp_path)
+    assert out.exists()
+
+    doc = fitz.open(out)
+    images_found = any(page.get_images(full=True) for page in doc)
+    text = "".join(page.get_text() for page in doc)
+    doc.close()
+    assert images_found, "expected the PDF to embed the figure as an XObject"
+    assert "a red rectangle test figure" in text
+
+
+def test_image_resolves_against_base_dir_not_cwd(tmp_path, monkeypatch):
+    from PIL import Image as PILImage
+
+    content_dir = tmp_path / "content"
+    fig_dir = content_dir / "figures"
+    fig_dir.mkdir(parents=True)
+    img_path = fig_dir / "fig1.png"
+    PILImage.new("RGB", (40, 20), color=(10, 10, 10)).save(img_path)
+
+    other_cwd = tmp_path / "elsewhere"
+    other_cwd.mkdir()
+    monkeypatch.chdir(other_cwd)  # CWD has no "figures/" dir at all
+
+    md = "# Part 0\n\n![a small test figure](figures/fig1.png)\n"
+    out = render_pdf(
+        md, tmp_path / "u.pdf", title="Part 0", version="v1", base_dir=content_dir
+    )
+    assert out.exists()
+    doc = fitz.open(out)
+    images_found = any(page.get_images(full=True) for page in doc)
+    doc.close()
+    assert images_found
+
+
+def test_unterminated_fence_raises_with_line_number(tmp_path):
+    md = "# Part 0\n\n:::statute 35 U.S.C. § 101\nWhoever invents or discovers.\n"
+    with pytest.raises(ValueError) as exc_info:
+        render_pdf(md, tmp_path / "u.pdf", title="Part 0", version="v1")
+    message = str(exc_info.value)
+    assert "unterminated" in message
+    assert ":::statute" in message
+    assert "35 U.S.C. § 101" in message
+    assert "line 3" in message
+
+
+def test_fence_without_label_renders(tmp_path):
+    md = "# Part 0\n\n:::statute\nText with no label at all.\n:::\n"
+    out = render_pdf(md, tmp_path / "u.pdf", title="Part 0", version="v1")
+    doc = fitz.open(out)
+    text = "".join(page.get_text() for page in doc)
+    doc.close()
+    assert "Text with no label at all." in text
+
+
+def test_fence_with_empty_body_does_not_crash(tmp_path):
+    md = "# Part 0\n\n:::statute empty section\n:::\n"
+    out = render_pdf(md, tmp_path / "u.pdf", title="Part 0", version="v1")
+    assert out.exists()

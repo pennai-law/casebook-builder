@@ -12,6 +12,7 @@ from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT
 from reportlab.lib.pagesizes import inch
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase.pdfmetrics import (
     EmbeddedType1Face,
     Font,
@@ -521,11 +522,12 @@ def is_source(line: str) -> bool:
     return plain.startswith("source:")
 
 
-def build_story(markdown_text: str) -> list[Flowable]:
+def build_story(markdown_text: str, base_dir: Path | None = None) -> list[Flowable]:
     lines = markdown_text.splitlines()
     story: list[Flowable] = []
     current_section = "body"
     index = 0
+    base_dir = Path(base_dir) if base_dir is not None else Path.cwd()
 
     while index < len(lines):
         line = lines[index].rstrip()
@@ -537,15 +539,21 @@ def build_story(markdown_text: str) -> list[Flowable]:
 
         fence = FENCE_RE.match(stripped)
         if fence:
-            label = fence.group(2).strip()
+            kind, label = fence.group(1), fence.group(2).strip()
+            fence_line_no = index + 1
             body: list[str] = []
             index += 1
             while index < len(lines) and lines[index].strip() != ":::":
                 body.append(lines[index])
                 index += 1
+            if index >= len(lines):
+                raise ValueError(
+                    f'unterminated :::{kind} fence opened at line {fence_line_no} '
+                    f'("{label}")'
+                )
             index += 1  # consume closing fence
             if label:
-                story.append(Paragraph(inline_markdown(label), STYLES["statute_label"]))
+                story.append(paragraph(label, STYLES["statute_label"]))
             text = " ".join(b.strip() for b in body if b.strip())
             story.append(paragraph(text, STYLES["statute"]))
             continue
@@ -558,8 +566,16 @@ def build_story(markdown_text: str) -> list[Flowable]:
                     f"figure {image.group('src')!r} has no alt text; "
                     f"every figure must carry a description"
                 )
+            src_path = base_dir / image.group("src")
+            try:
+                image_width, image_height = ImageReader(str(src_path)).getSize()
+            except Exception as exc:
+                raise ValueError(f"could not read image {str(src_path)!r}: {exc}") from exc
+            if not image_width:
+                raise ValueError(f"image {str(src_path)!r} reports zero width; cannot scale")
+            width = 4.5 * inch
             story.append(
-                Image(image.group("src"), width=4.5 * inch, height=None, kind="proportional")
+                Image(str(src_path), width=width, height=width * image_height / image_width)
             )
             story.append(paragraph(alt, STYLES["footnote"]))
             index += 1
@@ -654,8 +670,18 @@ def build_story(markdown_text: str) -> list[Flowable]:
     return story
 
 
-def render_pdf(markdown: str, out_path: Path, title: str, version: str) -> Path:
-    """Render assembled markdown to a chapter PDF."""
+def render_pdf(
+    markdown: str,
+    out_path: Path,
+    title: str,
+    version: str,
+    base_dir: Path | None = None,
+) -> Path:
+    """Render assembled markdown to a chapter PDF.
+
+    ``base_dir`` is the directory image sources in ``![alt](src)`` lines are
+    resolved against; it defaults to the current working directory.
+    """
     register_fonts()
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -663,7 +689,7 @@ def render_pdf(markdown: str, out_path: Path, title: str, version: str) -> Path:
     story: list = []
     story.extend(title_page_story(title, version))
     story.append(PageBreak())
-    story.extend(build_story(markdown))
+    story.extend(build_story(markdown, base_dir=base_dir))
 
     frame = Frame(
         LEFT_MARGIN,
