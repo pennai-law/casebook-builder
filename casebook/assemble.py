@@ -25,7 +25,17 @@ _PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n")
 
 
 def _crosses_paragraph(span: str) -> bool:
-    """True if `span` (a raw-text slice) contains a paragraph break."""
+    """True if `span` (a raw-text slice) contains a paragraph break.
+
+    DEPENDS ON THE PARAGRAPH INVARIANT established in `fetch._clean` and its
+    two helpers: a raw file separates paragraphs with a blank line, and no
+    paragraph carries an internal newline. Feed this function raw text that
+    breaks the invariant -- CAP's native one-newline-per-paragraph form, for
+    instance -- and it answers "intra-paragraph" for every omission, silently
+    splicing genuine cross-paragraph deletions into run-on text. It has no
+    way to detect that; the guarantee has to come from the fetch boundary.
+    Any new provider must establish the same invariant there.
+    """
     return bool(_PARAGRAPH_BREAK_RE.search(span))
 
 

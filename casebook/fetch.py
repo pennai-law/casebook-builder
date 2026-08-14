@@ -49,6 +49,52 @@ class FetchResult(NamedTuple):
     chars: int
 
 
+# THE PARAGRAPH INVARIANT
+#
+# Every raw file this module writes has its paragraphs separated by a blank
+# line, and no paragraph carries an internal newline. It is not cosmetic:
+# `assemble._crosses_paragraph` decides whether an omission is
+# intra-paragraph (splice the neighbours inline) or cross-paragraph (keep
+# the break) by looking for exactly that blank line. A provider whose text
+# has none makes the heuristic answer "intra-paragraph" for every omission
+# and collapse the chapter into run-on text.
+#
+# That was the state of the CAP path. CAP's `casebody` text is one line per
+# paragraph with single newlines -- the committed fixture has 132 lines and
+# zero blank ones -- and `_clean`'s `\n{3,}` collapse never creates a blank
+# line that isn't already there. CourtListener only satisfied the invariant
+# by accident, because `_html_to_text` maps both `<p>` and `</p>` to a
+# newline and so happens to emit `\n\n` between paragraphs.
+#
+# Each provider now establishes the invariant explicitly, on the signal its
+# own format actually carries:
+#   - CAP text: a newline IS a paragraph break -> `_split_paragraphs`
+#   - CourtListener HTML: a block tag is a paragraph break, and any other
+#     newline is source formatting inside one -> `_html_to_text`
+#   - CourtListener `plain_text`: hard-wrapped, blank-line delimited, so a
+#     blank line is the break and a lone newline is a wrap -> `_unwrap_paragraphs`
+# Both helpers are idempotent, so re-normalising already-conforming text is
+# a no-op.
+
+
+def _split_paragraphs(text: str) -> str:
+    """One paragraph per non-blank line, separated by a blank line."""
+    return "\n\n".join(
+        stripped for line in text.split("\n") if (stripped := line.strip())
+    )
+
+
+def _unwrap_paragraphs(text: str) -> str:
+    """Blank lines separate paragraphs; a lone newline is a soft wrap and
+    becomes a space."""
+    paragraphs = re.split(r"\n[ \t]*\n", text)
+    return "\n\n".join(
+        joined
+        for para in paragraphs
+        if (joined := " ".join(line.strip() for line in para.split("\n")).strip())
+    )
+
+
 def _clean(text: str) -> str:
     text = unicodedata.normalize("NFC", text)
     text = text.replace("■", "").replace("\r\n", "\n").replace("\r", "\n")
@@ -57,14 +103,46 @@ def _clean(text: str) -> str:
     return text.strip()
 
 
-def _cap_get(cite, session: requests.Session) -> dict:
+def _cap_get(cite, session: requests.Session, requested: str) -> tuple[dict, int, list[str]]:
+    """Walk the ordinals at a reporter page and return the case that
+    actually carries `requested`.
+
+    The ordinal exists precisely because two cases can begin on the same
+    reporter page, so "first URL that returns 200" is not an answer to
+    "which case is this" -- and a credential-less run reaches CAP with no
+    CourtListener guard ahead of it, so an unchecked hit here becomes a raw
+    file the rest of the pipeline treats as verified. Every payload carries
+    its own `citations`, so the check costs nothing but reading them.
+
+    Matching reuses `_citation_matches`, the same normalisation the
+    CourtListener path applies, so the two providers accept and reject the
+    same things.
+
+    Returns (payload, ordinal, the payload's citation strings).
+    """
+    seen: list[str] = []
     for ordinal in (1, 2, 3):
         url = CAP_URL.format(
             reporter=cite.reporter, volume=cite.volume, page=cite.page, ordinal=ordinal
         )
         resp = session.get(url, timeout=30)
-        if resp.status_code == 200:
-            return resp.json()
+        if resp.status_code != 200:
+            continue
+        payload = resp.json()
+        citations = [
+            c.get("cite") for c in payload.get("citations", []) if c.get("cite")
+        ]
+        if _citation_matches(requested, citations):
+            return payload, ordinal, citations
+        seen.append(f"ordinal {ordinal}: {payload.get('name_abbreviation')} {citations}")
+
+    if seen:
+        raise SourceMiss(
+            f"CAP has cases at {cite.reporter}/{cite.volume}/{cite.page} but none "
+            f"carries the requested citation {requested!r}. Found -- "
+            + "; ".join(seen)
+            + ". Refusing to use a possible mismatch."
+        )
     raise SourceMiss(f"CAP has no case at {cite.reporter}/{cite.volume}/{cite.page}")
 
 
@@ -72,10 +150,10 @@ def _cap_text(payload: dict) -> str:
     opinions = payload.get("casebody", {}).get("opinions", [])
     for op in opinions:
         if op.get("type") == "majority" and op.get("text"):
-            return op["text"]
+            return _split_paragraphs(op["text"])
     for op in opinions:
         if op.get("text"):
-            return op["text"]
+            return _split_paragraphs(op["text"])
     raise SourceMiss("CAP payload contained no opinion text")
 
 
@@ -115,11 +193,31 @@ _CP1252_MOJIBAKE_TABLE = _build_cp1252_repair_table()
 
 
 def _html_to_text(markup: str) -> str:
-    """Strip tags to prose. CourtListener serves HTML, not plain text."""
+    """Strip tags to prose. CourtListener serves HTML, not plain text.
+
+    Block tags become a blank line, not a single newline: they are the only
+    paragraph signal in the markup, and the paragraph invariant above
+    depends on the result carrying one. Any other newline in the markup is
+    HTML source formatting inside a paragraph, so `_unwrap_paragraphs`
+    folds it back into a space rather than leaving it to masquerade as a
+    line break the assembler would have to guess about.
+    """
     text = re.sub(r"(?is)<(script|style).*?</\1>", " ", markup)
-    text = re.sub(r"(?i)<(/?)(p|div|br|h[1-6]|blockquote)[^>]*>", "\n", text)
+    text = re.sub(r"(?i)<(/?)(p|div|br|h[1-6]|blockquote)[^>]*>", "\n\n", text)
     text = re.sub(r"<[^>]+>", "", text)
     text = unescape(text)
+    return _unwrap_paragraphs(_repair_cp1252(text))
+
+
+def _repair_cp1252(text: str) -> str:
+    """Undo the upstream Latin-1/CP1252 mis-decode described above.
+
+    Applied to every CourtListener text field, not just the HTML ones: the
+    mojibake is baked into CourtListener's stored text, so `plain_text` is
+    exposed to it exactly as `html_lawbox` is, and scoping the repair to
+    `_html_to_text` left the one field that bypasses HTML also bypassing
+    the repair.
+    """
     return text.translate(_CP1252_MOJIBAKE_TABLE)
 
 
@@ -136,8 +234,17 @@ _TEXT_FIELDS = ("html_lawbox", "xml_harvard", "html_with_citations", "html", "pl
 
 
 def _normalize_cite(text: str) -> str:
-    """Collapse whitespace only — reporter strings vary in spacing, but two
-    genuinely different citations must never be treated as the same one."""
+    """Collapse whitespace and drop a trailing parenthesised year.
+
+    Nothing else — reporter strings vary in spacing, and a spec's citation
+    is routinely written with the decision year ("383 U.S. 1 (1966)") where
+    a provider's citation field carries the bare reporter cite ("383 U.S.
+    1"); volume, reporter and page already identify the case, so the year
+    is decoration, not a discriminant. Two genuinely different citations
+    must still never normalise to the same string, so no other slack is
+    given.
+    """
+    text = re.sub(r"\(\s*\d{4}\s*\)\s*$", "", text.strip())
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -209,7 +316,11 @@ def _courtlistener_search(citation: str, token: str | None, session) -> dict:
     for field in _TEXT_FIELDS:
         value = body.get(field) or ""
         if value.strip():
-            text = _html_to_text(value) if field != "plain_text" else value
+            text = (
+                _html_to_text(value)
+                if field != "plain_text"
+                else _unwrap_paragraphs(_repair_cp1252(value))
+            )
             if text.strip():
                 return {
                     "text": text,
@@ -251,12 +362,20 @@ def fetch_case(
     used = ""
     url = ""
     cl_detail: dict = {}
+    cap_detail: dict = {}
     for name in order:
         try:
             if name == "cap":
-                payload = _cap_get(parse_citation(citation), session)
+                payload, ordinal, cap_citations = _cap_get(
+                    parse_citation(citation), session, citation
+                )
                 text = _cap_text(payload)
                 url = "https://static.case.law/"
+                cap_detail = {
+                    "ordinal": ordinal,
+                    "citations": cap_citations,
+                    "name": payload.get("name_abbreviation") or payload.get("name"),
+                }
             else:
                 got = _courtlistener_search(citation, token, session)
                 text, url = got["text"], got["url"]
@@ -294,5 +413,12 @@ def fetch_case(
         meta["courtlistener_result_count"] = cl_detail.get("result_count")
         if cl_detail.get("competing_citations"):
             meta["courtlistener_competing_citations"] = cl_detail["competing_citations"]
+    if used == "cap" and cap_detail:
+        # Same auditability the CourtListener path records: which ordinal at
+        # this reporter page was taken, and what citations that payload
+        # actually carried to justify taking it.
+        meta["cap_ordinal"] = cap_detail["ordinal"]
+        meta["cap_matched_citation"] = cap_detail["citations"]
+        meta["cap_case_name"] = cap_detail["name"]
     meta_path.write_text(json.dumps(meta, indent=2))
     return FetchResult(raw_path, meta_path, used, len(body))

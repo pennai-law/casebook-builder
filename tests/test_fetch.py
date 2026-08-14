@@ -14,7 +14,10 @@ def cap_payload():
 
 
 def test_cap_fetch_writes_raw_and_meta(tmp_path, monkeypatch, cap_payload):
-    monkeypatch.setattr(fetchmod, "_cap_get", lambda cite, session: cap_payload)
+    monkeypatch.setattr(
+        fetchmod, "_cap_get",
+        lambda cite, session, requested: (cap_payload, 1, ["383 U.S. 1"]),
+    )
     result = fetchmod.fetch_case(
         "383 U.S. 1", "graham", tmp_path, provider="cap"
     )
@@ -30,7 +33,7 @@ def test_cap_fetch_writes_raw_and_meta(tmp_path, monkeypatch, cap_payload):
 
 def test_cap_miss_falls_back_to_courtlistener(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        fetchmod, "_cap_get", lambda cite, session: (_ for _ in ()).throw(
+        fetchmod, "_cap_get", lambda cite, session, requested: (_ for _ in ()).throw(
             fetchmod.SourceMiss("no CAP coverage")
         )
     )
@@ -373,3 +376,209 @@ def test_control_characters_stripped(tmp_path, monkeypatch):
     body = result.raw_path.read_text()
     assert "■" not in body
     assert "\r" not in body
+
+
+# --- CAP wrong-case guard (Blocker 2) ---------------------------------------
+
+
+class _CapResp:
+    def __init__(self, status, payload=None):
+        self.status_code = status
+        self._payload = payload
+
+    def json(self):
+        return self._payload
+
+
+class _CapSession:
+    """Serves a reporter page whose ordinals hold different cases."""
+
+    def __init__(self, by_ordinal):
+        self.by_ordinal = by_ordinal
+        self.requested = []
+
+    def get(self, url, timeout=None):
+        ordinal = int(url.rsplit("-", 1)[1].split(".")[0])
+        self.requested.append(ordinal)
+        payload = self.by_ordinal.get(ordinal)
+        if payload is None:
+            return _CapResp(404)
+        return _CapResp(200, payload)
+
+
+def _cap_case(cite, name):
+    return {"name_abbreviation": name, "citations": [{"type": "official", "cite": cite}]}
+
+
+def test_cap_walks_past_a_wrong_case_sharing_the_reporter_page(cap_payload):
+    """Two cases can begin on one reporter page -- that is what the ordinal
+    is for. Returning the first HTTP 200 answers "is there a case here", not
+    "is this the case"."""
+    from casebook.reporters import parse_citation
+
+    session = _CapSession({
+        1: _cap_case("383 U.S. 5", "Some Other Case"),  # same page, wrong case
+        2: cap_payload,                                 # Graham
+    })
+    payload, ordinal, citations = fetchmod._cap_get(
+        parse_citation("383 U.S. 1"), session, "383 U.S. 1"
+    )
+    assert ordinal == 2
+    assert "383 U.S. 1" in citations
+    assert payload["name_abbreviation"] == cap_payload["name_abbreviation"]
+
+
+def test_cap_raises_source_miss_when_no_ordinal_carries_the_citation():
+    from casebook.reporters import parse_citation
+
+    session = _CapSession({
+        1: _cap_case("383 U.S. 5", "Wrong One"),
+        2: _cap_case("383 U.S. 9", "Wrong Two"),
+    })
+    with pytest.raises(fetchmod.SourceMiss) as exc:
+        fetchmod._cap_get(parse_citation("383 U.S. 1"), session, "383 U.S. 1")
+    message = str(exc.value)
+    assert "383 U.S. 1" in message
+    assert "Wrong One" in message
+    assert "mismatch" in message
+    assert session.requested == [1, 2, 3]  # the whole walk was tried
+
+
+def test_cap_absent_page_still_reports_no_coverage():
+    from casebook.reporters import parse_citation
+
+    session = _CapSession({})
+    with pytest.raises(fetchmod.SourceMiss) as exc:
+        fetchmod._cap_get(parse_citation("383 U.S. 1"), session, "383 U.S. 1")
+    assert "no case at" in str(exc.value)
+
+
+def test_cap_matches_a_parallel_citation_and_tolerates_a_trailing_year(cap_payload):
+    """`_citation_matches` is shared with the CourtListener path, so both
+    providers accept and reject the same things."""
+    from casebook.reporters import parse_citation
+
+    session = _CapSession({1: cap_payload})
+    _, ordinal, cites = fetchmod._cap_get(
+        parse_citation("383 U.S. 1 (1966)"), session, "383 U.S. 1 (1966)"
+    )
+    assert ordinal == 1
+    # the fixture also carries parallel cites, which match on their own
+    session2 = _CapSession({1: cap_payload})
+    _, _, _ = fetchmod._cap_get(
+        parse_citation("86 S. Ct. 684"), session2, "86 S. Ct. 684"
+    )
+
+
+def test_cap_fetch_records_what_it_matched_in_the_metadata(tmp_path, monkeypatch, cap_payload):
+    monkeypatch.setattr(
+        fetchmod, "_cap_get",
+        lambda cite, session, requested: (cap_payload, 2, ["383 U.S. 1"]),
+    )
+    result = fetchmod.fetch_case("383 U.S. 1", "graham", tmp_path, provider="cap")
+    meta = json.loads(result.meta_path.read_text())
+    assert meta["cap_ordinal"] == 2
+    assert meta["cap_matched_citation"] == ["383 U.S. 1"]
+    assert "Graham" in meta["cap_case_name"]
+
+
+# --- the paragraph invariant (Major 1) --------------------------------------
+
+
+def _violates_invariant(text):
+    """Paragraphs must be blank-line separated with no internal newline."""
+    return [p for p in text.split("\n\n") if "\n" in p]
+
+
+def test_cap_raw_file_has_blank_line_delimited_paragraphs(tmp_path, monkeypatch, cap_payload):
+    """The committed CAP fixture has 132 lines and ZERO blank lines, so
+    `assemble._crosses_paragraph` had no signal at all on this provider."""
+    from casebook.assemble import _crosses_paragraph
+
+    source_text = cap_payload["casebody"]["opinions"][0]["text"]
+    assert "\n\n" not in source_text
+    assert source_text.count("\n") > 100
+
+    monkeypatch.setattr(
+        fetchmod, "_cap_get",
+        lambda cite, session, requested: (cap_payload, 1, ["383 U.S. 1"]),
+    )
+    raw = fetchmod.fetch_case(
+        "383 U.S. 1", "graham", tmp_path, provider="cap"
+    ).raw_path.read_text()
+
+    assert "\n\n" in raw
+    assert not _violates_invariant(raw)
+    paragraphs = raw.split("\n\n")
+    assert len(paragraphs) > 100
+    # a span covering two paragraphs is now correctly seen as crossing one
+    assert _crosses_paragraph("\n\n".join(paragraphs[:2]))
+    assert not _crosses_paragraph(paragraphs[0])
+
+
+def test_courtlistener_raw_file_has_blank_line_delimited_paragraphs(tmp_path, monkeypatch):
+    """Same invariant, established deliberately rather than as a side effect
+    of `<p>` and `</p>` both mapping to a newline. Source-formatting
+    newlines inside a paragraph are folded back to spaces."""
+    html = (
+        "<p>First paragraph, whose HTML source\nhappens to wrap across\n"
+        "three lines.</p>\n<p>Second paragraph.</p>"
+    )
+    monkeypatch.setattr(
+        fetchmod, "_courtlistener_search",
+        lambda cite, token, session: {"text": fetchmod._html_to_text(html),
+                                      "id": 1, "url": "https://cl/1"},
+    )
+    raw = fetchmod.fetch_case(
+        "1 U.S. 1", "x", tmp_path, provider="courtlistener"
+    ).raw_path.read_text()
+
+    assert not _violates_invariant(raw)
+    assert raw.split("\n\n") == [
+        "First paragraph, whose HTML source happens to wrap across three lines.",
+        "Second paragraph.",
+    ]
+
+
+def test_hard_wrapped_plain_text_is_unwrapped_not_shattered():
+    """CourtListener's `plain_text` is hard-wrapped with blank lines between
+    paragraphs -- the opposite convention from CAP's, where every newline is
+    a paragraph break."""
+    got = fetchmod._unwrap_paragraphs(
+        "A paragraph hard-wrapped\nat eighty columns.\n\nAnd the next one.\n"
+    )
+    assert got == "A paragraph hard-wrapped at eighty columns.\n\nAnd the next one."
+
+
+def test_paragraph_normalisation_is_idempotent(cap_payload):
+    once = fetchmod._split_paragraphs(cap_payload["casebody"]["opinions"][0]["text"])
+    assert fetchmod._unwrap_paragraphs(once) == once
+    assert fetchmod._split_paragraphs(once) == once
+
+
+def test_cp1252_repair_covers_plain_text_too():
+    """The repair used to live only in `_html_to_text`, so the one text
+    field that bypasses HTML also bypassed the repair."""
+
+    class FakeResp:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._payload
+
+    class FakeSession:
+        def get(self, url, params=None, headers=None, timeout=None):
+            if "search" in url:
+                return FakeResp(
+                    {"results": [{"citation": ["1 U.S. 1"], "opinions": [{"id": 5}]}]}
+                )
+            return FakeResp({"plain_text": "the patent\x97an old one"})
+
+    got = fetchmod._courtlistener_search("1 U.S. 1", "tok", FakeSession())
+    assert got["field"] == "plain_text"
+    assert "\x97" not in got["text"]
+    assert "patent—an old one" in got["text"]
