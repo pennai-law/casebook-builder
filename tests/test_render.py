@@ -4,7 +4,7 @@ from pathlib import Path
 import fitz  # pymupdf
 import pytest
 
-from casebook.render import render_pdf
+from casebook.render import AltTextMissing, render_pdf
 
 SAMPLE = """# Hotchkiss v. Greenwood
 
@@ -50,3 +50,32 @@ def test_version_stamp_appears(tmp_path):
     text = "".join(page.get_text() for page in doc)
     doc.close()
     assert "v3" in text
+
+
+STATUTE = """# Part 0
+
+:::statute 35 U.S.C. § 101
+Whoever invents or discovers any new and useful process, machine,
+manufacture, or composition of matter may obtain a patent therefor.
+:::
+
+:::claim Claim 1 of U.S. Patent No. 5,443,036
+An apparatus for exercising a cat comprising a light source.
+:::
+"""
+
+
+def test_statute_and_claim_blocks_render(tmp_path):
+    out = render_pdf(STATUTE, tmp_path / "u.pdf", title="Part 0", version="v1")
+    doc = fitz.open(out)
+    text = "".join(page.get_text() for page in doc)
+    doc.close()
+    assert "35 U.S.C. § 101" in text
+    assert "composition of matter" in text
+    assert "Claim 1" in text
+
+
+def test_image_without_alt_text_is_rejected(tmp_path):
+    md = "# Part 0\n\n![](figures/fig1.png)\n"
+    with pytest.raises(AltTextMissing):
+        render_pdf(md, tmp_path / "u.pdf", title="Part 0", version="v1")

@@ -23,12 +23,21 @@ from reportlab.platypus import (
     BaseDocTemplate,
     Flowable,
     Frame,
+    Image,
     KeepTogether,
     PageBreak,
     PageTemplate,
     Paragraph,
     Spacer,
 )
+
+
+class AltTextMissing(ValueError):
+    """Raised when a figure has no alt text. Accessibility is not optional."""
+
+
+FENCE_RE = re.compile(r"^:::(statute|claim)\s*(.*)$")
+IMAGE_RE = re.compile(r"^!\[(?P<alt>[^\]]*)\]\((?P<src>[^)]+)\)\s*$")
 
 
 PAGE_WIDTH = 7.5 * inch
@@ -319,6 +328,29 @@ def build_styles() -> dict[str, ParagraphStyle]:
             spaceBefore=3,
             spaceAfter=5,
         ),
+        "statute": ParagraphStyle(
+            "Statute",
+            parent=base["Normal"],
+            fontName="Casebook",
+            fontSize=9.5,
+            leading=13,
+            leftIndent=18,
+            rightIndent=18,
+            spaceBefore=8,
+            spaceAfter=8,
+            borderPadding=6,
+            backColor=colors.HexColor("#F4F2EC"),
+        ),
+        "statute_label": ParagraphStyle(
+            "StatuteLabel",
+            parent=base["Normal"],
+            fontName="Casebook-Bold",
+            fontSize=9.5,
+            leading=13,
+            leftIndent=18,
+            spaceBefore=8,
+            spaceAfter=2,
+        ),
     }
 
 
@@ -500,6 +532,36 @@ def build_story(markdown_text: str) -> list[Flowable]:
         stripped = line.strip()
 
         if not stripped:
+            index += 1
+            continue
+
+        fence = FENCE_RE.match(stripped)
+        if fence:
+            label = fence.group(2).strip()
+            body: list[str] = []
+            index += 1
+            while index < len(lines) and lines[index].strip() != ":::":
+                body.append(lines[index])
+                index += 1
+            index += 1  # consume closing fence
+            if label:
+                story.append(Paragraph(inline_markdown(label), STYLES["statute_label"]))
+            text = " ".join(b.strip() for b in body if b.strip())
+            story.append(paragraph(text, STYLES["statute"]))
+            continue
+
+        image = IMAGE_RE.match(stripped)
+        if image:
+            alt = image.group("alt").strip()
+            if not alt:
+                raise AltTextMissing(
+                    f"figure {image.group('src')!r} has no alt text; "
+                    f"every figure must carry a description"
+                )
+            story.append(
+                Image(image.group("src"), width=4.5 * inch, height=None, kind="proportional")
+            )
+            story.append(paragraph(alt, STYLES["footnote"]))
             index += 1
             continue
 
