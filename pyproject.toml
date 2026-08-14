@@ -8,6 +8,9 @@ dependencies = ["requests", "jsonschema", "pyyaml", "reportlab", "pymupdf"]
 [project.scripts]
 casebook = "casebook.cli:main"
 
+[tool.setuptools]
+packages = ["casebook"]
+
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
