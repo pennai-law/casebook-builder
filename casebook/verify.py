@@ -9,7 +9,9 @@ from casebook.assemble import (
     DELETION_NOTICE,
     ELLIPSIS,
     _apply_fixes,
+    _crosses_paragraph,
     _find,
+    _join_pieces,
     _renumber_footnotes,
     assemble,
 )
@@ -47,14 +49,36 @@ def _expected_markdown(spec: dict, raw: str) -> str:
     """
     working, _ = _apply_fixes(raw, spec.get("fixes", {}))
     pieces: list[str] = []
+    joins: list[str] = []  # joins[i] is the join before pieces[i + 1]: "para" or "inline"
     renamed_footnotes: dict[str, str] = {}
     cursor = 0
     pending_ellipsis = False
+    # Same gap bookkeeping as assemble()'s walk, re-derived here rather than
+    # imported: `last_real_end` is the raw offset right after the last real
+    # piece; `gap_open` is True once an omit block has intervened since
+    # then. The join before the next real piece (and the ellipsis, if any,
+    # that precedes it) is decided lazily from working[last_real_end:point]
+    # -- the true omitted span, declared omit ranges plus any connective
+    # whitespace between blocks -- so a whole dropped paragraph is caught
+    # even though no single omit block's own start/end pair spans the blank
+    # lines on both sides of it.
+    last_real_end = 0
+    gap_open = False
 
-    def flush_ellipsis() -> None:
+    def _join_for(point: int) -> str:
+        if not gap_open:
+            return "para"
+        return "para" if _crosses_paragraph(working[last_real_end:point]) else "inline"
+
+    def _append(text: str, join: str) -> None:
+        if pieces:
+            joins.append(join)
+        pieces.append(text)
+
+    def flush_ellipsis(join: str) -> None:
         nonlocal pending_ellipsis
         if pending_ellipsis:
-            pieces.append(ELLIPSIS)
+            _append(ELLIPSIS, join)
             pending_ellipsis = False
 
     for block in spec["blocks"]:
@@ -63,43 +87,55 @@ def _expected_markdown(spec: dict, raw: str) -> str:
         if kind == "keep":
             start = _find(working, block["start"], cursor, "keep start")
             end = _find(working, block["end"], start, "keep end") + len(block["end"])
-            flush_ellipsis()
-            pieces.append(working[start:end])
+            join = _join_for(start)
+            flush_ellipsis(join)
+            _append(working[start:end], join)
             cursor = end
+            last_real_end = end
+            gap_open = False
 
         elif kind == "omit":
             start = _find(working, block["start"], cursor, "omit start")
             end = _find(working, block["end"], start, "omit end") + len(block["end"])
             notice = block["notice"]
+            gap_open = True
             if notice == "ellipsis":
                 pending_ellipsis = True
             elif notice == "deletion-notice":
-                flush_ellipsis()
-                pieces.append(
+                flush_ellipsis(_join_for(start))
+                _append(
                     DELETION_NOTICE.format(
                         author=block["author"],
                         kind="dissenting"
                         if block["opinion_type"] == "dissent"
                         else "concurring",
-                    )
+                    ),
+                    "para",
                 )
+                last_real_end = end
+                gap_open = False
             cursor = end
 
         elif kind == "insert":
-            flush_ellipsis()
+            join = _join_for(cursor)
+            flush_ellipsis(join)
             cls, text = block["class"], block["text"]
-            pieces.append(f"[{text}]" if cls == "editorial" else text)
+            _append(f"[{text}]" if cls == "editorial" else text, join)
+            last_real_end = cursor
+            gap_open = False
 
         elif kind == "heading":
-            flush_ellipsis()
-            pieces.append("#" * block["level"] + " " + block["text"])
+            flush_ellipsis(_join_for(cursor))
+            _append("#" * block["level"] + " " + block["text"], "para")
+            last_real_end = cursor
+            gap_open = False
 
         elif kind == "footnote":
             if block["action"] == "renumber":
                 renamed_footnotes[block["label"]] = block["new_label"]
 
-    flush_ellipsis()
-    markdown = "\n\n".join(p.strip() for p in pieces if p.strip())
+    flush_ellipsis(_join_for(cursor))
+    markdown = _join_pieces(pieces, joins)
     return _renumber_footnotes(markdown, renamed_footnotes)
 
 

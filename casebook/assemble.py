@@ -17,6 +17,38 @@ DELETION_NOTICE = "[Justice {author}'s {kind} opinion is omitted.]"
 
 _FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]\s]+)\]")
 
+# A blank line in the raw text -- two or more newlines with only horizontal
+# whitespace between them. Whether an omission's raw span contains one of
+# these is what decides paragraph-standalone vs. inline splicing for the
+# ellipsis (or silent gap) that replaces it.
+_PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n")
+
+
+def _crosses_paragraph(span: str) -> bool:
+    """True if `span` (a raw-text slice) contains a paragraph break."""
+    return bool(_PARAGRAPH_BREAK_RE.search(span))
+
+
+def _join_pieces(pieces: list[str], joins: list[str]) -> str:
+    """Join `pieces` (stripping each) using `joins[i]` ("para" or "inline")
+    as the join before `pieces[i + 1]`. Empty pieces are dropped, matching
+    the previous unconditional-join behaviour. "para" joins with a blank
+    line; "inline" joins with a single space, so an intra-paragraph
+    omission's neighbors (and its ellipsis, if any) read as one sentence
+    rather than fracturing into separate paragraphs.
+    """
+    out = ""
+    for i, piece in enumerate(pieces):
+        text = piece.strip()
+        if not text:
+            continue
+        if not out:
+            out = text
+            continue
+        join = joins[i - 1] if i - 1 < len(joins) else "para"
+        out += ("\n\n" if join == "para" else " ") + text
+    return out
+
 
 class AnchorError(ValueError):
     """Raised when an anchor or fix string is not found in the raw text."""
@@ -97,6 +129,7 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
     working, fixes_applied = _apply_fixes(raw, spec.get("fixes", {}))
 
     pieces: list[str] = []
+    joins: list[str] = []  # joins[i] is the join before pieces[i + 1]: "para" or "inline"
     audit = {
         "raw_chars": raw_chars,
         "kept_chars": 0,
@@ -110,11 +143,32 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
     renamed_footnotes: dict[str, str] = {}
     cursor = 0
     pending_ellipsis = False
+    # `last_real_end` is the raw offset right after the last *real* piece
+    # (keep, insert, heading, deletion-notice) was emitted. `gap_open` is
+    # True once at least one omit block has intervened since then. The join
+    # before the next real piece -- and before the ellipsis that may precede
+    # it -- is decided lazily, from working[last_real_end:point]: this is
+    # the true omitted span (declared omit ranges plus any connective
+    # whitespace between blocks), so a whole dropped paragraph is caught
+    # even though no single omit block's own start/end pair spans the blank
+    # lines on both sides of it.
+    last_real_end = 0
+    gap_open = False
 
-    def flush_ellipsis() -> None:
+    def _join_for(point: int) -> str:
+        if not gap_open:
+            return "para"
+        return "para" if _crosses_paragraph(working[last_real_end:point]) else "inline"
+
+    def _append(text: str, join: str) -> None:
+        if pieces:
+            joins.append(join)
+        pieces.append(text)
+
+    def flush_ellipsis(join: str) -> None:
         nonlocal pending_ellipsis
         if pending_ellipsis:
-            pieces.append(ELLIPSIS)
+            _append(ELLIPSIS, join)
             pending_ellipsis = False
 
     for block in spec["blocks"]:
@@ -123,11 +177,14 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
         if kind == "keep":
             start = _find(working, block["start"], cursor, "keep start")
             end = _find(working, block["end"], start, "keep end") + len(block["end"])
-            flush_ellipsis()
+            join = _join_for(start)
+            flush_ellipsis(join)
             text = working[start:end]
-            pieces.append(text)
+            _append(text, join)
             audit["kept_chars"] += len(text)
             cursor = end
+            last_real_end = end
+            gap_open = False
 
         elif kind == "omit":
             start = _find(working, block["start"], cursor, "omit start")
@@ -140,30 +197,39 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
                     "chars": end - start,
                 }
             )
+            gap_open = True
             if notice == "ellipsis":
                 pending_ellipsis = True
             elif notice == "deletion-notice":
-                flush_ellipsis()
-                pieces.append(
+                flush_ellipsis(_join_for(start))
+                _append(
                     DELETION_NOTICE.format(
                         author=block["author"],
                         kind="dissenting"
                         if block["opinion_type"] == "dissent"
                         else "concurring",
-                    )
+                    ),
+                    "para",
                 )
+                last_real_end = end
+                gap_open = False
             cursor = end
 
         elif kind == "insert":
-            flush_ellipsis()
+            join = _join_for(cursor)
+            flush_ellipsis(join)
             cls, text = block["class"], block["text"]
             rendered = f"[{text}]" if cls == "editorial" else text
-            pieces.append(rendered)
+            _append(rendered, join)
             audit["inserts"].append({"class": cls, "text": text})
+            last_real_end = cursor
+            gap_open = False
 
         elif kind == "heading":
-            flush_ellipsis()
-            pieces.append("#" * block["level"] + " " + block["text"])
+            flush_ellipsis(_join_for(cursor))
+            _append("#" * block["level"] + " " + block["text"], "para")
+            last_real_end = cursor
+            gap_open = False
 
         elif kind == "footnote":
             action = block["action"]
@@ -172,8 +238,8 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
             elif action == "renumber":
                 renamed_footnotes[block["label"]] = block["new_label"]
 
-    flush_ellipsis()
-    markdown = "\n\n".join(p.strip() for p in pieces if p.strip())
+    flush_ellipsis(_join_for(cursor))
+    markdown = _join_pieces(pieces, joins)
     markdown = _renumber_footnotes(markdown, renamed_footnotes)
 
     audit["retention"] = (

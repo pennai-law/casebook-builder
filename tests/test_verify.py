@@ -176,6 +176,61 @@ def test_provenance_detects_relocated_excerpt(monkeypatch):
     assert "Alpha sentence one." in bad[0].message
 
 
+def test_provenance_agrees_on_intra_paragraph_ellipsis_splice():
+    raw = (
+        "The claimed invention was obvious in view of the prior art references, "
+        "see Smith v. Jones, 1 U.S. 1 (1900); Doe v. Roe, 2 U.S. 2 (1901); "
+        "Poe v. Coe, 3 U.S. 3 (1902), and the judgment must therefore be reversed.\n"
+    )
+    spec = base_spec([
+        {"type": "keep", "start": "The claimed invention",
+         "end": "prior art references,"},
+        {"type": "omit", "start": " see Smith", "end": "3 U.S. 3 (1902),",
+         "notice": "ellipsis"},
+        {"type": "keep", "start": " and the judgment",
+         "end": "must therefore be reversed."},
+    ])
+    findings = verify_case(spec, raw)
+    assert not [f for f in findings if f.check == "provenance"]
+
+
+def test_provenance_agrees_on_cross_paragraph_omission():
+    raw = "Alpha paragraph ends here.\n\nBravo paragraph text.\n\nCharlie paragraph final.\n"
+    spec = base_spec([
+        {"type": "keep", "start": "Alpha paragraph", "end": "ends here."},
+        {"type": "omit", "start": "Bravo paragraph", "end": "text.",
+         "notice": "ellipsis"},
+        {"type": "keep", "start": "Charlie paragraph", "end": "final."},
+    ])
+    findings = verify_case(spec, raw)
+    assert not [f for f in findings if f.check == "provenance"]
+
+
+def test_provenance_agrees_on_no_notice_intra_paragraph_gap():
+    raw = "The court held that *547 the claim was valid and infringed by the defendant.\n"
+    spec = base_spec([
+        {"type": "keep", "start": "The court held that", "end": "that"},
+        {"type": "omit", "start": " *547", "end": "*547",
+         "notice": "none", "category": "reporter-page-number"},
+        {"type": "keep", "start": " the claim", "end": "the defendant."},
+    ])
+    findings = verify_case(spec, raw)
+    assert not [f for f in findings if f.check == "provenance"]
+
+
+def test_provenance_agrees_on_adjacent_omission_collapse():
+    raw = "Alpha text one, see X, Y, Z, and continues with more text right here.\n"
+    spec = base_spec([
+        {"type": "keep", "start": "Alpha text one,", "end": "one,"},
+        {"type": "omit", "start": " see X,", "end": "X,", "notice": "ellipsis"},
+        {"type": "omit", "start": " Y,", "end": "Y,", "notice": "ellipsis"},
+        {"type": "omit", "start": " Z,", "end": "Z,", "notice": "ellipsis"},
+        {"type": "keep", "start": " and continues", "end": "right here."},
+    ])
+    findings = verify_case(spec, raw)
+    assert not [f for f in findings if f.check == "provenance"]
+
+
 def test_provenance_passes_with_fixes():
     # Defect 4: a spec that uses `fixes` for genuine correct output (e.g.
     # OCR cleanup) must not be flagged, since the expectation must be

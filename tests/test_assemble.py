@@ -83,6 +83,76 @@ def test_deletion_notice_uses_fixed_sentence():
     assert "Justice HOLMES's dissenting opinion is omitted." in out.markdown
 
 
+def test_intra_paragraph_omission_splices_inline_with_ellipsis():
+    # Pilot repro: cutting a mid-sentence string cite must not fracture the
+    # sentence into three paragraphs -- the ellipsis should splice inline.
+    raw = (
+        "The claimed invention was obvious in view of the prior art references, "
+        "see Smith v. Jones, 1 U.S. 1 (1900); Doe v. Roe, 2 U.S. 2 (1901); "
+        "Poe v. Coe, 3 U.S. 3 (1902), and the judgment must therefore be reversed.\n"
+    )
+    spec = spec_with([
+        {"type": "keep", "start": "The claimed invention",
+         "end": "prior art references,"},
+        {"type": "omit", "start": " see Smith", "end": "3 U.S. 3 (1902),",
+         "notice": "ellipsis"},
+        {"type": "keep", "start": " and the judgment",
+         "end": "must therefore be reversed."},
+    ])
+    out = assemble(spec, raw)
+    assert out.markdown == (
+        "The claimed invention was obvious in view of the prior art "
+        "references, . . . and the judgment must therefore be reversed."
+    )
+    assert "\n\n" not in out.markdown
+
+
+def test_cross_paragraph_omission_stays_standalone():
+    raw = "Alpha paragraph ends here.\n\nBravo paragraph text.\n\nCharlie paragraph final.\n"
+    spec = spec_with([
+        {"type": "keep", "start": "Alpha paragraph", "end": "ends here."},
+        {"type": "omit", "start": "Bravo paragraph", "end": "text.",
+         "notice": "ellipsis"},
+        {"type": "keep", "start": "Charlie paragraph", "end": "final."},
+    ])
+    out = assemble(spec, raw)
+    assert out.markdown == (
+        "Alpha paragraph ends here.\n\n. . .\n\nCharlie paragraph final."
+    )
+
+
+def test_no_notice_intra_paragraph_omission_leaves_no_gap():
+    # E.g. a star-page marker cut mid-sentence: no ellipsis, no fracture.
+    raw = "The court held that *547 the claim was valid and infringed by the defendant.\n"
+    spec = spec_with([
+        {"type": "keep", "start": "The court held that", "end": "that"},
+        {"type": "omit", "start": " *547", "end": "*547",
+         "notice": "none", "category": "reporter-page-number"},
+        {"type": "keep", "start": " the claim", "end": "the defendant."},
+    ])
+    out = assemble(spec, raw)
+    assert out.markdown == (
+        "The court held that the claim was valid and infringed by the defendant."
+    )
+    assert "*547" not in out.markdown
+
+
+def test_adjacent_intra_paragraph_omissions_still_collapse_to_one_inline_ellipsis():
+    raw = "Alpha text one, see X, Y, Z, and continues with more text right here.\n"
+    spec = spec_with([
+        {"type": "keep", "start": "Alpha text one,", "end": "one,"},
+        {"type": "omit", "start": " see X,", "end": "X,", "notice": "ellipsis"},
+        {"type": "omit", "start": " Y,", "end": "Y,", "notice": "ellipsis"},
+        {"type": "omit", "start": " Z,", "end": "Z,", "notice": "ellipsis"},
+        {"type": "keep", "start": " and continues", "end": "right here."},
+    ])
+    out = assemble(spec, raw)
+    assert out.markdown == (
+        "Alpha text one, . . . and continues with more text right here."
+    )
+    assert out.markdown.count(". . .") == 1
+
+
 def test_missing_anchor_raises_with_context():
     spec = spec_with([
         {"type": "keep", "start": "Justice SCALIA", "end": "of the court."},
