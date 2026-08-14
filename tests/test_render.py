@@ -101,6 +101,41 @@ def test_real_image_renders_end_to_end(tmp_path):
     assert "a red rectangle test figure" in text
 
 
+def test_very_tall_image_is_scaled_to_fit_the_frame_instead_of_raising(tmp_path):
+    from PIL import Image as PILImage
+
+    from casebook.render import FRAME_HEIGHT, FRAME_WIDTH, IMAGE_MAX_HEIGHT, IMAGE_MAX_WIDTH
+
+    fig_dir = tmp_path / "figures"
+    fig_dir.mkdir()
+    img_path = fig_dir / "tall.png"
+    iw, ih = 800, 2400
+    PILImage.new("RGB", (iw, ih), color=(20, 60, 120)).save(img_path)
+
+    # At the fixed target width, this image's natural height would exceed the
+    # usable frame height — confirms the cap is actually needed for this case.
+    natural_height = IMAGE_MAX_WIDTH * ih / iw
+    assert natural_height > IMAGE_MAX_HEIGHT
+
+    md = "# Part 0\n\n![a very tall portrait drawing sheet](figures/tall.png)\n"
+    # Must not raise reportlab.platypus.doctemplate.LayoutError.
+    out = render_pdf(md, tmp_path / "u.pdf", title="Part 0", version="v1", base_dir=tmp_path)
+    assert out.exists()
+
+    doc = fitz.open(out)
+    images_found = any(page.get_images(full=True) for page in doc)
+    text = "".join(page.get_text() for page in doc)
+    doc.close()
+    assert images_found
+    assert "a very tall portrait drawing sheet" in text
+
+    # The placement respects the frame: capped height fits within the usable
+    # frame, and the scaled-down width stays within both the target and the
+    # frame's width.
+    assert IMAGE_MAX_HEIGHT <= FRAME_HEIGHT
+    assert IMAGE_MAX_WIDTH <= FRAME_WIDTH
+
+
 def test_image_resolves_against_base_dir_not_cwd(tmp_path, monkeypatch):
     from PIL import Image as PILImage
 

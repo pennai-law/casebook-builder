@@ -48,6 +48,14 @@ RIGHT_MARGIN = 0.72 * inch
 TOP_MARGIN = 0.72 * inch
 BOTTOM_MARGIN = 0.68 * inch
 
+FRAME_WIDTH = PAGE_WIDTH - LEFT_MARGIN - RIGHT_MARGIN
+FRAME_HEIGHT = PAGE_HEIGHT - TOP_MARGIN - BOTTOM_MARGIN
+IMAGE_MAX_WIDTH = 4.5 * inch
+# Reserve room below the image for its alt-text caption and spacing, and so a
+# figure at the cap doesn't land exactly on the frame boundary.
+IMAGE_HEIGHT_HEADROOM = 0.5 * inch
+IMAGE_MAX_HEIGHT = FRAME_HEIGHT - IMAGE_HEIGHT_HEADROOM
+
 INK = colors.HexColor("#202326")
 MUTED = colors.HexColor("#5E6265")
 ACCENT = colors.HexColor("#7A2934")
@@ -573,10 +581,17 @@ def build_story(markdown_text: str, base_dir: Path | None = None) -> list[Flowab
                 raise ValueError(f"could not read image {str(src_path)!r}: {exc}") from exc
             if not image_width:
                 raise ValueError(f"image {str(src_path)!r} reports zero width; cannot scale")
-            width = 4.5 * inch
-            story.append(
-                Image(str(src_path), width=width, height=width * image_height / image_width)
-            )
+            width = IMAGE_MAX_WIDTH
+            height = width * image_height / image_width
+            if height > IMAGE_MAX_HEIGHT:
+                width = width * (IMAGE_MAX_HEIGHT / height)
+                height = IMAGE_MAX_HEIGHT
+            if width <= 0 or height <= 0 or width > FRAME_WIDTH or height > IMAGE_MAX_HEIGHT:
+                raise ValueError(
+                    f"figure {str(src_path)!r} (alt: {alt!r}) could not be sized to "
+                    f"fit the page; check its dimensions"
+                )
+            story.append(Image(str(src_path), width=width, height=height))
             story.append(paragraph(alt, STYLES["footnote"]))
             index += 1
             continue
