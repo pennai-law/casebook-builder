@@ -95,11 +95,38 @@ def _unwrap_paragraphs(text: str) -> str:
     )
 
 
+# A word broken across a line by the typesetter, with the break flattened
+# into a space: "blood- stream", "an- tibodies", "hunting li- cense". Seen in
+# CourtListener's slip-opinion text, whose justified two-column PDF layout
+# hyphenates heavily -- Amgen alone carried 181, against zero in every other
+# Part 2 source. It is not cosmetic: "hunting li- cense" makes one of the
+# opinion's most quoted phrases unsearchable and unquotable.
+#
+# The guard is the suspended compound -- "pre- and post-trial", "co- or
+# counter-claim" -- where the hyphen is the author's and the space is real.
+# Those are identifiable by what follows: a conjunction or preposition,
+# never the tail of a broken word.
+_HYPHEN_BREAK = re.compile(r"(?<=[a-z])- (?=[a-z])")
+_SUSPENDED_NEXT = re.compile(
+    r"- (?:and|or|nor|to|but|the|of|a|an|in|for|with|by)\b", re.IGNORECASE
+)
+
+
+def _rejoin_hyphenation(text: str) -> str:
+    def repl(match: re.Match) -> str:
+        if _SUSPENDED_NEXT.match(text, match.start()):
+            return "- "
+        return ""
+
+    return _HYPHEN_BREAK.sub(repl, text)
+
+
 def _clean(text: str) -> str:
     text = unicodedata.normalize("NFC", text)
     text = text.replace("■", "").replace("\r\n", "\n").replace("\r", "\n")
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
+    text = _rejoin_hyphenation(text)
     return text.strip()
 
 

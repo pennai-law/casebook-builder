@@ -453,6 +453,32 @@ def test_refuses_to_guess_when_no_opinion_carries_the_holding():
     assert "in-part-opinion" in str(excinfo.value)
 
 
+@pytest.mark.parametrize(
+    "src,want",
+    [
+        # Real damage, verbatim from amgen.md (CourtListener slip opinion).
+        ("the blood- stream", "the bloodstream"),
+        ("an- tibodies", "antibodies"),
+        ("Fed- eral Circuit", "Federal Circuit"),
+        # The phrase this defect made unquotable.
+        ('a hunting li- cense.', "a hunting license."),
+        # Suspended compounds: the hyphen is the author's, the space is real.
+        ("pre- and post-trial motions", "pre- and post-trial motions"),
+        ("co- or counter-claim", "co- or counter-claim"),
+        ("the pre- to post-war era", "the pre- to post-war era"),
+        # Not a lowercase-to-lowercase break: left alone.
+        ("Section 112- A applies", "Section 112- A applies"),
+        ("the 5- year term", "the 5- year term"),
+    ],
+)
+def test_line_break_hyphenation_rejoined(src, want):
+    assert fetchmod._rejoin_hyphenation(src) == want
+
+
+def test_hyphenation_repair_is_wired_into_clean():
+    assert "bloodstream" in fetchmod._clean("into the blood- stream today")
+
+
 def test_control_characters_stripped(tmp_path, monkeypatch):
     monkeypatch.setattr(
         fetchmod, "_courtlistener_search",
