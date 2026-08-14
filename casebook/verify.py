@@ -208,3 +208,123 @@ def verify_unit(unit: dict, components: dict[str, str]) -> list[Finding]:
                 break
 
     return findings
+
+
+def _normalise(text: str) -> str:
+    """Lowercase and collapse all whitespace runs (including newlines) to a
+    single space. Used to compare markdown prose against PDF-extracted text,
+    where line-wrap boundaries insert or drop whitespace unpredictably."""
+    return re.sub(r"\s+", " ", text).strip().lower()
+
+
+def _sentences(markdown: str) -> list[str]:
+    """Pull the substantial prose sentences out of assembled markdown --
+    the text the renderer is expected to typeset onto the page verbatim
+    (modulo markup). Strips everything the renderer treats as a directive
+    rather than running text, so the comparison in verify_pdf is not
+    comparing markdown syntax against typeset prose:
+
+    - fenced ``:::statute``/``:::claim`` delimiter lines (the fence *body*
+      is real prose and is kept; a label on the opening line is kept too,
+      since render.py typesets it as its own paragraph)
+    - image embeds (``![alt](src)``) -- render.py typesets only the alt
+      text, as a caption, not the markdown line itself
+    - ``\\newpage`` and bare ``---`` rule markers -- layout-only, no text
+    - heading ``#`` prefixes and blockquote ``>`` prefixes
+    - footnote definition prefixes (``[^label]: ``), which are dropped
+      entirely (the definition is re-typeset as a leading numeral)
+    - inline footnote references (``[^label]``), which are rendered as a
+      small superscript number glued directly onto the preceding word with
+      no separating space -- exactly as the markdown source usually has no
+      space before the marker either. These are replaced with a chunk
+      boundary (see `_chunks`) rather than deleted outright, because
+      deleting them would claim "reference points" is contiguous prose when
+      the page actually reads "reference[superscript-1] points": a one
+      character narrower gap than the source, but still a gap.
+    - markdown link syntax -- rendered as just the link label
+    - emphasis/code markers (``*``, ``_``, ``~``, backtick) -- render.py's
+      ``pair_emphasis``/``inline_markdown`` convert these to tags, so the
+      markers themselves never reach the page
+    """
+    text = markdown
+    text = re.sub(r"(?m)^:::\s*$", "", text)
+    text = re.sub(r"(?m)^:::(?:statute|claim)\s*(.*)$", r"\1", text)
+    text = re.sub(r"(?m)^!\[[^\]]*\]\([^)]*\)\s*$", "", text)
+    text = re.sub(r"(?m)^\\newpage\s*$", "", text)
+    text = re.sub(r"(?m)^---\s*$", "", text)
+    text = re.sub(r"(?m)^#{1,6}\s+", "", text)
+    text = re.sub(r"(?m)^>\s*", "", text)
+    text = re.sub(r"(?m)^\[\^[^\]]+\]:\s*", "", text)
+    text = re.sub(r"\[\^[^\]]+\]", _CHUNK_BOUNDARY, text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = re.sub(r"[*_~`]", "", text)
+    parts = re.split(r"(?<=[.?!])\s+", text)
+    return [p for p in parts if len(_normalise(p)) > 40]
+
+
+# Non-whitespace sentinel marking a spot where the renderer inserts content
+# (a footnote's superscript number) that the comparison must not require to
+# be absent -- but also must not paper over by letting words on either side
+# of it be treated as adjacent. `_normalise`'s whitespace collapse leaves it
+# untouched since it isn't whitespace.
+_CHUNK_BOUNDARY = "\x00"
+
+
+def _chunks(normalised_sentence: str, size: int = 10) -> list[str]:
+    """Split a normalised sentence into word groups of `size`, merging a
+    short trailing remainder into the prior group, and never letting a
+    group span a `_CHUNK_BOUNDARY`.
+
+    Checking chunks rather than the whole sentence (or a fixed-length
+    prefix) means a sentence that loses only its back half -- e.g. a page
+    break that swallows the rest of a paragraph -- still fails the check,
+    where a prefix probe would see the intact opening and pass it. It also
+    means a single garbled word or an unlucky page-break splice sinks only
+    the one chunk it lands in rather than the whole sentence.
+    """
+    chunks: list[str] = []
+    for segment in normalised_sentence.split(_CHUNK_BOUNDARY):
+        words = [w for w in segment.split(" ") if w]
+        groups = [words[i:i + size] for i in range(0, len(words), size)]
+        if len(groups) > 1 and len(groups[-1]) < 4:
+            groups[-2].extend(groups.pop())
+        chunks.extend(" ".join(g) for g in groups)
+    return chunks
+
+
+def verify_pdf(pdf_path, markdown: str) -> list[Finding]:
+    """Check that every substantial sentence of the assembled markdown
+    survived rendering into the PDF a student actually receives.
+
+    This is deliberately one-directional: markdown -> PDF. Content the
+    renderer adds that markdown never contained -- the title page, the
+    version stamp, running headers, figure alt-text captions -- is never
+    flagged, because this check is not a diff of the two documents, only a
+    check that nothing was lost on the way to the page.
+
+    Errs toward false alarms over false passes: a sentence is flagged the
+    moment any one of its word-chunks is missing from the rendered text,
+    rather than only when the whole sentence is missing. A check that can
+    be satisfied by partial survival would pass PDFs that dropped half a
+    paragraph at a page break -- exactly the defect class this check exists
+    to catch.
+    """
+    import pymupdf
+
+    doc = pymupdf.open(str(pdf_path))
+    rendered = _normalise(" ".join(page.get_text() for page in doc))
+    doc.close()
+
+    findings: list[Finding] = []
+    for sentence in _sentences(markdown):
+        normalised = _normalise(sentence)
+        if any(chunk not in rendered for chunk in _chunks(normalised)):
+            findings.append(
+                Finding(
+                    "content-loss",
+                    "error",
+                    f"text present in markdown but absent from the rendered "
+                    f"PDF: {sentence[:100]!r}",
+                )
+            )
+    return findings

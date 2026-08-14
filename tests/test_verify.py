@@ -1,4 +1,5 @@
-from casebook.verify import verify_case, verify_unit
+from casebook.render import render_pdf
+from casebook.verify import verify_case, verify_pdf, verify_unit
 
 RAW = (
     "Justice NELSON delivered the opinion of the court.[^1]\n"
@@ -215,3 +216,79 @@ def test_component_missing_path_is_an_error_not_a_crash():
     findings = verify_unit(unit, {"intro": "Real content here."})
     errors = [f for f in findings if f.check == "component-inventory"]
     assert errors and errors[0].severity == "error"
+
+
+DOC = "# Unit\n\n" + "\n\n".join(
+    f"Paragraph {n} discusses the doctrine of equivalents in detail."
+    for n in range(1, 60)
+)
+
+
+def test_complete_render_reports_no_content_loss(tmp_path):
+    pdf = render_pdf(DOC, tmp_path / "u.pdf", title="Unit", version="v1")
+    findings = verify_pdf(pdf, DOC)
+    assert not [f for f in findings if f.check == "content-loss"]
+
+
+def test_missing_paragraph_is_detected(tmp_path):
+    pdf = render_pdf(DOC, tmp_path / "u.pdf", title="Unit", version="v1")
+    claimed = DOC + "\n\nParagraph 999 was never rendered at all anywhere."
+    findings = verify_pdf(pdf, claimed)
+    loss = [f for f in findings if f.check == "content-loss"]
+    assert loss and "999" in loss[0].message
+
+
+REALISTIC_DOC = (
+    "# Doctrine of Equivalents\n\n"
+    "## Warner-Jenkinson Co. v. Hilton Davis Chemical Co.\n\n"
+    "**520 U.S. 17 (1997)**\n\n"
+    "The *Graham* factors remain the touchstone for assessing obviousness, "
+    "and courts applying `35 U.S.C. § 103` must weigh each one carefully.\n\n"
+    ":::statute 35 U.S.C. § 112\n"
+    "The specification shall contain a written description of the invention, "
+    "and of the manner and process of making and using it, in such full, "
+    "clear, concise, and exact terms as to enable any person skilled in the "
+    "art to which it pertains to make and use the same.\n"
+    ":::\n\n"
+    ":::claim Claim 1\n"
+    "A method of manufacturing a widget comprising the steps of heating a "
+    "compound to a temperature sufficient to induce a phase transition.\n"
+    ":::\n\n"
+    "See the diagram below for a visual representation of the accused "
+    "device and how it maps onto the asserted claim limitations.\n\n"
+    "![Exploded view of the accused widget assembly showing each claimed "
+    "component](figure.png)\n\n"
+    "> The essential inquiry, said the Court, is whether the accused product "
+    "performs substantially the same function in substantially the same way "
+    "to obtain the same result as the claimed invention.\n\n"
+    "\\newpage\n\n"
+    "### Notes and Questions.\n\n"
+    "1. Consider whether the doctrine of equivalents survives the "
+    "prosecution history estoppel analysis on these particular facts.\n\n"
+    "---\n\n"
+    "This footnote reference[^wj-1] points to a citation that should not "
+    "be treated as missing prose once the marker itself is stripped away.\n\n"
+    "[^wj-1]: See Festo Corp. v. Shoketsu Kinzoku Kogyo Kabushiki Co., 535 "
+    "U.S. 722 (2002), for the estoppel analysis referenced above.\n\n"
+    "For further background, consult [the Federal Circuit's opinion]"
+    "(https://example.org/opinion) discussing the same doctrine at length.\n"
+)
+
+
+def test_realistic_document_with_all_block_types_reports_no_content_loss(tmp_path):
+    figure = tmp_path / "figure.png"
+    # Minimal valid 1x1 PNG.
+    figure.write_bytes(
+        bytes.fromhex(
+            "89504e470d0a1a0a0000000d49484452000000010000000108020000009077"
+            "53de0000000c49444154789c63f8cfc0000003010100c9fe92ef0000000049"
+            "454e44ae426082"
+        )
+    )
+    pdf = render_pdf(
+        REALISTIC_DOC, tmp_path / "r.pdf", title="Unit", version="v1",
+        base_dir=tmp_path,
+    )
+    findings = verify_pdf(pdf, REALISTIC_DOC)
+    loss = [f for f in findings if f.check == "content-loss"]
+    assert not loss, [f.message for f in loss]
