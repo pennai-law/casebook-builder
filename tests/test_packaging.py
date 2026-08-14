@@ -15,6 +15,7 @@ ability to resolve a dependency tree.
 """
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,16 @@ import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# With PYTHONPATH pointing at the repo (as README.md instructs, since the
+# package isn't installed), the repo's own open_casebook.egg-info/ makes
+# importlib.metadata.version("open-casebook") resolve to 0.1.0 even though
+# nothing is installed in the subprocess's environment. pip then judges the
+# requirement already satisfied and skips the install, so venv/bin/casebook
+# never gets written. Every subprocess this test spawns must run without
+# PYTHONPATH so the install actually happens regardless of the caller's
+# environment.
+CLEAN_ENV = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
 
 RAW = (
     "Justice NELSON delivered the opinion of the court.\n\n"
@@ -71,7 +82,7 @@ def _build_wheel(dest: Path) -> Path:
     subprocess.run(
         [sys.executable, "-m", "pip", "wheel", "--no-deps",
          "--no-build-isolation", "--no-cache-dir", "-w", str(dest), str(src)],
-        check=True, capture_output=True, text=True,
+        check=True, capture_output=True, text=True, env=CLEAN_ENV,
     )
     wheels = list(dest.glob("open_casebook-*.whl"))
     assert len(wheels) == 1, f"expected one wheel, got {wheels}"
@@ -98,12 +109,12 @@ def test_a_build_runs_from_an_installed_wheel(wheel, tmp_path):
     venv = tmp_path / "venv"
     subprocess.run(
         [sys.executable, "-m", "venv", "--system-site-packages", str(venv)],
-        check=True, capture_output=True, text=True,
+        check=True, capture_output=True, text=True, env=CLEAN_ENV,
     )
     bin_dir = venv / ("Scripts" if sys.platform == "win32" else "bin")
     subprocess.run(
         [str(bin_dir / "pip"), "install", "--no-deps", "--no-index", str(wheel)],
-        check=True, capture_output=True, text=True,
+        check=True, capture_output=True, text=True, env=CLEAN_ENV,
     )
 
     content = tmp_path / "content"
@@ -119,7 +130,7 @@ def test_a_build_runs_from_an_installed_wheel(wheel, tmp_path):
     elsewhere.mkdir()
     proc = subprocess.run(
         [str(bin_dir / "casebook"), "build", str(content / "unit.yaml")],
-        cwd=elsewhere, capture_output=True, text=True,
+        cwd=elsewhere, capture_output=True, text=True, env=CLEAN_ENV,
     )
 
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
