@@ -367,6 +367,92 @@ def test_dissent_not_chosen_over_lead_opinion():
     assert got["opinion_type"] == "majority"
 
 
+def test_partial_dissent_not_chosen_over_combined_opinion():
+    """Ariad's en banc cluster, verbatim from CourtListener on 2026-08-14.
+    "in-part-opinion" is Rader's dissent-in-part; it contains neither
+    "dissent" nor "concur", so an exclusion filter admits it and, being
+    first, it wins. The whole reason Ariad is in a casebook -- the
+    majority's written-description holding -- is not in that opinion."""
+
+    class FakeSession:
+        def get(self, url, params=None, headers=None, timeout=None):
+            if "search" in url:
+                return _FakeResp(
+                    {
+                        "results": [
+                            {
+                                "caseName": "Ariad Pharmaceuticals, Inc. v. Eli Lilly and Co.",
+                                "citation": ["598 F.3d 1336"],
+                                "opinions": [
+                                    {"id": 9413000, "type": "in-part-opinion"},
+                                    {"id": 9413001, "type": "in-part-opinion"},
+                                    {"id": 599, "type": "combined-opinion"},
+                                    {"id": 9412998, "type": "lead-opinion"},
+                                    {"id": 9412999, "type": "concurrence-opinion"},
+                                ],
+                            }
+                        ]
+                    }
+                )
+            assert "/599/" in url, f"fetched the wrong opinion: {url}"
+            return _FakeResp({"plain_text": "", "html_lawbox": "<p>Full case.</p>"})
+
+    got = fetchmod._courtlistener_search("598 F.3d 1336", "tok", FakeSession())
+    assert got["id"] == 599
+    assert got["opinion_type"] == "combined-opinion"
+
+
+def test_lead_opinion_used_when_no_combined_opinion_exists():
+    class FakeSession:
+        def get(self, url, params=None, headers=None, timeout=None):
+            if "search" in url:
+                return _FakeResp(
+                    {
+                        "results": [
+                            {
+                                "caseName": "X",
+                                "citation": ["1 F.4th 1"],
+                                "opinions": [
+                                    {"id": 10, "type": "in-part-opinion"},
+                                    {"id": 11, "type": "lead-opinion"},
+                                ],
+                            }
+                        ]
+                    }
+                )
+            assert "/11/" in url
+            return _FakeResp({"plain_text": "", "html_lawbox": "<p>Lead.</p>"})
+
+    got = fetchmod._courtlistener_search("1 F.4th 1", "tok", FakeSession())
+    assert got["id"] == 11
+
+
+def test_refuses_to_guess_when_no_opinion_carries_the_holding():
+    """A cluster of nothing but separate opinions is a sourcing problem a
+    human has to look at -- guessing produces a well-formed wrong casebook."""
+
+    class FakeSession:
+        def get(self, url, params=None, headers=None, timeout=None):
+            return _FakeResp(
+                {
+                    "results": [
+                        {
+                            "caseName": "X",
+                            "citation": ["1 F.4th 1"],
+                            "opinions": [
+                                {"id": 10, "type": "in-part-opinion"},
+                                {"id": 12, "type": "dissent"},
+                            ],
+                        }
+                    ]
+                }
+            )
+
+    with pytest.raises(fetchmod.SourceMiss) as excinfo:
+        fetchmod._courtlistener_search("1 F.4th 1", "tok", FakeSession())
+    assert "in-part-opinion" in str(excinfo.value)
+
+
 def test_control_characters_stripped(tmp_path, monkeypatch):
     monkeypatch.setattr(
         fetchmod, "_courtlistener_search",

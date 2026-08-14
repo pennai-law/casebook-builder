@@ -291,17 +291,37 @@ def _courtlistener_search(citation: str, token: str | None, session) -> dict:
     if not opinions:
         raise SourceMiss("CourtListener cluster carried no opinion id")
 
-    # Prefer a non-dissent, non-concurrence opinion when the cluster has
-    # more than one (routine for Federal Circuit patent cases). CourtListener's
-    # type vocabulary isn't CAP's (e.g. "combined-opinion"), so this is
-    # deliberately a substring check, not a taxonomy — fall back to the
-    # first opinion if nothing looks unambiguously like the lead one.
-    chosen = opinions[0]
-    for op in opinions:
-        op_type = (op.get("type") or "").lower()
-        if "dissent" not in op_type and "concur" not in op_type:
-            chosen = op
-            break
+    # Pick the opinion carrying the court's holding. This must be a positive
+    # preference, not an exclusion list: Ariad's en banc cluster offers
+    # ["in-part-opinion", "in-part-opinion", "combined-opinion",
+    # "lead-opinion", "concurrence-opinion"], and an exclude-dissent-and-
+    # concurrence filter admits "in-part-opinion" (Rader's dissent-in-part)
+    # as the first survivor — verified live 2026-08-14, which silently
+    # sourced a dissent as if it were the opinion of the court.
+    #
+    # "combined" ranks first because it is the whole case, separate opinions
+    # included: strictly more raw text for a spec to select from, and what
+    # every single-opinion cluster already returns. If a cluster offers
+    # nothing recognisable, refuse rather than guess — a wrong opinion reads
+    # as perfectly well-formed and will not trip any downstream check.
+    if len(opinions) == 1:
+        # Nothing to choose between, and the type may be absent entirely.
+        chosen = opinions[0]
+    else:
+        for want in ("combined", "lead", "majority", "unanim", "plurality"):
+            chosen = next(
+                (op for op in opinions if want in (op.get("type") or "").lower()),
+                None,
+            )
+            if chosen:
+                break
+        else:
+            raise SourceMiss(
+                f"CourtListener cluster for {citation!r} offers no lead or "
+                f"combined opinion among {len(opinions)}; available types "
+                f"were {[op.get('type') for op in opinions]!r}. Refusing to "
+                "guess which opinion carries the holding."
+            )
 
     opinion_id = chosen.get("id")
     if not opinion_id:
