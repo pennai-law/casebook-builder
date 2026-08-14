@@ -11,6 +11,13 @@ casebook = "casebook.cli:main"
 [tool.setuptools]
 packages = ["casebook"]
 
+# Without these a built wheel ships a broken engine: validate_spec dies on
+# its first call (no schemas) and register_fonts raises (no fonts). Tests
+# never notice, because they run from the repo tree where both are present
+# on disk -- tests/test_packaging.py builds a real wheel to close that.
+[tool.setuptools.package-data]
+casebook = ["schemas/*.json", "fonts/*"]
+
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"

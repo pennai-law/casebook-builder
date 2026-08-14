@@ -63,7 +63,12 @@ ACCENT_DARK = colors.HexColor("#55202A")
 HAIRLINE = colors.HexColor("#B9B1A8")
 WARM_GRAY = colors.HexColor("#F2EFEA")
 
-FONT_DIR = Path(__file__).parent.parent / "fonts"
+# Inside the package, not beside it: fonts declared as package data travel
+# with a wheel, so a non-editable install can find them. `parent.parent`
+# pointed at the repo root, which does not exist once installed.
+# GUST-FONT-LICENSE.txt lives here too -- the licence has to travel with
+# the fonts.
+FONT_DIR = Path(__file__).parent / "fonts"
 
 
 def register_fonts() -> None:

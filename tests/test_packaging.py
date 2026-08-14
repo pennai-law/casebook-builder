@@ -1,0 +1,128 @@
+"""Build a real wheel, install it into a real venv, and run a real build.
+
+Every other test in this suite runs from the repo tree, where the schemas
+and the fonts are on disk whether or not the packaging declares them. That
+is how a wheel came to ship an engine that died on `validate_spec`'s first
+call (no `casebook/schemas/*.json`) and could not register a font (FONT_DIR
+pointed outside the package). Only an install can catch that, so this test
+does the install.
+
+The venv is created with --system-site-packages and the wheel installed
+with --no-deps, so no dependency is downloaded: reportlab, pymupdf,
+jsonschema, pyyaml and requests come from the interpreter running the
+tests. What is being tested is this package's own contents, not pip's
+ability to resolve a dependency tree.
+"""
+
+import json
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+RAW = (
+    "Justice NELSON delivered the opinion of the court.\n\n"
+    "The suit concerned doorknobs.\n"
+)
+
+SPEC = {
+    "id": "hotchkiss",
+    "case_name": "Hotchkiss v. Greenwood",
+    "citation": "52 U.S. 248",
+    "source": {"provider": "cap", "retrieved": "2026-08-14",
+               "rights": "judicial-opinion"},
+    "status": "draft",
+    "blocks": [{"type": "keep", "start": "Justice NELSON", "end": "doorknobs."}],
+}
+
+UNIT = {
+    "id": "part00",
+    "title": "Part 0: Origins",
+    "version": "v1",
+    "components": [
+        {"kind": "apparatus", "path": "intro.md", "rights": "original-authored"},
+        {"kind": "case", "path": "spec.json", "raw": "raw.txt",
+         "rights": "judicial-opinion"},
+    ],
+}
+
+
+def _build_wheel(dest: Path) -> Path:
+    # Build from a clean copy, not the repo tree: setuptools reuses a stale
+    # `build/lib` when it finds one, which can smuggle files into the wheel
+    # that the current layout would not put there -- exactly the false pass
+    # this test exists to prevent. It also keeps the repo free of build
+    # droppings. --no-cache-dir for the same reason: pip will otherwise
+    # hand back a previously built wheel for the same source.
+    src = dest / "src"
+    shutil.copytree(
+        REPO_ROOT, src,
+        ignore=shutil.ignore_patterns(
+            ".git", "__pycache__", ".pytest_cache", "*.egg-info", "build",
+            ".superpowers",
+        ),
+    )
+    subprocess.run(
+        [sys.executable, "-m", "pip", "wheel", "--no-deps",
+         "--no-build-isolation", "--no-cache-dir", "-w", str(dest), str(src)],
+        check=True, capture_output=True, text=True,
+    )
+    wheels = list(dest.glob("open_casebook-*.whl"))
+    assert len(wheels) == 1, f"expected one wheel, got {wheels}"
+    return wheels[0]
+
+
+@pytest.fixture(scope="module")
+def wheel(tmp_path_factory):
+    return _build_wheel(tmp_path_factory.mktemp("wheelhouse"))
+
+
+def test_wheel_contains_the_schemas_and_the_fonts_and_their_licence(wheel):
+    names = set(zipfile.ZipFile(wheel).namelist())
+    assert "casebook/schemas/case-spec.schema.json" in names
+    assert "casebook/schemas/unit.schema.json" in names
+    for face in ("regular", "bold", "italic", "bolditalic"):
+        for ext in ("afm", "pfb"):
+            assert f"casebook/fonts/texgyreschola-{face}.{ext}" in names
+    # the licence must travel with the fonts
+    assert "casebook/fonts/GUST-FONT-LICENSE.txt" in names
+
+
+def test_a_build_runs_from_an_installed_wheel(wheel, tmp_path):
+    venv = tmp_path / "venv"
+    subprocess.run(
+        [sys.executable, "-m", "venv", "--system-site-packages", str(venv)],
+        check=True, capture_output=True, text=True,
+    )
+    bin_dir = venv / ("Scripts" if sys.platform == "win32" else "bin")
+    subprocess.run(
+        [str(bin_dir / "pip"), "install", "--no-deps", "--no-index", str(wheel)],
+        check=True, capture_output=True, text=True,
+    )
+
+    content = tmp_path / "content"
+    content.mkdir()
+    (content / "spec.json").write_text(json.dumps(SPEC))
+    (content / "raw.txt").write_text(RAW)
+    (content / "intro.md").write_text("## Introductory Note\n\nSome apparatus text.\n")
+    (content / "unit.yaml").write_text(yaml.safe_dump(UNIT))
+
+    # Run from a directory that is neither the repo nor the content dir, so
+    # nothing can be found by accident.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    proc = subprocess.run(
+        [str(bin_dir / "casebook"), "build", str(content / "unit.yaml")],
+        cwd=elsewhere, capture_output=True, text=True,
+    )
+
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    pdf = content / "build" / "part00.pdf"
+    assert pdf.exists() and pdf.stat().st_size > 1000
+    assert (content / "build" / "part00.audit.json").exists()
