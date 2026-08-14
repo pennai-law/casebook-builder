@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 from casebook import __version__
+from casebook.build import UnitError, build_unit
+from casebook.specs import SpecError
+from casebook.timing import summarise
 
 COMMANDS = ("fetch", "assemble", "verify", "render", "build")
 
@@ -15,6 +19,36 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("command", nargs="?", choices=COMMANDS)
     parser.add_argument("args", nargs=argparse.REMAINDER)
     return parser
+
+
+def _run_build(args: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="casebook build")
+    parser.add_argument("unit", type=Path, help="path to the unit manifest (YAML)")
+    parser.add_argument("--out", type=Path, default=Path("build"), help="output directory for the rendered PDF")
+    opts = parser.parse_args(args)
+    timing_log = opts.out / "timings.jsonl"
+
+    try:
+        exit_code, findings, pdf_path = build_unit(opts.unit, opts.out, timing_log=timing_log)
+    except (UnitError, SpecError, OSError) as exc:
+        print(f"build failed: {exc}")
+        return 1
+
+    for finding in findings:
+        print(f"[{finding.severity}] {finding.check}: {finding.message}")
+
+    if pdf_path is not None:
+        print(f"built {pdf_path}")
+    else:
+        print("build stopped before rendering (see errors above)")
+
+    for stage_name, stats in summarise(timing_log).items():
+        print(
+            f"{stage_name}: {stats['count']} run(s), "
+            f"{stats['seconds']}s total, {stats['mean_seconds']}s mean"
+        )
+
+    return exit_code
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -29,6 +63,8 @@ def main(argv: list[str] | None = None) -> int:
     if opts.command is None:
         parser.print_help()
         return 1
+    if opts.command == "build":
+        return _run_build(opts.args)
     print(f"{opts.command}: not implemented yet")
     return 0
 

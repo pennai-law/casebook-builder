@@ -1,0 +1,101 @@
+import json
+
+import pytest
+import yaml
+
+from casebook.build import UnitError, build_unit, load_unit
+
+RAW = (
+    "Justice NELSON delivered the opinion of the court.\n"
+    "The suit concerned doorknobs.\n"
+)
+
+SPEC = {
+    "id": "hotchkiss",
+    "case_name": "Hotchkiss v. Greenwood",
+    "citation": "52 U.S. 248",
+    "source": {"provider": "cap", "retrieved": "2026-08-14"},
+    "status": "draft",
+    "blocks": [
+        {"type": "keep", "start": "Justice NELSON", "end": "doorknobs."},
+    ],
+}
+
+
+def _write_unit(tmp_path, components):
+    unit = {
+        "id": "part00",
+        "title": "Part 0: Origins",
+        "version": "v1",
+        "components": components,
+    }
+    unit_path = tmp_path / "unit.yaml"
+    unit_path.write_text(yaml.safe_dump(unit))
+    return unit_path
+
+
+def _write_case_component(tmp_path):
+    (tmp_path / "spec.json").write_text(json.dumps(SPEC))
+    (tmp_path / "raw.txt").write_text(RAW)
+    return {"kind": "case", "path": "spec.json", "raw": "raw.txt"}
+
+
+def test_build_unit_end_to_end_produces_pdf_clean_findings_and_timings(tmp_path):
+    case = _write_case_component(tmp_path)
+    (tmp_path / "intro.md").write_text("## Introductory Note\n\nSome apparatus text.\n")
+    unit_path = _write_unit(tmp_path, [
+        {"kind": "apparatus", "path": "intro.md"},
+        case,
+    ])
+    out_dir = tmp_path / "out"
+    timing_log = tmp_path / "timings.jsonl"
+
+    exit_code, findings, pdf_path = build_unit(unit_path, out_dir, timing_log=timing_log)
+
+    assert exit_code == 0
+    assert not [f for f in findings if f.severity == "error"]
+    assert pdf_path is not None and pdf_path.exists()
+
+    rows = [json.loads(l) for l in timing_log.read_text().splitlines()]
+    stages = {r["stage"] for r in rows}
+    assert stages == {"assemble", "verify", "render", "verify_pdf"}
+    assert all(r["unit"] == "part00" for r in rows)
+
+
+def test_build_unit_skips_render_when_a_component_is_missing(tmp_path):
+    unit_path = _write_unit(tmp_path, [
+        {"kind": "apparatus", "path": "missing.md"},
+    ])
+    (tmp_path).mkdir(exist_ok=True)
+    out_dir = tmp_path / "out"
+    timing_log = tmp_path / "timings.jsonl"
+
+    with pytest.raises(FileNotFoundError):
+        build_unit(unit_path, out_dir, timing_log=timing_log)
+
+    # even though the build aborted, the assemble stage was still timed
+    rows = [json.loads(l) for l in timing_log.read_text().splitlines()]
+    assert [r for r in rows if r["stage"] == "assemble" and r["failed"]]
+
+
+def test_build_unit_stops_before_render_on_error_finding(tmp_path):
+    (tmp_path / "intro.md").write_text("TODO: fill this in\n")
+    unit_path = _write_unit(tmp_path, [
+        {"kind": "apparatus", "path": "intro.md"},
+    ])
+    out_dir = tmp_path / "out"
+    timing_log = tmp_path / "timings.jsonl"
+
+    exit_code, findings, pdf_path = build_unit(unit_path, out_dir, timing_log=timing_log)
+
+    assert exit_code == 1
+    assert pdf_path is None
+    assert not out_dir.exists() or not list(out_dir.iterdir())
+    assert any(f.check == "placeholder" for f in findings)
+
+
+def test_load_unit_rejects_manifest_missing_required_field(tmp_path):
+    unit_path = tmp_path / "unit.yaml"
+    unit_path.write_text(yaml.safe_dump({"id": "x", "title": "X", "components": []}))
+    with pytest.raises(UnitError):
+        load_unit(unit_path)
