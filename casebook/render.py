@@ -596,7 +596,7 @@ def build_story(markdown_text: str, base_dir: Path | None = None) -> list[Flowab
             continue
 
         if stripped.startswith("### "):
-            story.append(paragraph(stripped[4:].strip(), STYLES["squib"]))
+            story.append(paragraph(stripped[4:].strip().upper(), STYLES["subhead"]))
             index += 1
             continue
 

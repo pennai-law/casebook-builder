@@ -234,7 +234,22 @@ def test_headings_render_by_level_not_by_matching_their_text(tmp_path):
     assert styles(matched) == styles(renamed)
     # and the level-3 heading is no longer typeset differently depending on
     # what the level-2 heading above it happened to say
-    assert STYLES["squib"].name in styles(matched)
+    assert STYLES["subhead"].name in styles(matched)
+
+
+def test_level_3_heading_renders_as_subhead_uppercased(tmp_path):
+    """Owner decision (2026-08): restore the pre-refactor look for `###`
+    headings outside a Notes section -- Helvetica-Bold 8.5pt, uppercased,
+    the `subhead` style -- without reintroducing the removed
+    `current_section` state machine or any matching on heading text. Style
+    selection depends only on heading level."""
+    from casebook.render import STYLES, build_story
+
+    md = "# Part 0\n\n### Supplementary Readings\n\nBody text.\n"
+    story = build_story(md)
+    headings = [f for f in story if hasattr(f, "style") and f.style.name == STYLES["subhead"].name]
+    assert len(headings) == 1
+    assert "SUPPLEMENTARY READINGS" in headings[0].text
 
 
 def test_every_heading_survives_the_content_loss_check(tmp_path):
