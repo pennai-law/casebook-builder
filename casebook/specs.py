@@ -21,22 +21,47 @@ def _schema() -> dict:
 
 
 def _narrow_error(error: jsonschema.exceptions.ValidationError) -> jsonschema.exceptions.ValidationError:
-    """Descend into a oneOf/anyOf failure to find the most specific sub-error.
+    """Descend into a oneOf/anyOf failure to find the sub-error worth showing.
 
     A block that matches no branch of the ``block`` union (see the schema's
     ``$defs.block``) produces one error per candidate branch, flattened
     together in ``error.context``. Each sub-error's ``schema_path`` starts
-    with the index of the branch it came from, so grouping by that index and
-    keeping the smallest group finds the branch the author most likely
-    intended (the one closest to matching) -- and its errors name the actual
-    field at fault instead of a wall of "wrong branch" noise.
+    with the index of the branch it came from, so group by that index first.
+
+    Branch selection is discriminant-aware: every branch schema pins its
+    ``type`` keyword with ``const``, so the branch whose ``type`` const
+    matches the instance is the one the author actually meant, regardless of
+    how many other fields it's missing. A branch group with no ``type``-const
+    error of its own is exactly that branch. When precisely one group
+    qualifies, use it -- this guarantees a `type: "omit"` block is diagnosed
+    against the `omit` schema, never reported as "should have been `keep`".
+
+    If no branch's discriminant matches (an instance with an unrecognized
+    `type`), or more than one does (which the schema shouldn't allow, since
+    `const` values are unique per branch), fall back to the group with the
+    fewest violations as a best-effort guess -- not a guarantee, since ties
+    are broken by dict insertion order, i.e. `oneOf` branch order.
     """
     while error.context:
         groups: dict = {}
         for sub in error.context:
             key = sub.schema_path[0] if sub.schema_path else None
             groups.setdefault(key, []).append(sub)
-        candidates = min(groups.values(), key=len)
+
+        def _is_type_mismatch(sub: jsonschema.exceptions.ValidationError) -> bool:
+            path = list(sub.absolute_path)
+            return sub.validator == "const" and path[-1:] == ["type"]
+
+        discriminant_matches = {
+            key: errs for key, errs in groups.items()
+            if not any(_is_type_mismatch(e) for e in errs)
+        }
+        candidate_groups = discriminant_matches if len(discriminant_matches) == 1 else groups
+
+        candidates = min(candidate_groups.values(), key=len)
+        # Best-effort tie-break among equally-small error sets: prefer the
+        # deepest (most specific) path. Ties beyond this still resolve by
+        # dict insertion order, i.e. oneOf branch order -- not a guarantee.
         error = max(candidates, key=lambda e: len(e.absolute_path))
     return error
 
