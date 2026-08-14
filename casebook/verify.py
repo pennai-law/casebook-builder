@@ -355,7 +355,21 @@ def _sentences(markdown: str) -> list[str]:
     text = re.sub(r"\[\^[^\]]+\]", _CHUNK_BOUNDARY, text)
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
     text = _strip_consumed_emphasis(text)
-    text = re.sub(r"[_~`]", "", text)
+    # Only a *paired* backtick becomes a font tag; render.py's code-span
+    # regex needs both. A lone backtick stays literal on the page, and legal
+    # sources are full of them -- OCR renders an opening single quote as a
+    # backtick, so Ariad carries "actual `possession'" and Graham carries
+    # "`marriage'". Stripping every backtick made the checker expect text the
+    # PDF was never going to contain. `_` and `~` are not stripped at all:
+    # inline_markdown does nothing with them, so they reach the page as-is.
+    #
+    # The newline exclusion is not cosmetic. render.py applies its code-span
+    # regex one paragraph at a time, so a pair can never span a break. This
+    # function sees the whole document, and without the guard it paired a
+    # stray backtick in one paragraph with an unrelated one paragraphs away,
+    # stripping both -- which is how four Ariad passages were reported as
+    # lost from a PDF that plainly contained them.
+    text = re.sub(r"`([^`\n]+)`", r"\1", text)
     parts = re.split(r"(?<=[.?!])\s+", text)
     # Everything reaching this point has already had directive syntax
     # stripped above, so whatever is left -- however short -- is real prose

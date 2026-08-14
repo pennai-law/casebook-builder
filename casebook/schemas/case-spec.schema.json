@@ -2,41 +2,121 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Casebook case extraction spec",
   "type": "object",
-  "required": ["id", "case_name", "citation", "source", "status", "blocks"],
+  "required": [
+    "id",
+    "case_name",
+    "citation",
+    "source",
+    "status",
+    "blocks"
+  ],
   "additionalProperties": false,
   "properties": {
-    "id": {"type": "string", "pattern": "^[a-z0-9-]+$"},
-    "case_name": {"type": "string", "minLength": 1},
-    "citation": {"type": "string", "minLength": 1},
-    "status": {"enum": ["draft", "final"]},
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]+$"
+    },
+    "case_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "citation": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "enum": [
+        "draft",
+        "final"
+      ]
+    },
     "fixes": {
       "description": "OCR/encoding repairs applied to the raw text before extraction. Both the matched string and its replacement are capped at 40 characters: `fixes` is the one channel in a spec that rewrites source text, and an uncapped replacement can silently reverse a holding without tripping any check (verify.py applies the same fixes when re-deriving its expectation, so it cannot detect it). 40 is roughly twice the longest repair the Graham pilot needed (21 characters, all character-level em-dash and quote repairs) and far below sentence length, so it admits real repairs and excludes prose rewriting. Every applied fix is additionally reported as a warning-severity finding by verify_case.",
       "type": "object",
-      "propertyNames": {"maxLength": 40},
-      "additionalProperties": {"type": "string", "maxLength": 40}
+      "propertyNames": {
+        "maxLength": 40
+      },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "string",
+            "maxLength": 40,
+            "description": "Replacement text. The source must match exactly once."
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "to",
+              "count"
+            ],
+            "description": "A repair for systematic damage that recurs identically. `count` is the number of occurrences the author actually found; a raw text that disagrees fails the build rather than being silently over- or under-repaired.",
+            "properties": {
+              "to": {
+                "type": "string",
+                "maxLength": 40
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 2
+              }
+            }
+          }
+        ]
+      }
     },
     "source": {
       "type": "object",
-      "required": ["provider", "retrieved", "rights"],
+      "required": [
+        "provider",
+        "retrieved",
+        "rights"
+      ],
       "additionalProperties": false,
       "properties": {
-        "provider": {"enum": ["courtlistener", "cap"]},
-        "retrieved": {"type": "string"},
-        "url": {"type": "string"},
-        "rights": {"$ref": "#/$defs/rights"},
-        "rights_note": {"type": "string", "minLength": 1}
+        "provider": {
+          "enum": [
+            "courtlistener",
+            "cap"
+          ]
+        },
+        "retrieved": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "rights": {
+          "$ref": "#/$defs/rights"
+        },
+        "rights_note": {
+          "type": "string",
+          "minLength": 1
+        }
       },
       "allOf": [
         {
-          "if": {"properties": {"rights": {"const": "licensed"}}},
-          "then": {"required": ["rights_note"]}
+          "if": {
+            "properties": {
+              "rights": {
+                "const": "licensed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "rights_note"
+            ]
+          }
         }
       ]
     },
     "blocks": {
       "type": "array",
       "minItems": 1,
-      "items": {"$ref": "#/$defs/block"}
+      "items": {
+        "$ref": "#/$defs/block"
+      }
     }
   },
   "$defs": {
@@ -52,32 +132,73 @@
     },
     "block": {
       "oneOf": [
-        {"$ref": "#/$defs/keep"},
-        {"$ref": "#/$defs/omit"},
-        {"$ref": "#/$defs/insert"},
-        {"$ref": "#/$defs/footnote"},
-        {"$ref": "#/$defs/heading"}
+        {
+          "$ref": "#/$defs/keep"
+        },
+        {
+          "$ref": "#/$defs/omit"
+        },
+        {
+          "$ref": "#/$defs/insert"
+        },
+        {
+          "$ref": "#/$defs/footnote"
+        },
+        {
+          "$ref": "#/$defs/heading"
+        }
       ]
     },
     "keep": {
       "type": "object",
-      "required": ["type", "start", "end"],
+      "required": [
+        "type",
+        "start",
+        "end"
+      ],
       "additionalProperties": false,
       "properties": {
-        "type": {"const": "keep"},
-        "start": {"type": "string", "minLength": 1},
-        "end": {"type": "string", "minLength": 1}
+        "type": {
+          "const": "keep"
+        },
+        "start": {
+          "type": "string",
+          "minLength": 1
+        },
+        "end": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "omit": {
       "type": "object",
-      "required": ["type", "start", "end", "notice"],
+      "required": [
+        "type",
+        "start",
+        "end",
+        "notice"
+      ],
       "additionalProperties": false,
       "properties": {
-        "type": {"const": "omit"},
-        "start": {"type": "string", "minLength": 1},
-        "end": {"type": "string", "minLength": 1},
-        "notice": {"enum": ["ellipsis", "none", "deletion-notice"]},
+        "type": {
+          "const": "omit"
+        },
+        "start": {
+          "type": "string",
+          "minLength": 1
+        },
+        "end": {
+          "type": "string",
+          "minLength": 1
+        },
+        "notice": {
+          "enum": [
+            "ellipsis",
+            "none",
+            "deletion-notice"
+          ]
+        },
         "category": {
           "enum": [
             "reporter-page-number",
@@ -89,57 +210,138 @@
             "source-statement"
           ]
         },
-        "author": {"type": "string"},
-        "opinion_type": {"enum": ["dissent", "concurrence"]}
+        "author": {
+          "type": "string"
+        },
+        "opinion_type": {
+          "enum": [
+            "dissent",
+            "concurrence"
+          ]
+        }
       },
       "allOf": [
         {
-          "if": {"properties": {"notice": {"const": "none"}}},
-          "then": {"required": ["category"]}
+          "if": {
+            "properties": {
+              "notice": {
+                "const": "none"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "category"
+            ]
+          }
         },
         {
-          "if": {"properties": {"notice": {"const": "deletion-notice"}}},
-          "then": {"required": ["author", "opinion_type"]}
+          "if": {
+            "properties": {
+              "notice": {
+                "const": "deletion-notice"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "author",
+              "opinion_type"
+            ]
+          }
         }
       ]
     },
     "insert": {
       "type": "object",
-      "required": ["type", "class", "text"],
+      "required": [
+        "type",
+        "class",
+        "text"
+      ],
       "additionalProperties": false,
       "properties": {
-        "type": {"const": "insert"},
-        "class": {
-          "enum": ["editorial", "deletion-notice", "star-page", "heading"]
+        "type": {
+          "const": "insert"
         },
-        "text": {"type": "string", "minLength": 1}
+        "class": {
+          "enum": [
+            "editorial",
+            "deletion-notice",
+            "star-page",
+            "heading"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "footnote": {
       "type": "object",
-      "required": ["type", "label", "action"],
+      "required": [
+        "type",
+        "label",
+        "action"
+      ],
       "additionalProperties": false,
       "properties": {
-        "type": {"const": "footnote"},
-        "label": {"type": "string"},
-        "action": {"enum": ["keep", "drop", "renumber"]},
-        "new_label": {"type": "string"}
+        "type": {
+          "const": "footnote"
+        },
+        "label": {
+          "type": "string"
+        },
+        "action": {
+          "enum": [
+            "keep",
+            "drop",
+            "renumber"
+          ]
+        },
+        "new_label": {
+          "type": "string"
+        }
       },
       "allOf": [
         {
-          "if": {"properties": {"action": {"const": "renumber"}}},
-          "then": {"required": ["new_label"]}
+          "if": {
+            "properties": {
+              "action": {
+                "const": "renumber"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "new_label"
+            ]
+          }
         }
       ]
     },
     "heading": {
       "type": "object",
-      "required": ["type", "level", "text"],
+      "required": [
+        "type",
+        "level",
+        "text"
+      ],
       "additionalProperties": false,
       "properties": {
-        "type": {"const": "heading"},
-        "level": {"type": "integer", "minimum": 1, "maximum": 4},
-        "text": {"type": "string", "minLength": 1}
+        "type": {
+          "const": "heading"
+        },
+        "level": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     }
   }

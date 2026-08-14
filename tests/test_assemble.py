@@ -1,5 +1,5 @@
 import pytest
-from casebook.assemble import assemble, AnchorError
+from casebook.assemble import assemble, AnchorError, _apply_fixes
 
 RAW = (
     "Justice NELSON delivered the opinion of the court.\n"
@@ -242,3 +242,29 @@ def test_out_of_order_keep_block_raises():
     assert "Justice NELSON" in msg
     assert "earlier" in msg
     assert "document order" in msg
+
+
+# --- counted fixes: systematic OCR damage ----------------------------------
+
+
+def test_counted_fix_repairs_every_occurrence():
+    raw = "NF-êB binds. IêB inhibits NF-êB."
+    fixed, applied = _apply_fixes(raw, {"êB": {"to": "κB", "count": 3}})
+    assert fixed == "NF-κB binds. IκB inhibits NF-κB."
+    assert applied[0]["count"] == 3
+
+
+def test_counted_fix_fails_when_the_raw_disagrees():
+    """The declared count is the safety property: a raw text carrying a
+    different number is a changed source, not a fix to apply anyway."""
+    raw = "NF-êB binds."
+    with pytest.raises(AnchorError) as excinfo:
+        _apply_fixes(raw, {"êB": {"to": "κB", "count": 3}})
+    assert "declares count 3" in str(excinfo.value)
+
+
+def test_bare_string_fix_still_requires_exactly_one_match():
+    raw = "the reeliner and the reeliner"
+    with pytest.raises(AnchorError) as excinfo:
+        _apply_fixes(raw, {"reeliner": "recliner"})
+    assert "exactly one occurrence" in str(excinfo.value)

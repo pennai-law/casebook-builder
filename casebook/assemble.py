@@ -96,20 +96,45 @@ def _find(raw: str, needle: str, start_at: int, label: str) -> int:
     )
 
 
-def _apply_fixes(raw: str, fixes: dict[str, str]) -> tuple[str, list[dict]]:
+def _apply_fixes(raw: str, fixes: dict) -> tuple[str, list[dict]]:
+    """Apply declared repairs to the raw text before extraction.
+
+    A fix value is either a string -- which must match exactly once -- or
+    {"to": ..., "count": N}, which must match exactly N times.
+
+    The exactly-once default exists so a repair cannot silently reach
+    further than its author looked. Systematic OCR damage defeats it: Ariad
+    arrives with 68 occurrences of "NF-eB" where the reporter prints
+    "NF-kappa-B", and no amount of lengthening makes one anchor cover them.
+    The alternative was 68 near-identical entries, which buries a real fix
+    in noise.
+
+    Declaring the count keeps the same safety property at a different
+    arity: state how many you found, and a raw text that disagrees fails
+    loudly rather than being quietly over- or under-repaired.
+    """
     applied: list[dict] = []
-    for source, replacement in fixes.items():
+    for source, value in fixes.items():
+        if isinstance(value, dict):
+            replacement, expected = value["to"], value["count"]
+        else:
+            replacement, expected = value, 1
         count = raw.count(source)
         if count == 0:
             raise AnchorError(
                 f"fix source string {source!r} not present in raw text; "
                 f"remove the fix or correct it"
             )
-        if count > 1:
+        if count != expected:
+            detail = (
+                "fixes must match exactly one occurrence -- lengthen the "
+                "anchor to make it unique, or declare a count"
+                if expected == 1
+                else f"the fix declares count {expected}"
+            )
             raise AnchorError(
                 f"fix source string {source!r} occurs {count} times in raw "
-                f"text; fixes must match exactly one occurrence -- lengthen "
-                f"the anchor to make it unique"
+                f"text; {detail}"
             )
         raw = raw.replace(source, replacement)
         applied.append({"source": source, "replacement": replacement, "count": count})
