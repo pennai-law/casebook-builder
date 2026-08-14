@@ -10,18 +10,28 @@
     "citation": {"type": "string", "minLength": 1},
     "status": {"enum": ["draft", "final"]},
     "fixes": {
+      "description": "OCR/encoding repairs applied to the raw text before extraction. Both the matched string and its replacement are capped at 40 characters: `fixes` is the one channel in a spec that rewrites source text, and an uncapped replacement can silently reverse a holding without tripping any check (verify.py applies the same fixes when re-deriving its expectation, so it cannot detect it). 40 is roughly twice the longest repair the Graham pilot needed (21 characters, all character-level em-dash and quote repairs) and far below sentence length, so it admits real repairs and excludes prose rewriting. Every applied fix is additionally reported as a warning-severity finding by verify_case.",
       "type": "object",
-      "additionalProperties": {"type": "string"}
+      "propertyNames": {"maxLength": 40},
+      "additionalProperties": {"type": "string", "maxLength": 40}
     },
     "source": {
       "type": "object",
-      "required": ["provider", "retrieved"],
+      "required": ["provider", "retrieved", "rights"],
       "additionalProperties": false,
       "properties": {
         "provider": {"enum": ["courtlistener", "cap"]},
         "retrieved": {"type": "string"},
-        "url": {"type": "string"}
-      }
+        "url": {"type": "string"},
+        "rights": {"$ref": "#/$defs/rights"},
+        "rights_note": {"type": "string", "minLength": 1}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"rights": {"const": "licensed"}}},
+          "then": {"required": ["rights_note"]}
+        }
+      ]
     },
     "blocks": {
       "type": "array",
@@ -30,6 +40,16 @@
     }
   },
   "$defs": {
+    "rights": {
+      "description": "Asserted basis for reproducing this artefact. Verifies nothing -- it forces the author to state a basis per artefact and makes every assertion reviewable in one place. 'judicial-opinion': the text of a court's opinion, uncopyrightable under the government edicts doctrine. 'us-government-work': a work of the U.S. government, 17 U.S.C. 105 -- statutes, regulations, agency and patent-office material. 'original-authored': written for this casebook by its author(s). 'licensed': used under a licence or express permission; name it in 'rights_note'. 'public-domain-other': in the public domain on some other basis (expired term, dedication) -- state which in 'rights_note' where it is not obvious.",
+      "enum": [
+        "judicial-opinion",
+        "us-government-work",
+        "original-authored",
+        "licensed",
+        "public-domain-other"
+      ]
+    },
     "block": {
       "oneOf": [
         {"$ref": "#/$defs/keep"},
@@ -104,7 +124,13 @@
         "label": {"type": "string"},
         "action": {"enum": ["keep", "drop", "renumber"]},
         "new_label": {"type": "string"}
-      }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"action": {"const": "renumber"}}},
+          "then": {"required": ["new_label"]}
+        }
+      ]
     },
     "heading": {
       "type": "object",

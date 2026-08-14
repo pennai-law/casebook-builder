@@ -13,20 +13,41 @@
       "minItems": 1,
       "items": {
         "type": "object",
-        "required": ["kind", "path"],
+        "required": ["kind", "path", "rights"],
         "additionalProperties": false,
         "properties": {
-          "kind": {"enum": ["case", "squib", "statute", "apparatus", "figure"]},
+          "kind": {
+            "description": "There is deliberately no 'figure' kind. The build reads every non-case component as text, so a component pointing at an image file raises UnicodeDecodeError. Figures reach the page as `![alt](src)` lines inside a markdown component -- an 'apparatus' one -- which is how they have always actually been authored.",
+            "enum": ["case", "squib", "statute", "apparatus"]
+          },
           "path": {"type": "string"},
-          "raw": {"type": "string"}
+          "raw": {"type": "string"},
+          "rights": {"$ref": "#/$defs/rights"},
+          "rights_note": {"type": "string", "minLength": 1}
         },
         "allOf": [
           {
             "if": {"properties": {"kind": {"const": "case"}}},
             "then": {"required": ["kind", "path", "raw"]}
+          },
+          {
+            "if": {"properties": {"rights": {"const": "licensed"}}},
+            "then": {"required": ["rights_note"]}
           }
         ]
       }
+    }
+  },
+  "$defs": {
+    "rights": {
+      "description": "Asserted basis for reproducing this artefact -- including any figure embedded in it. Verifies nothing: it forces the author to state a basis per artefact and makes every assertion reviewable in one place. 'judicial-opinion': the text of a court's opinion, uncopyrightable under the government edicts doctrine. 'us-government-work': a work of the U.S. government, 17 U.S.C. 105 -- statutes, regulations, agency and patent-office material. 'original-authored': written for this casebook by its author(s). 'licensed': used under a licence or express permission; name it in 'rights_note'. 'public-domain-other': in the public domain on some other basis (expired term, dedication) -- state which in 'rights_note' where it is not obvious.",
+      "enum": [
+        "judicial-opinion",
+        "us-government-work",
+        "original-authored",
+        "licensed",
+        "public-domain-other"
+      ]
     }
   }
 }

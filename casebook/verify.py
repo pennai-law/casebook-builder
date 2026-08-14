@@ -165,6 +165,26 @@ def verify_case(spec: dict, raw: str) -> list[Finding]:
 
     result = assemble(spec, raw)
 
+    # 0. Fix visibility. `fixes` is the one channel in a spec that rewrites
+    #    source text before extraction, and it is structurally invisible to
+    #    the provenance check below: `_expected_markdown` applies the very
+    #    same fixes when re-deriving its expectation, so a fix that reverses
+    #    a holding produces an expectation that agrees with the output. The
+    #    schema caps a fix at 40 characters so it cannot carry a sentence;
+    #    this reports every one that remains, quoting both sides, so the
+    #    rewrite lands in the operator's report instead of a discarded audit
+    #    dict. Read from the spec directly (never from `result.audit`) so
+    #    the report does not depend on assemble's own bookkeeping.
+    for source, replacement in spec.get("fixes", {}).items():
+        findings.append(
+            Finding(
+                "fix-applied",
+                "warning",
+                f"raw text was rewritten before extraction ({raw.count(source)}x): "
+                f"{source!r} -> {replacement!r}",
+            )
+        )
+
     # 3. Anchor uniqueness.
     for block in spec["blocks"]:
         anchor = block.get("start")

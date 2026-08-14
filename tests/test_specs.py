@@ -6,7 +6,7 @@ VALID = {
     "id": "graham",
     "case_name": "Graham v. John Deere Co.",
     "citation": "383 U.S. 1",
-    "source": {"provider": "cap", "retrieved": "2026-08-14"},
+    "source": {"provider": "cap", "retrieved": "2026-08-14", "rights": "judicial-opinion"},
     "status": "draft",
     "blocks": [
         {"type": "heading", "level": 1, "text": "Graham v. John Deere Co."},
@@ -57,3 +57,41 @@ def test_no_ellipsis_category_required_when_notice_is_none():
     with pytest.raises(SpecError) as exc:
         validate_spec(bad)
     assert "category" in str(exc.value)
+
+
+def test_renumber_without_new_label_is_rejected_by_the_schema():
+    """A schema-valid spec must never reach assemble() and die on a bare
+    KeyError -- `renumber` reads block["new_label"]."""
+    spec = dict(VALID)
+    spec["blocks"] = [{"type": "footnote", "label": "1", "action": "renumber"}]
+    with pytest.raises(SpecError) as exc:
+        validate_spec(spec)
+    assert "new_label" in str(exc.value)
+
+
+def test_renumber_with_new_label_validates():
+    spec = dict(VALID)
+    spec["blocks"] = [
+        {"type": "footnote", "label": "1", "action": "renumber", "new_label": "2"}
+    ]
+    validate_spec(spec)
+
+
+def test_source_without_rights_is_rejected():
+    spec = dict(VALID)
+    spec["source"] = {"provider": "cap", "retrieved": "2026-08-14"}
+    with pytest.raises(SpecError) as exc:
+        validate_spec(spec)
+    assert "rights" in str(exc.value)
+
+
+def test_licensed_rights_requires_a_note():
+    spec = dict(VALID)
+    spec["source"] = {
+        "provider": "cap", "retrieved": "2026-08-14", "rights": "licensed",
+    }
+    with pytest.raises(SpecError) as exc:
+        validate_spec(spec)
+    assert "rights_note" in str(exc.value)
+    spec["source"]["rights_note"] = "Reproduced by permission of the publisher."
+    validate_spec(spec)

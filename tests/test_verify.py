@@ -15,7 +15,7 @@ RAW = (
 def base_spec(blocks, **extra):
     spec = {
         "id": "t", "case_name": "T v. U", "citation": "1 U.S. 1",
-        "source": {"provider": "cap", "retrieved": "2026-08-14"},
+        "source": {"provider": "cap", "retrieved": "2026-08-14", "rights": "judicial-opinion"},
         "status": "draft", "blocks": blocks,
     }
     spec.update(extra)
@@ -429,3 +429,93 @@ def test_chunks_merges_a_short_trailing_remainder_into_the_prior_group():
 def test_chunks_never_spans_a_chunk_boundary_marker():
     sentence = f"reference{_CHUNK_BOUNDARY}points to a citation"
     assert _chunks(sentence, size=10) == ["reference", "points to a citation"]
+
+
+# --- `fixes` visibility (Blocker 1) -----------------------------------------
+#
+# `fixes` rewrites raw text before extraction, and `_expected_markdown`
+# applies the identical fixes when re-deriving its expectation -- so the
+# provenance check is structurally incapable of noticing a rewrite. The
+# reviewer's demonstration: a "fix" that reverses the holding, with every
+# check reporting clean. Two guards now close that: a 40-character cap in
+# the schema, and a warning finding per applied fix.
+
+HOLDING_RAW = (
+    "Justice NELSON delivered the opinion of the court.\n"
+    "\n"
+    "The court held that the patent was invalid for obviousness. "
+    "The judgment is affirmed.\n"
+)
+
+
+def test_holding_reversing_fix_is_rejected_by_the_schema_length_cap():
+    """The reviewer's exact scenario. The replacement is a sentence, which
+    is what the cap exists to exclude -- verification never gets a chance
+    to be fooled by it, because the spec no longer validates."""
+    spec = base_spec(
+        [{"type": "keep", "start": "The court held", "end": "affirmed."}],
+        fixes={
+            "was invalid for obviousness": (
+                "was VALID and not obvious, and the accused infringer "
+                "must pay treble damages"
+            )
+        },
+    )
+    findings = verify_case(spec, HOLDING_RAW)
+    assert [f.check for f in findings] == ["schema"]
+    assert "too long" in findings[0].message
+    assert "treble damages" in findings[0].message
+
+
+def test_a_short_rewrite_that_still_changes_meaning_is_reported_as_a_warning():
+    """A fix short enough to pass the cap can still change meaning ("invalid"
+    -> "valid"). It cannot be caught mechanically -- the verifier applies the
+    same fix -- so it must at least be *visible*: quoted, both sides, in the
+    operator's report."""
+    spec = base_spec(
+        [{"type": "keep", "start": "The court held", "end": "affirmed."}],
+        fixes={"was invalid for": "was valid for"},
+    )
+    findings = verify_case(spec, HOLDING_RAW)
+
+    fix_findings = [f for f in findings if f.check == "fix-applied"]
+    assert len(fix_findings) == 1
+    assert fix_findings[0].severity == "warning"
+    assert "was invalid for" in fix_findings[0].message
+    assert "was valid for" in fix_findings[0].message
+    # Still no error: the point is that the rewrite is surfaced, not that
+    # verification can now judge it.
+    assert not [f for f in findings if f.severity == "error"]
+
+
+def test_every_applied_fix_gets_its_own_finding():
+    spec = base_spec(
+        [{"type": "keep", "start": "The court held", "end": "affirmed."}],
+        fixes={"invalid": "inval1d", "obviousness": "0bviousness"},
+    )
+    fix_findings = [f for f in verify_case(spec, HOLDING_RAW) if f.check == "fix-applied"]
+    assert len(fix_findings) == 2
+
+
+def test_a_case_with_no_fixes_reports_no_fix_findings():
+    spec = base_spec([{"type": "keep", "start": "The suit", "end": "doorknobs."}])
+    assert "fix-applied" not in codes(verify_case(spec, RAW))
+
+
+def test_fix_key_over_the_cap_is_rejected_too():
+    spec = base_spec(
+        [{"type": "keep", "start": "The court held", "end": "affirmed."}],
+        fixes={"x" * 41: "y"},
+    )
+    assert [f.check for f in verify_case(spec, HOLDING_RAW)] == ["schema"]
+
+
+def test_a_real_ocr_repair_is_comfortably_under_the_cap():
+    """The longest repair the Graham pilot needed is 21 characters."""
+    spec = base_spec(
+        [{"type": "keep", "start": "The court held", "end": "affirmed."}],
+        fixes={"the patent was": "the patent—was"},
+    )
+    findings = verify_case(spec, HOLDING_RAW)
+    assert not [f for f in findings if f.severity == "error"]
+    assert "fix-applied" in codes(findings)

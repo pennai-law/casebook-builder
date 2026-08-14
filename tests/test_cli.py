@@ -14,7 +14,7 @@ SPEC = {
     "id": "hotchkiss",
     "case_name": "Hotchkiss v. Greenwood",
     "citation": "52 U.S. 248",
-    "source": {"provider": "cap", "retrieved": "2026-08-14"},
+    "source": {"provider": "cap", "retrieved": "2026-08-14", "rights": "judicial-opinion"},
     "status": "draft",
     "blocks": [
         {"type": "keep", "start": "Justice NELSON", "end": "doorknobs."},
@@ -42,8 +42,8 @@ def _write_unit(tmp_path):
         "title": "Part 0: Origins",
         "version": "v1",
         "components": [
-            {"kind": "apparatus", "path": "intro.md"},
-            {"kind": "case", "path": "spec.json", "raw": "raw.txt"},
+            {"kind": "apparatus", "path": "intro.md", "rights": "original-authored"},
+            {"kind": "case", "path": "spec.json", "raw": "raw.txt", "rights": "judicial-opinion"},
         ],
     }
     unit_path = tmp_path / "unit.yaml"
@@ -67,7 +67,7 @@ def test_build_command_exits_nonzero_on_error_finding(tmp_path, capsys):
         "id": "part00",
         "title": "Part 0: Origins",
         "version": "v1",
-        "components": [{"kind": "apparatus", "path": "intro.md"}],
+        "components": [{"kind": "apparatus", "path": "intro.md", "rights": "original-authored"}],
     }
     unit_path = tmp_path / "unit.yaml"
     unit_path.write_text(yaml.safe_dump(unit))
@@ -85,8 +85,8 @@ def test_build_command_reports_every_missing_component(tmp_path, capsys):
         "title": "Part 0: Origins",
         "version": "v1",
         "components": [
-            {"kind": "apparatus", "path": "missing-one.md"},
-            {"kind": "apparatus", "path": "missing-two.md"},
+            {"kind": "apparatus", "path": "missing-one.md", "rights": "original-authored"},
+            {"kind": "apparatus", "path": "missing-two.md", "rights": "original-authored"},
         ],
     }
     unit_path = tmp_path / "unit.yaml"

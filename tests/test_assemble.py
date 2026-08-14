@@ -13,7 +13,7 @@ RAW = (
 def spec_with(blocks):
     return {
         "id": "t", "case_name": "T v. U", "citation": "1 U.S. 1",
-        "source": {"provider": "cap", "retrieved": "2026-08-14"},
+        "source": {"provider": "cap", "retrieved": "2026-08-14", "rights": "judicial-opinion"},
         "status": "draft", "blocks": blocks,
     }
 

@@ -106,6 +106,7 @@ def build_unit(
     components: dict[str, str] = {}
     pieces: list[str] = []
     cases: list[tuple[dict, str]] = []  # (spec, raw) pairs, verified separately below
+    audits: list[dict] = []
 
     with stage("assemble", unit_id, log_path=timing_log, run_id=run_id):
         for component in unit["components"]:
@@ -117,6 +118,9 @@ def build_unit(
                     result = assemble(spec, raw)
                     text = result.markdown
                     cases.append((spec, raw))
+                    audits.append(
+                        {"component": path, "case_id": spec.get("id"), **result.audit}
+                    )
                 else:
                     text = (content_dir / path).read_text()
             except OSError as exc:
@@ -138,6 +142,21 @@ def build_unit(
             pieces.append(text)
 
         markdown = "\n\n".join(p.strip() for p in pieces if p.strip())
+
+    # Persist the assembly audit beside the PDF. It records what each case
+    # kept, omitted, inserted -- and, critically, every `fixes` rewrite
+    # applied to the raw text. That record used to be computed and thrown
+    # away, which made the one unbounded rewrite channel in a spec leave no
+    # trace after the run. Written before the error gate below, so an
+    # aborted build still leaves the record an operator needs to debug it.
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    audit_path = out_dir / f"{unit_id}.audit.json"
+    audit_path.write_text(
+        json.dumps(
+            {"unit": unit_id, "run_id": run_id, "cases": audits}, indent=2
+        )
+    )
 
     with stage("verify", unit_id, log_path=timing_log, run_id=run_id):
         for spec, raw in cases:

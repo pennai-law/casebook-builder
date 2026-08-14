@@ -14,7 +14,7 @@ SPEC = {
     "id": "hotchkiss",
     "case_name": "Hotchkiss v. Greenwood",
     "citation": "52 U.S. 248",
-    "source": {"provider": "cap", "retrieved": "2026-08-14"},
+    "source": {"provider": "cap", "retrieved": "2026-08-14", "rights": "judicial-opinion"},
     "status": "draft",
     "blocks": [
         {"type": "keep", "start": "Justice NELSON", "end": "doorknobs."},
@@ -37,14 +37,14 @@ def _write_unit(tmp_path, components):
 def _write_case_component(tmp_path):
     (tmp_path / "spec.json").write_text(json.dumps(SPEC))
     (tmp_path / "raw.txt").write_text(RAW)
-    return {"kind": "case", "path": "spec.json", "raw": "raw.txt"}
+    return {"kind": "case", "path": "spec.json", "raw": "raw.txt", "rights": "judicial-opinion"}
 
 
 def test_build_unit_end_to_end_produces_pdf_clean_findings_and_timings(tmp_path):
     case = _write_case_component(tmp_path)
     (tmp_path / "intro.md").write_text("## Introductory Note\n\nSome apparatus text.\n")
     unit_path = _write_unit(tmp_path, [
-        {"kind": "apparatus", "path": "intro.md"},
+        {"kind": "apparatus", "path": "intro.md", "rights": "original-authored"},
         case,
     ])
     out_dir = tmp_path / "out"
@@ -69,8 +69,8 @@ def test_build_unit_end_to_end_produces_pdf_clean_findings_and_timings(tmp_path)
 
 def test_build_unit_reports_every_missing_component_not_just_the_first(tmp_path):
     unit_path = _write_unit(tmp_path, [
-        {"kind": "apparatus", "path": "missing-one.md"},
-        {"kind": "apparatus", "path": "missing-two.md"},
+        {"kind": "apparatus", "path": "missing-one.md", "rights": "original-authored"},
+        {"kind": "apparatus", "path": "missing-two.md", "rights": "original-authored"},
     ])
     out_dir = tmp_path / "out"
     timing_log = tmp_path / "timings.jsonl"
@@ -94,7 +94,7 @@ def test_build_unit_reports_every_missing_component_not_just_the_first(tmp_path)
 def test_build_unit_stops_before_render_on_error_finding(tmp_path):
     (tmp_path / "intro.md").write_text("TODO: fill this in\n")
     unit_path = _write_unit(tmp_path, [
-        {"kind": "apparatus", "path": "intro.md"},
+        {"kind": "apparatus", "path": "intro.md", "rights": "original-authored"},
     ])
     out_dir = tmp_path / "out"
     timing_log = tmp_path / "timings.jsonl"
@@ -103,7 +103,10 @@ def test_build_unit_stops_before_render_on_error_finding(tmp_path):
 
     assert exit_code == 1
     assert pdf_path is None
-    assert not out_dir.exists() or not list(out_dir.iterdir())
+    # No PDF is written. The assembly audit deliberately still is: an
+    # aborted build is exactly when an operator needs the record of what
+    # assembly did, including any `fixes` rewrite.
+    assert not list(out_dir.glob("*.pdf"))
     assert any(f.check == "placeholder" for f in findings)
 
 
@@ -154,3 +157,36 @@ def test_build_unit_stamps_every_row_with_the_invocations_run_id(tmp_path):
     assert len(second_ids) == 1
     # ...and the two invocations are distinguishable from each other
     assert first_ids != second_ids
+
+
+def test_build_persists_the_assembly_audit_beside_the_pdf(tmp_path):
+    """`result.audit` used to be computed and discarded, which left every
+    `fixes` rewrite with no record after the run."""
+    spec = dict(SPEC)
+    spec["fixes"] = {"the opinion": "the 0pinion"}
+    (tmp_path / "spec.json").write_text(json.dumps(spec))
+    (tmp_path / "raw.txt").write_text(RAW)
+    case = {"kind": "case", "path": "spec.json", "raw": "raw.txt",
+            "rights": "judicial-opinion"}
+    unit_path = _write_unit(tmp_path, [case])
+    out_dir = tmp_path / "out"
+
+    exit_code, findings, pdf_path = build_unit(
+        unit_path, out_dir, timing_log=tmp_path / "timings.jsonl"
+    )
+
+    audit_path = out_dir / "part00.audit.json"
+    assert audit_path.exists()
+    assert audit_path.parent == pdf_path.parent
+    audit = json.loads(audit_path.read_text())
+    assert audit["unit"] == "part00"
+    assert len(audit["cases"]) == 1
+    entry = audit["cases"][0]
+    assert entry["case_id"] == "hotchkiss"
+    assert entry["fixes"] == [
+        {"source": "the opinion", "replacement": "the 0pinion", "count": 1}
+    ]
+    assert entry["raw_chars"] == len(RAW)
+    # And the same rewrite is visible in the operator's findings, not only
+    # in the file.
+    assert any(f.check == "fix-applied" for f in findings)
