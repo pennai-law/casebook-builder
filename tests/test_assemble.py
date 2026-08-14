@@ -118,3 +118,57 @@ def test_fix_whose_source_is_absent_raises():
     with pytest.raises(AnchorError) as exc:
         assemble(spec, RAW)
     assert "nonexistent-string" in str(exc.value)
+
+
+def test_fix_matching_multiple_occurrences_raises():
+    # "the" (lowercase) occurs 4 times in RAW -- not a unique anchor, so a
+    # fix keyed on it must raise rather than silently rewriting all 4.
+    spec = spec_with([
+        {"type": "keep", "start": "Justice NELSON", "end": "of the court."},
+    ])
+    spec["fixes"] = {"the": "THE"}
+    with pytest.raises(AnchorError) as exc:
+        assemble(spec, RAW)
+    msg = str(exc.value)
+    assert "the" in msg
+    assert "4" in msg
+
+
+def test_chained_footnote_renumber_keeps_markers_distinct():
+    fn_raw = (
+        "Justice NELSON delivered the opinion.[^1] "
+        "The court also cites another case.[^2] "
+        "A third footnote follows here.[^3]\n"
+    )
+    spec = spec_with([
+        {"type": "keep", "start": "Justice NELSON", "end": "follows here.[^3]"},
+        {"type": "footnote", "label": "1", "action": "renumber", "new_label": "2"},
+        {"type": "footnote", "label": "2", "action": "renumber", "new_label": "3"},
+        {"type": "footnote", "label": "3", "action": "renumber", "new_label": "1"},
+    ])
+    out = assemble(spec, fn_raw)
+    # A naive sequential str.replace() over this cyclic map collapses all
+    # three markers into "[^1]" (the last replacement's target), because
+    # each rename's output becomes the next rename's input. A correct,
+    # single-pass rename keyed on the *original* label keeps all three
+    # footnotes distinct and correctly permuted.
+    assert "opinion.[^2]" in out.markdown
+    assert "another case.[^3]" in out.markdown
+    assert "follows here.[^1]" in out.markdown
+
+
+def test_out_of_order_keep_block_raises():
+    # The first block consumes text up to the end of RAW; the second block's
+    # start anchor only exists earlier in the document. The forward search
+    # from the cursor must be authoritative -- it must raise, not fall back
+    # to a global search and extract backward.
+    spec = spec_with([
+        {"type": "keep", "start": "The judgment", "end": "affirmed."},
+        {"type": "keep", "start": "Justice NELSON", "end": "of the court."},
+    ])
+    with pytest.raises(AnchorError) as exc:
+        assemble(spec, RAW)
+    msg = str(exc.value)
+    assert "Justice NELSON" in msg
+    assert "earlier" in msg
+    assert "document order" in msg

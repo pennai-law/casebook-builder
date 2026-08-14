@@ -7,12 +7,15 @@ copies slices of `raw`, and every non-source character comes from a declared
 
 from __future__ import annotations
 
+import re
 from typing import NamedTuple
 
 from casebook.specs import validate_spec
 
 ELLIPSIS = ". . ."
 DELETION_NOTICE = "[Justice {author}'s {kind} opinion is omitted.]"
+
+_FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]\s]+)\]")
 
 
 class AnchorError(ValueError):
@@ -25,33 +28,73 @@ class AssembleResult(NamedTuple):
 
 
 def _find(raw: str, needle: str, start_at: int, label: str) -> int:
+    """Forward-authoritative anchor search.
+
+    The forward search from ``start_at`` is the only search that may ever be
+    used to extract text -- a block can never jump backward and re-emit text
+    already copied. A global search is run only when the forward search
+    fails, and only to build a more helpful error message.
+    """
     idx = raw.find(needle, start_at)
-    if idx == -1:
-        idx = raw.find(needle)
-    if idx == -1:
-        window = raw[start_at : start_at + 160].replace("\n", " ")
+    if idx != -1:
+        return idx
+
+    window = raw[start_at : start_at + 160].replace("\n", " ")
+    global_idx = raw.find(needle)
+    if global_idx == -1:
         raise AnchorError(
             f"{label} anchor {needle!r} not found in raw text. "
             f"Text near the current position: {window!r}"
         )
-    return idx
+    raise AnchorError(
+        f"{label} anchor {needle!r} found only earlier in the document "
+        f"(at offset {global_idx}, expected at or after offset {start_at}); "
+        f"spec blocks must be in document order. "
+        f"Text near the current position: {window!r}"
+    )
 
 
-def _apply_fixes(raw: str, fixes: dict[str, str]) -> str:
+def _apply_fixes(raw: str, fixes: dict[str, str]) -> tuple[str, list[dict]]:
+    applied: list[dict] = []
     for source, replacement in fixes.items():
-        if source not in raw:
+        count = raw.count(source)
+        if count == 0:
             raise AnchorError(
                 f"fix source string {source!r} not present in raw text; "
                 f"remove the fix or correct it"
             )
+        if count > 1:
+            raise AnchorError(
+                f"fix source string {source!r} occurs {count} times in raw "
+                f"text; fixes must match exactly one occurrence -- lengthen "
+                f"the anchor to make it unique"
+            )
         raw = raw.replace(source, replacement)
-    return raw
+        applied.append({"source": source, "replacement": replacement, "count": count})
+    return raw, applied
+
+
+def _renumber_footnotes(markdown: str, renamed: dict[str, str]) -> str:
+    """Rename footnote references in one pass over the original markers.
+
+    Every match is decided from the label present in the *original* text --
+    never from another match's replacement -- so a chained or cyclic mapping
+    (e.g. {"1": "2", "2": "3", "3": "1"}) can never cascade one rename into
+    the next.
+    """
+
+    def _sub(match: re.Match) -> str:
+        label = match.group(1)
+        new = renamed.get(label)
+        return f"[^{new}]" if new else match.group(0)
+
+    return _FOOTNOTE_REF_RE.sub(_sub, markdown)
 
 
 def assemble(spec: dict, raw: str) -> AssembleResult:
     validate_spec(spec)
     raw_chars = len(raw)
-    working = _apply_fixes(raw, spec.get("fixes", {}))
+    working, fixes_applied = _apply_fixes(raw, spec.get("fixes", {}))
 
     pieces: list[str] = []
     audit = {
@@ -61,6 +104,7 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
         "inserts": [],
         "omissions": [],
         "problems": [],
+        "fixes": fixes_applied,
     }
     dropped_footnotes: set[str] = set()
     renamed_footnotes: dict[str, str] = {}
@@ -130,9 +174,7 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
 
     flush_ellipsis()
     markdown = "\n\n".join(p.strip() for p in pieces if p.strip())
-
-    for label, new in renamed_footnotes.items():
-        markdown = markdown.replace(f"[^{label}]", f"[^{new}]")
+    markdown = _renumber_footnotes(markdown, renamed_footnotes)
 
     audit["retention"] = (
         audit["kept_chars"] / raw_chars if raw_chars else 0.0
