@@ -77,3 +77,42 @@ def test_build_command_exits_nonzero_on_error_finding(tmp_path, capsys):
 
     assert rc != 0
     assert not (out_dir / "part00.pdf").exists()
+
+
+def test_build_command_reports_every_missing_component(tmp_path, capsys):
+    unit = {
+        "id": "part00",
+        "title": "Part 0: Origins",
+        "version": "v1",
+        "components": [
+            {"kind": "apparatus", "path": "missing-one.md"},
+            {"kind": "apparatus", "path": "missing-two.md"},
+        ],
+    }
+    unit_path = tmp_path / "unit.yaml"
+    unit_path.write_text(yaml.safe_dump(unit))
+    out_dir = tmp_path / "out"
+
+    rc = main(["build", str(unit_path), "--out", str(out_dir)])
+    captured = capsys.readouterr()
+
+    assert rc != 0
+    assert "missing-one.md" in captured.out
+    assert "missing-two.md" in captured.out
+
+
+def test_build_command_prints_timing_table_even_on_the_exception_path(tmp_path, capsys):
+    # An invalid manifest raises UnitError out of build_unit before any
+    # component work happens, but the 'load' stage still ran (and failed)
+    # before the raise, so its row belongs in the timing table -- an
+    # operator debugging a broken run should see it, not just the error.
+    unit_path = tmp_path / "unit.yaml"
+    unit_path.write_text(yaml.safe_dump({"id": "x", "title": "X", "components": []}))
+    out_dir = tmp_path / "out"
+
+    rc = main(["build", str(unit_path), "--out", str(out_dir)])
+    captured = capsys.readouterr()
+
+    assert rc != 0
+    assert "build failed" in captured.out
+    assert "load:" in captured.out

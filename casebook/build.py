@@ -64,7 +64,14 @@ def build_unit(
     """
     unit_path = Path(unit_path)
     content_dir = unit_path.parent
-    unit = load_unit(unit_path)
+
+    # The unit id -- the identifier every later stage is timed under -- only
+    # exists once the manifest has been loaded and validated, so this first
+    # stage (load + validate) is timed under the manifest's filename stem
+    # instead. Restructuring to learn the id earlier would mean parsing the
+    # manifest ahead of validating it, which defeats the point of validating.
+    with stage("load", unit_path.stem, log_path=timing_log):
+        unit = load_unit(unit_path)
     unit_id = unit["id"]
 
     findings: list[Finding] = []
@@ -75,18 +82,34 @@ def build_unit(
     with stage("assemble", unit_id, log_path=timing_log):
         for component in unit["components"]:
             path = component["path"]
-            if component["kind"] == "case":
-                spec = load_spec(content_dir / path)
-                raw = (content_dir / component["raw"]).read_text()
-                result = assemble(spec, raw)
-                text = result.markdown
-                cases.append((spec, raw))
-            else:
-                text = (content_dir / path).read_text()
+            try:
+                if component["kind"] == "case":
+                    spec = load_spec(content_dir / path)
+                    raw = (content_dir / component["raw"]).read_text()
+                    result = assemble(spec, raw)
+                    text = result.markdown
+                    cases.append((spec, raw))
+                else:
+                    text = (content_dir / path).read_text()
+            except OSError as exc:
+                # Missing or unreadable component files are the most likely
+                # real-world failure (content not yet written) and must not
+                # abort the whole build on the first one -- every component
+                # is attempted, and each unreadable one becomes a Finding
+                # like any other defect. Anything else (a malformed spec, a
+                # bad anchor) is still a genuinely unexpected error and
+                # propagates.
+                findings.append(
+                    Finding(
+                        "component-read", "error",
+                        f"component {path!r} could not be read: {exc}",
+                    )
+                )
+                continue
             components[path] = text
             pieces.append(text)
 
-    markdown = "\n\n".join(p.strip() for p in pieces if p.strip())
+        markdown = "\n\n".join(p.strip() for p in pieces if p.strip())
 
     with stage("verify", unit_id, log_path=timing_log):
         for spec, raw in cases:

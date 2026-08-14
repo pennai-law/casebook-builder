@@ -21,6 +21,22 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _print_timing_summary(timing_log: Path) -> None:
+    summary = summarise(timing_log)
+    for stage_name, stats in summary.items():
+        print(
+            f"{stage_name}: {stats['count']} run(s), "
+            f"{stats['seconds']}s total, {stats['mean_seconds']}s mean"
+        )
+    if "verify" in summary:
+        # verify_case re-runs assemble() internally (independent provenance
+        # check, per spec) -- the 'verify' row above bills that second
+        # assembly pass to verify, not to 'assemble'. Noted so Phase B's
+        # rates are read correctly rather than over-attributing cost to
+        # verification.
+        print("note: 'verify' includes a second internal assemble pass per case (for provenance independence)")
+
+
 def _run_build(args: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="casebook build")
     parser.add_argument("unit", type=Path, help="path to the unit manifest (YAML)")
@@ -32,6 +48,7 @@ def _run_build(args: list[str]) -> int:
         exit_code, findings, pdf_path = build_unit(opts.unit, opts.out, timing_log=timing_log)
     except (UnitError, SpecError, OSError) as exc:
         print(f"build failed: {exc}")
+        _print_timing_summary(timing_log)
         return 1
 
     for finding in findings:
@@ -42,11 +59,7 @@ def _run_build(args: list[str]) -> int:
     else:
         print("build stopped before rendering (see errors above)")
 
-    for stage_name, stats in summarise(timing_log).items():
-        print(
-            f"{stage_name}: {stats['count']} run(s), "
-            f"{stats['seconds']}s total, {stats['mean_seconds']}s mean"
-        )
+    _print_timing_summary(timing_log)
 
     return exit_code
 

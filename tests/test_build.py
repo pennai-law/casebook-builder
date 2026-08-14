@@ -58,24 +58,37 @@ def test_build_unit_end_to_end_produces_pdf_clean_findings_and_timings(tmp_path)
 
     rows = [json.loads(l) for l in timing_log.read_text().splitlines()]
     stages = {r["stage"] for r in rows}
-    assert stages == {"assemble", "verify", "render", "verify_pdf"}
-    assert all(r["unit"] == "part00" for r in rows)
+    assert stages == {"load", "assemble", "verify", "render", "verify_pdf"}
+    assert all(not r["failed"] for r in rows)
+    # unit id is only known after 'load' -- that row is billed to the
+    # manifest's filename stem instead, every later row to the unit id.
+    load_rows = [r for r in rows if r["stage"] == "load"]
+    assert load_rows and all(r["unit"] == "unit" for r in load_rows)
+    assert all(r["unit"] == "part00" for r in rows if r["stage"] != "load")
 
 
-def test_build_unit_skips_render_when_a_component_is_missing(tmp_path):
+def test_build_unit_reports_every_missing_component_not_just_the_first(tmp_path):
     unit_path = _write_unit(tmp_path, [
-        {"kind": "apparatus", "path": "missing.md"},
+        {"kind": "apparatus", "path": "missing-one.md"},
+        {"kind": "apparatus", "path": "missing-two.md"},
     ])
-    (tmp_path).mkdir(exist_ok=True)
     out_dir = tmp_path / "out"
     timing_log = tmp_path / "timings.jsonl"
 
-    with pytest.raises(FileNotFoundError):
-        build_unit(unit_path, out_dir, timing_log=timing_log)
+    exit_code, findings, pdf_path = build_unit(unit_path, out_dir, timing_log=timing_log)
 
-    # even though the build aborted, the assemble stage was still timed
+    assert exit_code == 1
+    assert pdf_path is None
+    read_findings = [f for f in findings if f.check == "component-read"]
+    messages = " ".join(f.message for f in read_findings)
+    assert "missing-one.md" in messages
+    assert "missing-two.md" in messages
+
+    # the assemble stage still completed (and was timed) rather than
+    # aborting on the first missing file
     rows = [json.loads(l) for l in timing_log.read_text().splitlines()]
-    assert [r for r in rows if r["stage"] == "assemble" and r["failed"]]
+    assemble_rows = [r for r in rows if r["stage"] == "assemble"]
+    assert assemble_rows and not assemble_rows[0]["failed"]
 
 
 def test_build_unit_stops_before_render_on_error_finding(tmp_path):
