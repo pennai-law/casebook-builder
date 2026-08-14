@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import uuid
 from pathlib import Path
 
 from casebook import __version__
@@ -21,20 +22,36 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _print_timing_summary(timing_log: Path) -> None:
-    summary = summarise(timing_log)
+def _print_stage_table(summary: dict, note: bool = False) -> None:
+    if not summary:
+        print("  (no stages recorded)")
+        return
     for stage_name, stats in summary.items():
+        failure_note = f" -- {stats['failures']} FAILED" if stats["failures"] else ""
         print(
-            f"{stage_name}: {stats['count']} run(s), "
-            f"{stats['seconds']}s total, {stats['mean_seconds']}s mean"
+            f"  {stage_name}: {stats['count']} run(s), "
+            f"{stats['seconds']}s total, {stats['mean_seconds']}s mean{failure_note}"
         )
-    if "verify" in summary:
+    if note and "verify" in summary:
         # verify_case re-runs assemble() internally (independent provenance
         # check, per spec) -- the 'verify' row above bills that second
         # assembly pass to verify, not to 'assemble'. Noted so Phase B's
         # rates are read correctly rather than over-attributing cost to
         # verification.
-        print("note: 'verify' includes a second internal assemble pass per case (for provenance independence)")
+        print("  note: 'verify' includes a second internal assemble pass per case (for provenance independence)")
+
+
+def _print_timing_summary(timing_log: Path, run_id: str) -> None:
+    # The log is append-only and accumulates across every invocation ever
+    # run against it, so a plain aggregate is a lifetime mean -- a re-run
+    # after a fix would silently blend a broken attempt into what looks
+    # like a clean number. This run's own cost is the default someone would
+    # quote, so it prints first, scoped to `run_id`; the lifetime view is a
+    # clearly labelled second section, not the default.
+    print(f"this run ({run_id}):")
+    _print_stage_table(summarise(timing_log, run_id=run_id), note=True)
+    print("lifetime (all runs recorded in this log):")
+    _print_stage_table(summarise(timing_log))
 
 
 def _run_build(args: list[str]) -> int:
@@ -53,12 +70,15 @@ def _run_build(args: list[str]) -> int:
     # location rather than some unrelated file at a default path.
     out_dir = opts.out if opts.out is not None else default_out_dir(opts.unit)
     timing_log = out_dir / "timings.jsonl"
+    run_id = uuid.uuid4().hex
 
     try:
-        exit_code, findings, pdf_path = build_unit(opts.unit, out_dir, timing_log=timing_log)
+        exit_code, findings, pdf_path = build_unit(
+            opts.unit, out_dir, timing_log=timing_log, run_id=run_id
+        )
     except (UnitError, SpecError, OSError) as exc:
         print(f"build failed: {exc}")
-        _print_timing_summary(timing_log)
+        _print_timing_summary(timing_log, run_id)
         return 1
 
     for finding in findings:
@@ -69,7 +89,7 @@ def _run_build(args: list[str]) -> int:
     else:
         print("build stopped before rendering (see errors above)")
 
-    _print_timing_summary(timing_log)
+    _print_timing_summary(timing_log, run_id)
 
     return exit_code
 

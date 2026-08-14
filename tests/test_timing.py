@@ -38,3 +38,29 @@ def test_summarise_aggregates_by_stage(tmp_path):
     summary = summarise(log)
     assert summary["assemble"]["count"] == 2
     assert summary["render"]["count"] == 1
+
+
+def test_stage_records_run_id(tmp_path):
+    log = tmp_path / "timings.jsonl"
+    with stage("assemble", "part00", log_path=log, run_id="run-1"):
+        pass
+    rows = [json.loads(l) for l in log.read_text().splitlines()]
+    assert rows[0]["run_id"] == "run-1"
+
+
+def test_summarise_can_scope_to_a_single_run_id(tmp_path):
+    log = tmp_path / "timings.jsonl"
+    with stage("assemble", "a", log_path=log, run_id="run-1"):
+        pass
+    with stage("assemble", "a", log_path=log, run_id="run-2"):
+        pass
+    with stage("render", "a", log_path=log, run_id="run-2"):
+        pass
+
+    this_run = summarise(log, run_id="run-2")
+    assert this_run["assemble"]["count"] == 1
+    assert this_run["render"]["count"] == 1
+
+    lifetime = summarise(log)
+    assert lifetime["assemble"]["count"] == 2
+    assert lifetime["render"]["count"] == 1

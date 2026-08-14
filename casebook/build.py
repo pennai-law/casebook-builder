@@ -17,6 +17,7 @@ Owns the sequencing decisions `casebook build` depends on:
 from __future__ import annotations
 
 import json
+import uuid
 from pathlib import Path
 
 import jsonschema
@@ -62,7 +63,10 @@ def load_unit(path: Path) -> dict:
 
 
 def build_unit(
-    unit_path: Path, out_dir: Path | None = None, timing_log: Path | None = None
+    unit_path: Path,
+    out_dir: Path | None = None,
+    timing_log: Path | None = None,
+    run_id: str | None = None,
 ) -> tuple[int, list[Finding], Path | None]:
     """Build one unit end to end.
 
@@ -70,6 +74,13 @@ def build_unit(
     not cwd-relative) when not given. `timing_log` defaults to
     `out_dir / "timings.jsonl"` -- inside whichever `out_dir` is actually in
     effect, so a build's timing log always lives with its own output.
+
+    `run_id` stamps every stage row this call writes, so rows from one
+    invocation are identifiable as a set even though the log is append-only
+    and accumulates across every build ever run against it. Defaults to a
+    fresh UUID when not given (e.g. by a caller that doesn't need to
+    correlate this run's rows against anything else); `cli.py` passes its
+    own so it can print a this-run summary alongside the lifetime one.
 
     Returns (exit_code, findings, pdf_path). `pdf_path` is None when the
     build stopped before rendering (an error-severity finding surfaced by
@@ -80,13 +91,14 @@ def build_unit(
     content_dir = unit_path.parent
     out_dir = Path(out_dir) if out_dir is not None else default_out_dir(unit_path)
     timing_log = Path(timing_log) if timing_log is not None else out_dir / "timings.jsonl"
+    run_id = run_id or uuid.uuid4().hex
 
     # The unit id -- the identifier every later stage is timed under -- only
     # exists once the manifest has been loaded and validated, so this first
     # stage (load + validate) is timed under the manifest's filename stem
     # instead. Restructuring to learn the id earlier would mean parsing the
     # manifest ahead of validating it, which defeats the point of validating.
-    with stage("load", unit_path.stem, log_path=timing_log):
+    with stage("load", unit_path.stem, log_path=timing_log, run_id=run_id):
         unit = load_unit(unit_path)
     unit_id = unit["id"]
 
@@ -95,7 +107,7 @@ def build_unit(
     pieces: list[str] = []
     cases: list[tuple[dict, str]] = []  # (spec, raw) pairs, verified separately below
 
-    with stage("assemble", unit_id, log_path=timing_log):
+    with stage("assemble", unit_id, log_path=timing_log, run_id=run_id):
         for component in unit["components"]:
             path = component["path"]
             try:
@@ -127,7 +139,7 @@ def build_unit(
 
         markdown = "\n\n".join(p.strip() for p in pieces if p.strip())
 
-    with stage("verify", unit_id, log_path=timing_log):
+    with stage("verify", unit_id, log_path=timing_log, run_id=run_id):
         for spec, raw in cases:
             findings.extend(verify_case(spec, raw))
         findings.extend(verify_unit(unit, components))
@@ -136,10 +148,10 @@ def build_unit(
         return 1, findings, None
 
     out_path = Path(out_dir) / f"{unit_id}.pdf"
-    with stage("render", unit_id, log_path=timing_log):
+    with stage("render", unit_id, log_path=timing_log, run_id=run_id):
         render_pdf(markdown, out_path, unit["title"], unit["version"], base_dir=content_dir)
 
-    with stage("verify_pdf", unit_id, log_path=timing_log):
+    with stage("verify_pdf", unit_id, log_path=timing_log, run_id=run_id):
         findings.extend(verify_pdf(out_path, markdown))
 
     exit_code = 1 if any(f.severity == "error" for f in findings) else 0

@@ -12,7 +12,7 @@ DEFAULT_LOG = Path("build/timings.jsonl")
 
 
 @contextmanager
-def stage(name: str, unit: str, log_path: Path | None = None):
+def stage(name: str, unit: str, log_path: Path | None = None, run_id: str | None = None):
     log_path = Path(log_path or DEFAULT_LOG)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     started = datetime.now(timezone.utc).isoformat()
@@ -30,12 +30,25 @@ def stage(name: str, unit: str, log_path: Path | None = None):
             "seconds": round(time.perf_counter() - t0, 3),
             "started": started,
             "failed": failed,
+            "run_id": run_id,
         }
         with log_path.open("a") as fh:
             fh.write(json.dumps(row) + "\n")
 
 
-def summarise(log_path: Path | None = None) -> dict:
+def summarise(log_path: Path | None = None, run_id: str | None = None) -> dict:
+    """Aggregate the timing log by stage.
+
+    With no `run_id`, this is a lifetime view across every row ever
+    written to `log_path` -- deliberately kept, since accumulating a rate
+    across many units/invocations is the whole point of the log. Pass
+    `run_id` to scope the aggregation to a single `casebook build`
+    invocation instead (every row `stage()` writes during one call to
+    `build_unit` shares one `run_id`) -- callers that want "what did this
+    run cost" rather than "what has every run ever cost" must filter
+    explicitly; nothing here silently narrows the log_path-only lifetime
+    view, which stays exactly as it always has.
+    """
     log_path = Path(log_path or DEFAULT_LOG)
     if not log_path.exists():
         return {}
@@ -44,6 +57,8 @@ def summarise(log_path: Path | None = None) -> dict:
         if not line.strip():
             continue
         row = json.loads(line)
+        if run_id is not None and row.get("run_id") != run_id:
+            continue
         entry = totals.setdefault(
             row["stage"], {"count": 0, "seconds": 0.0, "failures": 0}
         )

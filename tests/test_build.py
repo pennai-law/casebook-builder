@@ -133,3 +133,24 @@ def test_build_unit_defaults_output_and_timing_log_to_content_dir_not_cwd(tmp_pa
     # nothing was written beside the process's cwd
     assert not (elsewhere / "build").exists()
     assert default_out_dir(unit_path) == content_dir.resolve() / "build"
+
+
+def test_build_unit_stamps_every_row_with_the_invocations_run_id(tmp_path):
+    case = _write_case_component(tmp_path)
+    unit_path = _write_unit(tmp_path, [case])
+    out_dir = tmp_path / "out"
+    timing_log = tmp_path / "timings.jsonl"
+
+    build_unit(unit_path, out_dir, timing_log=timing_log)
+    build_unit(unit_path, out_dir, timing_log=timing_log)
+
+    rows = [json.loads(l) for l in timing_log.read_text().splitlines()]
+    assert len(rows) == 10  # 5 stages x 2 invocations
+    first_run, second_run = rows[:5], rows[5:]
+    first_ids = {r["run_id"] for r in first_run}
+    second_ids = {r["run_id"] for r in second_run}
+    # every row within one invocation shares one run_id...
+    assert len(first_ids) == 1
+    assert len(second_ids) == 1
+    # ...and the two invocations are distinguishable from each other
+    assert first_ids != second_ids
