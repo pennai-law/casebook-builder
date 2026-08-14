@@ -1,0 +1,639 @@
+#!/usr/bin/env python3
+"""Typeset assembled casebook markdown as a PDF."""
+
+from __future__ import annotations
+
+import html
+import re
+from datetime import date
+from pathlib import Path
+
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT
+from reportlab.lib.pagesizes import inch
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.pdfbase.pdfmetrics import (
+    EmbeddedType1Face,
+    Font,
+    registerFont,
+    registerFontFamily,
+    registerTypeFace,
+)
+from reportlab.platypus import (
+    BaseDocTemplate,
+    Flowable,
+    Frame,
+    KeepTogether,
+    PageBreak,
+    PageTemplate,
+    Paragraph,
+    Spacer,
+)
+
+
+PAGE_WIDTH = 7.5 * inch
+PAGE_HEIGHT = 10 * inch
+LEFT_MARGIN = 0.78 * inch
+RIGHT_MARGIN = 0.72 * inch
+TOP_MARGIN = 0.72 * inch
+BOTTOM_MARGIN = 0.68 * inch
+
+INK = colors.HexColor("#202326")
+MUTED = colors.HexColor("#5E6265")
+ACCENT = colors.HexColor("#7A2934")
+ACCENT_DARK = colors.HexColor("#55202A")
+HAIRLINE = colors.HexColor("#B9B1A8")
+WARM_GRAY = colors.HexColor("#F2EFEA")
+
+FONT_DIR = Path(__file__).parent.parent / "fonts"
+
+
+def register_fonts() -> None:
+    # TeX Gyre Schola ships from CTAN only as OpenType/CFF (opentype/) or
+    # Type 1 (type1/ + afm/). ReportLab's TTFont loader rejects CFF-outline
+    # OTF files outright ("postscript outlines are not supported" — verified
+    # against reportlab 4.4.10), so the four faces are embedded here as
+    # Type 1 (.pfb + .afm) via EmbeddedType1Face/Font, registered under the
+    # same "Casebook*" names the paragraph styles below expect.
+    faces = {
+        "Casebook": ("texgyreschola-regular.afm", "texgyreschola-regular.pfb"),
+        "Casebook-Bold": ("texgyreschola-bold.afm", "texgyreschola-bold.pfb"),
+        "Casebook-Italic": ("texgyreschola-italic.afm", "texgyreschola-italic.pfb"),
+        "Casebook-BoldItalic": (
+            "texgyreschola-bolditalic.afm",
+            "texgyreschola-bolditalic.pfb",
+        ),
+    }
+    missing = [
+        str(FONT_DIR / fname)
+        for afm, pfb in faces.values()
+        for fname in (afm, pfb)
+        if not (FONT_DIR / fname).exists()
+    ]
+    if missing:
+        raise RuntimeError(
+            "Redistributable fonts not installed: " + ", ".join(missing)
+        )
+    for name, (afm, pfb) in faces.items():
+        face = EmbeddedType1Face(str(FONT_DIR / afm), str(FONT_DIR / pfb))
+        registerTypeFace(face)
+        registerFont(Font(name, face.name, "WinAnsiEncoding"))
+    registerFontFamily(
+        "Casebook",
+        normal="Casebook",
+        bold="Casebook-Bold",
+        italic="Casebook-Italic",
+        boldItalic="Casebook-BoldItalic",
+    )
+
+
+def build_styles() -> dict[str, ParagraphStyle]:
+    base = getSampleStyleSheet()
+    return {
+        "cover_title": ParagraphStyle(
+            "CoverTitle",
+            parent=base["Normal"],
+            fontName="Casebook-Bold",
+            fontSize=35,
+            leading=39,
+            textColor=ACCENT_DARK,
+            alignment=TA_LEFT,
+            spaceAfter=13,
+        ),
+        "cover_unit": ParagraphStyle(
+            "CoverUnit",
+            parent=base["Normal"],
+            fontName="Helvetica-Bold",
+            fontSize=10,
+            leading=12,
+            tracking=1.4,
+            textColor=MUTED,
+            alignment=TA_LEFT,
+            spaceAfter=10,
+        ),
+        "cover_subtitle": ParagraphStyle(
+            "CoverSubtitle",
+            parent=base["Normal"],
+            fontName="Casebook-Bold",
+            fontSize=27,
+            leading=31,
+            textColor=INK,
+            alignment=TA_LEFT,
+            spaceAfter=16,
+        ),
+        "cover_author": ParagraphStyle(
+            "CoverAuthor",
+            parent=base["Normal"],
+            fontName="Casebook",
+            fontSize=12,
+            leading=15,
+            textColor=MUTED,
+            alignment=TA_LEFT,
+        ),
+        "topic_kicker": ParagraphStyle(
+            "TopicKicker",
+            parent=base["Normal"],
+            fontName="Helvetica-Bold",
+            fontSize=8,
+            leading=10,
+            tracking=1.2,
+            textColor=ACCENT,
+            alignment=TA_LEFT,
+            spaceAfter=9,
+            keepWithNext=True,
+        ),
+        "topic": ParagraphStyle(
+            "Topic",
+            parent=base["Normal"],
+            fontName="Casebook-Bold",
+            fontSize=22,
+            leading=26,
+            textColor=INK,
+            alignment=TA_LEFT,
+            spaceAfter=17,
+            keepWithNext=True,
+        ),
+        "case": ParagraphStyle(
+            "Case",
+            parent=base["Normal"],
+            fontName="Casebook-Bold",
+            fontSize=16.5,
+            leading=20,
+            textColor=ACCENT_DARK,
+            alignment=TA_LEFT,
+            spaceBefore=16,
+            spaceAfter=8,
+            keepWithNext=True,
+            allowWidows=0,
+            allowOrphans=0,
+        ),
+        "notes": ParagraphStyle(
+            "Notes",
+            parent=base["Normal"],
+            fontName="Helvetica-Bold",
+            fontSize=10.5,
+            leading=13,
+            tracking=0.45,
+            textColor=colors.white,
+            backColor=ACCENT,
+            borderPadding=(6, 8, 6, 8),
+            spaceBefore=11,
+            spaceAfter=13,
+            keepWithNext=True,
+        ),
+        "doctrine": ParagraphStyle(
+            "Doctrine",
+            parent=base["Normal"],
+            fontName="Casebook-Bold",
+            fontSize=14,
+            leading=17,
+            textColor=ACCENT_DARK,
+            alignment=TA_LEFT,
+            spaceBefore=13,
+            spaceAfter=8,
+            keepWithNext=True,
+        ),
+        "squib": ParagraphStyle(
+            "Squib",
+            parent=base["Normal"],
+            fontName="Casebook-Bold",
+            fontSize=12.2,
+            leading=15,
+            textColor=INK,
+            alignment=TA_LEFT,
+            spaceBefore=10,
+            spaceAfter=5,
+            keepWithNext=True,
+        ),
+        "subhead": ParagraphStyle(
+            "Subhead",
+            parent=base["Normal"],
+            fontName="Helvetica-Bold",
+            fontSize=8.5,
+            leading=11,
+            tracking=0.35,
+            textColor=ACCENT_DARK,
+            alignment=TA_LEFT,
+            spaceBefore=10,
+            spaceAfter=5,
+            keepWithNext=True,
+        ),
+        "discussion": ParagraphStyle(
+            "Discussion",
+            parent=base["Normal"],
+            fontName="Helvetica-Bold",
+            fontSize=8.6,
+            leading=11,
+            tracking=0.25,
+            textColor=ACCENT_DARK,
+            alignment=TA_LEFT,
+            spaceBefore=9,
+            spaceAfter=6,
+            keepWithNext=True,
+        ),
+        "body": ParagraphStyle(
+            "Body",
+            parent=base["Normal"],
+            fontName="Casebook",
+            fontSize=9.35,
+            leading=12.45,
+            textColor=INK,
+            alignment=TA_JUSTIFY,
+            firstLineIndent=13,
+            spaceAfter=5.2,
+            allowWidows=0,
+            allowOrphans=0,
+            splitLongWords=True,
+        ),
+        "citation": ParagraphStyle(
+            "Citation",
+            parent=base["Normal"],
+            fontName="Casebook-Bold",
+            fontSize=9,
+            leading=11.5,
+            textColor=MUTED,
+            alignment=TA_LEFT,
+            firstLineIndent=0,
+            spaceAfter=2.5,
+            keepWithNext=True,
+        ),
+        "quote": ParagraphStyle(
+            "Quote",
+            parent=base["Normal"],
+            fontName="Casebook",
+            fontSize=8.75,
+            leading=11.9,
+            textColor=colors.HexColor("#35393C"),
+            alignment=TA_JUSTIFY,
+            leftIndent=19,
+            rightIndent=8,
+            firstLineIndent=0,
+            borderColor=colors.HexColor("#D8D0C7"),
+            borderWidth=0.45,
+            borderPadding=(6, 8, 6, 8),
+            backColor=colors.HexColor("#F8F6F2"),
+            spaceBefore=4,
+            spaceAfter=7,
+            allowWidows=0,
+            allowOrphans=0,
+        ),
+        "footnote": ParagraphStyle(
+            "Footnote",
+            parent=base["Normal"],
+            fontName="Casebook",
+            fontSize=7.15,
+            leading=9.45,
+            textColor=colors.HexColor("#414548"),
+            alignment=TA_JUSTIFY,
+            leftIndent=15,
+            firstLineIndent=-15,
+            spaceBefore=1.5,
+            spaceAfter=2.8,
+            allowWidows=0,
+            allowOrphans=0,
+        ),
+        "question": ParagraphStyle(
+            "Question",
+            parent=base["Normal"],
+            fontName="Casebook",
+            fontSize=9.3,
+            leading=12.5,
+            textColor=INK,
+            alignment=TA_LEFT,
+            leftIndent=20,
+            firstLineIndent=-16,
+            spaceBefore=3,
+            spaceAfter=7,
+            allowWidows=0,
+            allowOrphans=0,
+        ),
+        "source": ParagraphStyle(
+            "Source",
+            parent=base["Normal"],
+            fontName="Casebook-Italic",
+            fontSize=7.15,
+            leading=9.3,
+            textColor=MUTED,
+            alignment=TA_LEFT,
+            firstLineIndent=0,
+            spaceBefore=3,
+            spaceAfter=5,
+        ),
+    }
+
+
+STYLES = build_styles()
+
+
+class LegalRule(Flowable):
+    def __init__(self, color=HAIRLINE, width=0.45, before=4, after=7):
+        super().__init__()
+        self.rule_color = color
+        self.rule_width = width
+        self.before = before
+        self.after = after
+        self.height = before + width + after
+
+    def wrap(self, avail_width, avail_height):
+        self.width = avail_width
+        return avail_width, self.height
+
+    def draw(self):
+        self.canv.setStrokeColor(self.rule_color)
+        self.canv.setLineWidth(self.rule_width)
+        self.canv.line(0, self.after, self.width, self.after)
+
+
+class TopicRule(LegalRule):
+    def __init__(self):
+        super().__init__(color=ACCENT, width=1.35, before=0, after=18)
+
+
+def make_draw_running_page(title: str):
+    def draw_running_page(canvas, doc):
+        page = canvas.getPageNumber()
+        if page == 1:
+            return
+
+        visible_page = page - 1
+        canvas.saveState()
+        canvas.setStrokeColor(HAIRLINE)
+        canvas.setLineWidth(0.35)
+        y = PAGE_HEIGHT - 0.44 * inch
+        canvas.line(LEFT_MARGIN, y, PAGE_WIDTH - RIGHT_MARGIN, y)
+
+        canvas.setFillColor(MUTED)
+        canvas.setFont("Helvetica-Bold", 6.7)
+        canvas.drawRightString(PAGE_WIDTH - RIGHT_MARGIN, y + 8, title.upper())
+
+        canvas.setFillColor(ACCENT_DARK)
+        canvas.setFont("Casebook-Bold", 8)
+        footer_y = 0.37 * inch
+        if visible_page % 2:
+            canvas.drawRightString(PAGE_WIDTH - RIGHT_MARGIN, footer_y, str(visible_page))
+        else:
+            canvas.drawString(LEFT_MARGIN, footer_y, str(visible_page))
+        canvas.restoreState()
+
+    return draw_running_page
+
+
+def protect_links_and_notes(text: str) -> tuple[str, list[str]]:
+    placeholders: list[str] = []
+
+    def stash(fragment: str) -> str:
+        token = f"@@CBTOKEN{len(placeholders)}@@"
+        placeholders.append(fragment)
+        return token
+
+    def link_repl(match: re.Match[str]) -> str:
+        label = html.escape(match.group(1), quote=False)
+        href = html.escape(match.group(2), quote=True)
+        return stash(f'<link href="{href}" color="#6B2530"><u>{label}</u></link>')
+
+    text = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", link_repl, text)
+
+    def footnote_repl(match: re.Match[str]) -> str:
+        label = match.group(1).rsplit("-", 1)[-1]
+        return stash(f'<super><font size="6.2">{html.escape(label)}</font></super>')
+
+    text = re.sub(r"\[\^([^\]]+)\]", footnote_repl, text)
+    return text, placeholders
+
+
+def pair_emphasis(text: str, marker: str, tag: str) -> str:
+    positions: list[int] = []
+    start = 0
+    while True:
+        pos = text.find(marker, start)
+        if pos < 0:
+            break
+        positions.append(pos)
+        start = pos + len(marker)
+    if len(positions) < 2:
+        return text
+    if len(positions) % 2:
+        positions = positions[:-1]
+    replacements: dict[int, str] = {}
+    for index, pos in enumerate(positions):
+        replacements[pos] = f"<{tag}>" if index % 2 == 0 else f"</{tag}>"
+    output: list[str] = []
+    cursor = 0
+    for pos in positions:
+        output.append(text[cursor:pos])
+        output.append(replacements[pos])
+        cursor = pos + len(marker)
+    output.append(text[cursor:])
+    return "".join(output)
+
+
+def inline_markdown(raw: str) -> str:
+    protected, placeholders = protect_links_and_notes(raw)
+    escaped = html.escape(protected, quote=False)
+    escaped = pair_emphasis(escaped, "**", "b")
+    escaped = pair_emphasis(escaped, "*", "i")
+    escaped = re.sub(r"`([^`]+)`", r'<font name="Courier">\1</font>', escaped)
+    for index, fragment in enumerate(placeholders):
+        escaped = escaped.replace(f"@@CBTOKEN{index}@@", fragment)
+    return escaped
+
+
+def plain_fallback(raw: str) -> str:
+    protected, placeholders = protect_links_and_notes(raw)
+    protected = protected.replace("**", "").replace("*", "")
+    escaped = html.escape(protected, quote=False)
+    for index, fragment in enumerate(placeholders):
+        escaped = escaped.replace(f"@@CBTOKEN{index}@@", fragment)
+    return escaped
+
+
+def paragraph(raw: str, style: ParagraphStyle) -> Paragraph:
+    try:
+        return Paragraph(inline_markdown(raw), style)
+    except Exception:
+        return Paragraph(plain_fallback(raw), style)
+
+
+def title_page_story(title: str, version: str) -> list[Flowable]:
+    stamp = f"{version} — {date.today().isoformat()}"
+    return [
+        Spacer(1, 1.2 * inch),
+        Paragraph(title, STYLES["cover_title"]),
+        LegalRule(color=ACCENT, width=2.2, before=0, after=21),
+        Spacer(1, 2.85 * inch),
+        Paragraph(stamp, STYLES["cover_unit"]),
+    ]
+
+
+def topic_story(raw_title: str) -> list[Flowable]:
+    match = re.match(r"([A-Z])\.\s*(.*)", raw_title)
+    if match:
+        letter, title = match.groups()
+        kicker = f"TOPIC {letter}"
+    else:
+        kicker, title = "TOPIC", raw_title
+    return [
+        Spacer(1, 0.42 * inch),
+        Paragraph(kicker, STYLES["topic_kicker"]),
+        Paragraph(inline_markdown(title), STYLES["topic"]),
+        TopicRule(),
+    ]
+
+
+def is_all_bold(line: str) -> bool:
+    return bool(re.fullmatch(r"\*\*.+\*\*", line.strip()))
+
+
+def is_source(line: str) -> bool:
+    plain = line.strip().lstrip("*").lower()
+    return plain.startswith("source:")
+
+
+def build_story(markdown_text: str) -> list[Flowable]:
+    lines = markdown_text.splitlines()
+    story: list[Flowable] = []
+    current_section = "body"
+    index = 0
+
+    while index < len(lines):
+        line = lines[index].rstrip()
+        stripped = line.strip()
+
+        if not stripped:
+            index += 1
+            continue
+
+        if stripped == r"\newpage":
+            story.append(PageBreak())
+            index += 1
+            continue
+
+        if stripped == "---":
+            story.append(LegalRule())
+            index += 1
+            continue
+
+        if stripped.startswith("# "):
+            current_section = "body"
+            story.extend(topic_story(stripped[2:].strip()))
+            index += 1
+            continue
+
+        if stripped.startswith("## "):
+            heading = stripped[3:].strip()
+            if heading == "Notes and Questions.":
+                current_section = "notes"
+                story.append(Paragraph(heading, STYLES["notes"]))
+            else:
+                current_section = "case"
+                story.append(paragraph(heading, STYLES["case"]))
+            index += 1
+            continue
+
+        if stripped.startswith("### "):
+            heading = stripped[4:].strip()
+            if current_section == "notes":
+                story.append(paragraph(heading, STYLES["squib"]))
+            else:
+                story.append(paragraph(heading.upper(), STYLES["subhead"]))
+            index += 1
+            continue
+
+        if stripped.startswith("#### "):
+            heading = stripped[5:].strip()
+            if heading == "Discussion Questions":
+                story.append(Paragraph(heading.upper(), STYLES["discussion"]))
+            else:
+                story.append(paragraph(heading.upper(), STYLES["subhead"]))
+            index += 1
+            continue
+
+        footnote = re.match(r"^\[\^([^\]]+)\]:\s*(.*)$", stripped)
+        if footnote:
+            note_id, note_text = footnote.groups()
+            label = note_id.rsplit("-", 1)[-1]
+            rendered = f'<super><b>{html.escape(label)}</b></super>&nbsp;&nbsp;{inline_markdown(note_text)}'
+            try:
+                story.append(Paragraph(rendered, STYLES["footnote"]))
+            except Exception:
+                safe = f'<super><b>{html.escape(label)}</b></super>&nbsp;&nbsp;{plain_fallback(note_text)}'
+                story.append(Paragraph(safe, STYLES["footnote"]))
+            index += 1
+            continue
+
+        if stripped.startswith(">"):
+            quote_lines: list[str] = []
+            while index < len(lines) and lines[index].strip().startswith(">"):
+                quote_lines.append(lines[index].strip()[1:].lstrip())
+                index += 1
+            story.append(paragraph(" ".join(quote_lines), STYLES["quote"]))
+            continue
+
+        numbered = re.match(r"^(\d+)\.\s+(.*)$", stripped)
+        if numbered:
+            number, question = numbered.groups()
+            rendered = f"<b>{number}.</b>&nbsp;&nbsp;{inline_markdown(question)}"
+            try:
+                story.append(Paragraph(rendered, STYLES["question"]))
+            except Exception:
+                safe = f"<b>{number}.</b>&nbsp;&nbsp;{plain_fallback(question)}"
+                story.append(Paragraph(safe, STYLES["question"]))
+            index += 1
+            continue
+
+        if is_source(stripped):
+            story.append(paragraph(stripped, STYLES["source"]))
+        elif is_all_bold(stripped):
+            story.append(paragraph(stripped, STYLES["citation"]))
+        else:
+            story.append(paragraph(stripped, STYLES["body"]))
+        index += 1
+
+    return story
+
+
+def render_pdf(markdown: str, out_path: Path, title: str, version: str) -> Path:
+    """Render assembled markdown to a chapter PDF."""
+    register_fonts()
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    story: list = []
+    story.extend(title_page_story(title, version))
+    story.append(PageBreak())
+    story.extend(build_story(markdown))
+
+    frame = Frame(
+        LEFT_MARGIN,
+        BOTTOM_MARGIN,
+        PAGE_WIDTH - LEFT_MARGIN - RIGHT_MARGIN,
+        PAGE_HEIGHT - TOP_MARGIN - BOTTOM_MARGIN,
+        leftPadding=0,
+        rightPadding=0,
+        topPadding=0,
+        bottomPadding=0,
+        id="body",
+    )
+    doc = BaseDocTemplate(
+        str(out_path),
+        pagesize=(PAGE_WIDTH, PAGE_HEIGHT),
+        leftMargin=LEFT_MARGIN,
+        rightMargin=RIGHT_MARGIN,
+        topMargin=TOP_MARGIN,
+        bottomMargin=BOTTOM_MARGIN,
+        title=title,
+        creator="Casebook Builder",
+        showBoundary=0,
+        pageCompression=1,
+    )
+    doc.addPageTemplates(
+        [
+            PageTemplate(
+                id="Casebook",
+                frames=[frame],
+                onPage=make_draw_running_page(title),
+            )
+        ]
+    )
+    doc.build(story)
+    return out_path
