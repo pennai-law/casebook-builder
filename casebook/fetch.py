@@ -79,12 +79,48 @@ def _cap_text(payload: dict) -> str:
     raise SourceMiss("CAP payload contained no opinion text")
 
 
+def _build_cp1252_repair_table() -> dict[int, str]:
+    """Map each CP1252 C1-range codepoint (0x80-0x9F) to the character it
+    should have been -- skipping the handful of codepoints CP1252 leaves
+    undefined in that range."""
+    table: dict[int, str] = {}
+    for codepoint in range(0x80, 0xA0):
+        try:
+            table[codepoint] = bytes([codepoint]).decode("cp1252")
+        except UnicodeDecodeError:
+            continue
+    return table
+
+
+# CourtListener's `html_lawbox` field carries mojibake baked into its
+# stored text, not a decoding bug on our end: verified live against
+# opinion 107160 (Graham v. John Deere, 383 U.S. 1) with a byte-level
+# check on the raw HTTP response -- the wire bytes are `\xc2\x97`, valid
+# UTF-8 for U+0097, exactly where the source opinion has an em dash. That
+# is what you get when a CP1252 byte (0x97 = em dash) is decoded as
+# Latin-1 (giving U+0097, a C1 control code) and the result is then
+# correctly UTF-8-encoded for storage/transmission -- so the mis-decode
+# happened once, upstream, on CourtListener's side, and every hop since
+# (their JSON encoding, this client's `requests` decoding, confirmed
+# above to select UTF-8 correctly for both) has faithfully preserved that
+# already-wrong codepoint. A scan of html_lawbox across several older
+# opinions (2026-08-14) found only U+0097 in practice, but a genuine C1
+# control code (U+0080-U+009F) has no legitimate place in case-law prose,
+# so the repair below covers the whole CP1252 control range on general
+# principle rather than patching the one character seen so far. It is
+# scoped to `_html_to_text` -- the CourtListener HTML-to-text boundary --
+# so CAP text (which never passes through this function) is untouched,
+# and it runs before `_clean`, so `_clean`'s own contract doesn't change.
+_CP1252_MOJIBAKE_TABLE = _build_cp1252_repair_table()
+
+
 def _html_to_text(markup: str) -> str:
     """Strip tags to prose. CourtListener serves HTML, not plain text."""
     text = re.sub(r"(?is)<(script|style).*?</\1>", " ", markup)
     text = re.sub(r"(?i)<(/?)(p|div|br|h[1-6]|blockquote)[^>]*>", "\n", text)
     text = re.sub(r"<[^>]+>", "", text)
-    return unescape(text)
+    text = unescape(text)
+    return text.translate(_CP1252_MOJIBAKE_TABLE)
 
 
 # Verified against the live v4 API on 2026-08-14 (Graham, opinion 107160):

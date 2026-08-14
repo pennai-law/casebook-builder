@@ -124,6 +124,31 @@ def test_cluster_without_nested_opinion_raises():
     assert "opinion id" in str(exc.value)
 
 
+def test_courtlistener_em_dash_mojibake_is_repaired():
+    """Recorded byte sequence from opinion 107160 (Graham v. John Deere,
+    383 U.S. 1), verified live against the CourtListener v4 API on
+    2026-08-14: the raw HTTP response bytes at this offset are
+    `\\xc2\\x97` -- valid UTF-8 for U+0097 -- exactly where the source
+    opinion has an em dash. `requests` selects UTF-8 correctly for this
+    response (JSON with no charset param defaults to UTF-8 per RFC 4627),
+    so decoding the recorded bytes as UTF-8 reproduces exactly what
+    `resp.json()` handed to `_courtlistener_search` -- the mojibake is
+    baked into CourtListener's stored html_lawbox text itself, not
+    introduced by our HTTP/JSON decoding."""
+    raw_bytes = b"against the backdrop of the practices\xc2\x97eventually curtailed"
+    decoded = raw_bytes.decode("utf-8")
+    assert "\x97" in decoded  # confirms the recorded bytes reproduce the defect
+
+    out = fetchmod._html_to_text(f"<p>{decoded}</p>")
+    assert "\x97" not in out
+    assert "practices—eventually curtailed" in out  # em dash, U+2014
+
+
+def test_html_to_text_leaves_ordinary_text_untouched():
+    out = fetchmod._html_to_text("<p>Ordinary opinion text, no mojibake.</p>")
+    assert out.strip() == "Ordinary opinion text, no mojibake."
+
+
 def test_token_prefers_env_then_credential_file(tmp_path, monkeypatch):
     monkeypatch.setenv("COURTLISTENER_TOKEN", "from-env")
     assert fetchmod.courtlistener_token() == "from-env"
