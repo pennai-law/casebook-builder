@@ -71,7 +71,16 @@ def test_empty_plain_text_does_not_win_over_html(monkeypatch):
     class FakeSession:
         def get(self, url, params=None, headers=None, timeout=None):
             if "search" in url:
-                return FakeResp({"results": [{"opinions": [{"id": 107160}]}]})
+                return FakeResp(
+                    {
+                        "results": [
+                            {
+                                "citation": ["383 U.S. 1"],
+                                "opinions": [{"id": 107160}],
+                            }
+                        ]
+                    }
+                )
             calls["detail"] = url
             return FakeResp(
                 {
@@ -102,7 +111,13 @@ def test_cluster_without_nested_opinion_raises():
 
     class FakeSession:
         def get(self, url, params=None, headers=None, timeout=None):
-            return FakeResp({"results": [{"caseName": "X v. Y", "opinions": []}]})
+            return FakeResp(
+                {
+                    "results": [
+                        {"caseName": "X v. Y", "citation": ["1 U.S. 1"], "opinions": []}
+                    ]
+                }
+            )
 
     with pytest.raises(fetchmod.SourceMiss) as exc:
         fetchmod._courtlistener_search("1 U.S. 1", "tok", FakeSession())
@@ -129,6 +144,199 @@ def test_missing_token_produces_a_clear_source_miss(tmp_path, monkeypatch):
     with pytest.raises(fetchmod.SourceMiss) as exc:
         fetchmod._courtlistener_search("1 U.S. 1", None, None)
     assert "TOKEN" in str(exc.value).upper()
+
+
+@pytest.fixture
+def cl_search_payload():
+    return json.loads(
+        (Path(__file__).parent / "fixtures" / "cl_graham.json").read_text()
+    )
+
+
+class _FakeResp:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._payload
+
+
+def test_search_query_is_citation_field_scoped(cl_search_payload):
+    """Regression pin for the live-verified fix: a bare-phrase query
+
+    (q='"383 U.S. 1"') matches any opinion that merely cites the case, not
+    the case itself — confirmed live 2026-08-14 against a Federal Circuit
+    dissent that quotes Graham. The query must stay scoped to the citation
+    field. A future refactor reverting this must fail here, not silently.
+    """
+    calls = {}
+
+    class FakeSession:
+        def get(self, url, params=None, headers=None, timeout=None):
+            if "search" in url:
+                calls["params"] = params
+                return _FakeResp(cl_search_payload)
+            return _FakeResp({"plain_text": "", "html_lawbox": "<p>text</p>"})
+
+    fetchmod._courtlistener_search("383 U.S. 1", "tok", FakeSession())
+    assert calls["params"]["q"] == 'citation:"383 U.S. 1"'
+
+
+def test_real_cluster_fixture_matches_and_reports_metadata(cl_search_payload):
+    """Exercises the recorded cl_graham.json search shape end-to-end: the
+    citation-match guard against the real cluster, and the metadata the
+    guard is supposed to surface.
+
+    Note: this fixture was recorded with the pre-fix case-name query
+    (q="Graham v. John Deere Co."), so it legitimately carries 20 results —
+    Graham is still result[0], but this exercises the multi-result /
+    ambiguity-recording path rather than the single-result path.
+    """
+
+    class FakeSession:
+        def get(self, url, params=None, headers=None, timeout=None):
+            if "search" in url:
+                return _FakeResp(cl_search_payload)
+            assert "107160" in url
+            return _FakeResp(
+                {"plain_text": "", "html_lawbox": "<p>Real Graham body text.</p>"}
+            )
+
+    got = fetchmod._courtlistener_search("383 U.S. 1", "tok", FakeSession())
+    assert got["id"] == 107160
+    assert "383 U.S. 1" in got["citation_match"]
+    assert got["result_count"] == len(cl_search_payload["results"])
+    assert got["competing_citations"] is not None
+    assert len(got["competing_citations"]) == got["result_count"]
+    assert "Real Graham body text." in got["text"]
+
+
+def test_citation_mismatch_raises_source_miss():
+    """If the top cluster's citation list doesn't contain the requested
+    citation, refuse it instead of silently using the wrong case."""
+
+    class FakeSession:
+        def get(self, url, params=None, headers=None, timeout=None):
+            return _FakeResp(
+                {
+                    "results": [
+                        {
+                            "caseName": "Wrong Case",
+                            "citation": ["999 F.3d 1"],
+                            "opinions": [{"id": 1}],
+                        }
+                    ]
+                }
+            )
+
+    with pytest.raises(fetchmod.SourceMiss) as exc:
+        fetchmod._courtlistener_search("383 U.S. 1", "tok", FakeSession())
+    msg = str(exc.value)
+    assert "383 U.S. 1" in msg
+    assert "999 F.3d 1" in msg
+
+
+def test_citation_match_tolerates_whitespace_differences():
+    class FakeSession:
+        def get(self, url, params=None, headers=None, timeout=None):
+            if "search" in url:
+                return _FakeResp(
+                    {
+                        "results": [
+                            {
+                                "caseName": "X",
+                                "citation": ["383  U.S.   1"],
+                                "opinions": [{"id": 1}],
+                            }
+                        ]
+                    }
+                )
+            return _FakeResp({"plain_text": "", "html_lawbox": "<p>text</p>"})
+
+    got = fetchmod._courtlistener_search("383 U.S. 1", "tok", FakeSession())
+    assert got["id"] == 1
+
+
+def test_ambiguous_results_are_recorded_not_silently_resolved():
+    class FakeSession:
+        def get(self, url, params=None, headers=None, timeout=None):
+            if "search" in url:
+                return _FakeResp(
+                    {
+                        "results": [
+                            {
+                                "caseName": "A",
+                                "citation": ["383 U.S. 1"],
+                                "opinions": [{"id": 1}],
+                            },
+                            {
+                                "caseName": "B",
+                                "citation": ["383 U.S. 1", "other cite"],
+                                "opinions": [{"id": 2}],
+                            },
+                        ]
+                    }
+                )
+            return _FakeResp({"plain_text": "", "html_lawbox": "<p>text</p>"})
+
+    got = fetchmod._courtlistener_search("383 U.S. 1", "tok", FakeSession())
+    assert got["result_count"] == 2
+    assert len(got["competing_citations"]) == 2
+
+
+def test_fetch_case_records_courtlistener_metadata(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        fetchmod,
+        "_courtlistener_search",
+        lambda cite, token, session: {
+            "text": "OPINION TEXT " * 200,
+            "id": 999,
+            "url": "https://cl/999",
+            "opinion_type": "majority",
+            "citation_match": ["1 U.S. 1"],
+            "result_count": 1,
+            "competing_citations": None,
+        },
+    )
+    result = fetchmod.fetch_case("1 U.S. 1", "x", tmp_path, provider="courtlistener")
+    meta = json.loads(result.meta_path.read_text())
+    assert meta["courtlistener_opinion_id"] == 999
+    assert meta["courtlistener_opinion_type"] == "majority"
+    assert meta["courtlistener_matched_citation"] == ["1 U.S. 1"]
+    assert meta["courtlistener_result_count"] == 1
+    assert "courtlistener_competing_citations" not in meta
+
+
+def test_dissent_not_chosen_over_lead_opinion():
+    """Federal Circuit clusters routinely carry sibling dissents/concurrences
+    alongside the majority — pick the non-dissent, non-concurrence opinion."""
+
+    class FakeSession:
+        def get(self, url, params=None, headers=None, timeout=None):
+            if "search" in url:
+                return _FakeResp(
+                    {
+                        "results": [
+                            {
+                                "caseName": "X",
+                                "citation": ["1 F.4th 1"],
+                                "opinions": [
+                                    {"id": 10, "type": "dissent"},
+                                    {"id": 11, "type": "majority"},
+                                ],
+                            }
+                        ]
+                    }
+                )
+            assert "11" in url
+            return _FakeResp({"plain_text": "", "html_lawbox": "<p>Majority text.</p>"})
+
+    got = fetchmod._courtlistener_search("1 F.4th 1", "tok", FakeSession())
+    assert got["id"] == 11
+    assert got["opinion_type"] == "majority"
 
 
 def test_control_characters_stripped(tmp_path, monkeypatch):

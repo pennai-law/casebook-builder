@@ -99,6 +99,17 @@ def _html_to_text(markup: str) -> str:
 _TEXT_FIELDS = ("html_lawbox", "xml_harvard", "html_with_citations", "html", "plain_text")
 
 
+def _normalize_cite(text: str) -> str:
+    """Collapse whitespace only — reporter strings vary in spacing, but two
+    genuinely different citations must never be treated as the same one."""
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _citation_matches(requested: str, returned: list[str]) -> bool:
+    target = _normalize_cite(requested)
+    return any(_normalize_cite(c) == target for c in returned)
+
+
 def _courtlistener_search(citation: str, token: str | None, session) -> dict:
     if not token:
         raise SourceMiss(
@@ -122,10 +133,36 @@ def _courtlistener_search(citation: str, token: str | None, session) -> dict:
     if not results:
         raise SourceMiss(f"CourtListener returned no results for {citation!r}")
 
-    opinions = results[0].get("opinions") or []
-    if not opinions or not opinions[0].get("id"):
+    top = results[0]
+    returned_citations = top.get("citation") or []
+    if not _citation_matches(citation, returned_citations):
+        raise SourceMiss(
+            f"CourtListener's top result does not carry the requested "
+            f"citation. Requested {citation!r}, cluster carried "
+            f"{returned_citations!r} (case: {top.get('caseName')!r}). "
+            "Refusing to use a possible mismatch."
+        )
+    competing = [r.get("citation") for r in results] if len(results) > 1 else None
+
+    opinions = top.get("opinions") or []
+    if not opinions:
         raise SourceMiss("CourtListener cluster carried no opinion id")
-    opinion_id = opinions[0]["id"]
+
+    # Prefer a non-dissent, non-concurrence opinion when the cluster has
+    # more than one (routine for Federal Circuit patent cases). CourtListener's
+    # type vocabulary isn't CAP's (e.g. "combined-opinion"), so this is
+    # deliberately a substring check, not a taxonomy — fall back to the
+    # first opinion if nothing looks unambiguously like the lead one.
+    chosen = opinions[0]
+    for op in opinions:
+        op_type = (op.get("type") or "").lower()
+        if "dissent" not in op_type and "concur" not in op_type:
+            chosen = op
+            break
+
+    opinion_id = chosen.get("id")
+    if not opinion_id:
+        raise SourceMiss("CourtListener cluster carried no opinion id")
 
     detail = session.get(
         CL_OPINION.format(id=opinion_id), headers=headers, timeout=45
@@ -143,6 +180,10 @@ def _courtlistener_search(citation: str, token: str | None, session) -> dict:
                     "id": opinion_id,
                     "field": field,
                     "url": f"https://www.courtlistener.com/opinion/{opinion_id}/",
+                    "opinion_type": chosen.get("type"),
+                    "citation_match": returned_citations,
+                    "result_count": len(results),
+                    "competing_citations": competing,
                 }
 
     raise SourceMiss(
@@ -173,6 +214,7 @@ def fetch_case(
     text = ""
     used = ""
     url = ""
+    cl_detail: dict = {}
     for name in order:
         try:
             if name == "cap":
@@ -182,6 +224,7 @@ def fetch_case(
             else:
                 got = _courtlistener_search(citation, token, session)
                 text, url = got["text"], got["url"]
+                cl_detail = got
             used = name
             break
         except (SourceMiss, UnknownReporter) as exc:
@@ -196,18 +239,24 @@ def fetch_case(
     raw_path = out_dir / f"{case_id}.md"
     meta_path = out_dir / f"{case_id}.meta.json"
     raw_path.write_text(body)
-    meta_path.write_text(
-        json.dumps(
-            {
-                "id": case_id,
-                "citation": citation,
-                "provider": used,
-                "url": url,
-                "retrieved": date.today().isoformat(),
-                "chars": len(body),
-                "misses": misses,
-            },
-            indent=2,
-        )
-    )
+    meta: dict = {
+        "id": case_id,
+        "citation": citation,
+        "provider": used,
+        "url": url,
+        "retrieved": date.today().isoformat(),
+        "chars": len(body),
+        "misses": misses,
+    }
+    if used == "courtlistener":
+        # Auditability for the citation-match and opinion-selection guards:
+        # what was requested, what the cluster actually carried, whether the
+        # search was ambiguous, and which opinion (and type) was chosen.
+        meta["courtlistener_opinion_id"] = cl_detail.get("id")
+        meta["courtlistener_opinion_type"] = cl_detail.get("opinion_type")
+        meta["courtlistener_matched_citation"] = cl_detail.get("citation_match")
+        meta["courtlistener_result_count"] = cl_detail.get("result_count")
+        if cl_detail.get("competing_citations"):
+            meta["courtlistener_competing_citations"] = cl_detail["competing_citations"]
+    meta_path.write_text(json.dumps(meta, indent=2))
     return FetchResult(raw_path, meta_path, used, len(body))
