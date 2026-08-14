@@ -1,5 +1,9 @@
+import random
+
+import pytest
+
 from casebook.render import render_pdf
-from casebook.verify import verify_case, verify_pdf, verify_unit
+from casebook.verify import _CHUNK_BOUNDARY, _chunks, verify_case, verify_pdf, verify_unit
 
 RAW = (
     "Justice NELSON delivered the opinion of the court.[^1]\n"
@@ -292,3 +296,81 @@ def test_realistic_document_with_all_block_types_reports_no_content_loss(tmp_pat
     findings = verify_pdf(pdf, REALISTIC_DOC)
     loss = [f for f in findings if f.check == "content-loss"]
     assert not loss, [f.message for f in loss]
+
+
+SHORT_LINE = "Held: affirmed."
+DOC_WITH_SHORT_LINE = DOC + "\n\n" + SHORT_LINE
+
+
+def test_short_sentence_substitution_is_detected(tmp_path):
+    """A one-line holding (well under the old 40-char floor) is real prose
+    and must be compared, not silently skipped."""
+    pdf = render_pdf(DOC_WITH_SHORT_LINE, tmp_path / "s.pdf", title="Unit", version="v1")
+    claimed = DOC_WITH_SHORT_LINE.replace(SHORT_LINE, "Held: reversed.")
+    findings = verify_pdf(pdf, claimed)
+    loss = [f for f in findings if f.check == "content-loss"]
+    assert loss and "reversed" in loss[0].message.lower()
+
+
+_VARIED_WORDS = [
+    "equivalents", "prosecution", "estoppel", "specification", "claim",
+    "infringement", "nonobviousness", "prior", "art", "disclosure",
+    "enablement", "written", "description", "amendment", "surrender",
+    "territory", "function", "way", "result", "substantial", "identity",
+    "limitation", "element", "literal", "doctrine", "foreseeability",
+    "narrowing", "reissue", "reexamination", "presumption", "burden",
+    "persuasion", "clear", "convincing", "evidence", "expert", "testimony",
+    "jury", "instruction", "verdict", "appeal", "remand", "vacate",
+    "affirm", "reverse", "panel", "circuit", "certiorari", "opinion",
+]
+
+
+def _varied_paragraph(rng: random.Random, min_words: int = 12, max_words: int = 40) -> str:
+    n = rng.randint(min_words, max_words)
+    words = [rng.choice(_VARIED_WORDS) for _ in range(n)]
+    words[0] = words[0].capitalize()
+    return " ".join(words) + "."
+
+
+def _varied_doc(seed: int, paragraphs: int = 220) -> str:
+    """Multi-page document of varied vocabulary. Uniform filler text makes
+    sentence length constant, so page breaks land at the same relative
+    offset within a chunk on every trial -- an arithmetic accident that can
+    mask a page-boundary bug rather than exercise it. Varied sentence
+    lengths make each trial's page breaks fall at different points inside
+    different sentences' chunks."""
+    rng = random.Random(seed)
+    body = "\n\n".join(_varied_paragraph(rng) for _ in range(paragraphs))
+    return "# Varied Vocabulary Unit\n\n" + body
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_page_spanning_sentences_produce_no_false_alarm(tmp_path, seed):
+    doc = _varied_doc(seed)
+    pdf = render_pdf(doc, tmp_path / f"v{seed}.pdf", title="Varied", version="v1")
+    findings = verify_pdf(pdf, doc)
+    loss = [f for f in findings if f.check == "content-loss"]
+    assert not loss, [f.message for f in loss]
+
+
+def test_chunks_splits_into_fixed_size_word_groups():
+    sentence = (
+        "one two three four five six seven eight nine ten "
+        "eleven twelve thirteen fourteen"
+    )
+    assert _chunks(sentence, size=10) == [
+        "one two three four five six seven eight nine ten",
+        "eleven twelve thirteen fourteen",
+    ]
+
+
+def test_chunks_merges_a_short_trailing_remainder_into_the_prior_group():
+    sentence = "one two three four five six seven eight nine ten eleven"
+    assert _chunks(sentence, size=10) == [
+        "one two three four five six seven eight nine ten eleven",
+    ]
+
+
+def test_chunks_never_spans_a_chunk_boundary_marker():
+    sentence = f"reference{_CHUNK_BOUNDARY}points to a citation"
+    assert _chunks(sentence, size=10) == ["reference", "points to a citation"]

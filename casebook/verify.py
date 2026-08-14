@@ -13,6 +13,14 @@ from casebook.assemble import (
     _renumber_footnotes,
     assemble,
 )
+from casebook.render import (
+    BOTTOM_MARGIN,
+    LEFT_MARGIN,
+    PAGE_HEIGHT,
+    PAGE_WIDTH,
+    RIGHT_MARGIN,
+    TOP_MARGIN,
+)
 from casebook.specs import SpecError, validate_spec
 
 PLACEHOLDER_PATTERNS = (
@@ -259,7 +267,15 @@ def _sentences(markdown: str) -> list[str]:
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
     text = re.sub(r"[*_~`]", "", text)
     parts = re.split(r"(?<=[.?!])\s+", text)
-    return [p for p in parts if len(_normalise(p)) > 40]
+    # Everything reaching this point has already had directive syntax
+    # stripped above, so whatever is left -- however short -- is real prose
+    # the renderer is expected to have typeset: a one-line holding, "Id.",
+    # a short parenthetical. Excluding short sentences from the comparison
+    # would silently exempt exactly that content from the content-loss
+    # check, so the floor here only rules out genuinely empty fragments
+    # (e.g. a blank line, or a fence label that was left empty), not short
+    # sentences.
+    return [p for p in parts if _normalise(p)]
 
 
 # Non-whitespace sentinel marking a spot where the renderer inserts content
@@ -292,6 +308,22 @@ def _chunks(normalised_sentence: str, size: int = 10) -> list[str]:
     return chunks
 
 
+# Clip rectangle for the body frame render.py lays running text out in
+# (see render.py's Frame(LEFT_MARGIN, BOTTOM_MARGIN, ...)), expressed in
+# pymupdf's top-left-origin page coordinates rather than PDF/reportlab's
+# bottom-left-origin ones -- pymupdf flips the y-axis for you, so the
+# frame's reportlab y-span [BOTTOM_MARGIN, PAGE_HEIGHT - TOP_MARGIN]
+# (measured up from the bottom) becomes [TOP_MARGIN, PAGE_HEIGHT -
+# BOTTOM_MARGIN] (measured down from the top) here. Validated empirically
+# against a real rendered page, not derived from arithmetic alone: with
+# this clip, `make_draw_running_page`'s running title and page number
+# (drawn well outside the frame, at 0.44in from the top and 0.37in from
+# the bottom against a 0.72in/0.68in frame margin) are excluded from every
+# content page's extracted text, while every body paragraph -- including
+# ones running to a page's last visible line -- survives intact.
+_BODY_CLIP = (LEFT_MARGIN, TOP_MARGIN, PAGE_WIDTH - RIGHT_MARGIN, PAGE_HEIGHT - BOTTOM_MARGIN)
+
+
 def verify_pdf(pdf_path, markdown: str) -> list[Finding]:
     """Check that every substantial sentence of the assembled markdown
     survived rendering into the PDF a student actually receives.
@@ -308,11 +340,17 @@ def verify_pdf(pdf_path, markdown: str) -> list[Finding]:
     be satisfied by partial survival would pass PDFs that dropped half a
     paragraph at a page break -- exactly the defect class this check exists
     to catch.
+
+    Text is extracted clipped to the body frame (`_BODY_CLIP`) rather than
+    from the whole page, so the running header/footer `make_draw_running_page`
+    draws on every content page is never joined into the middle of a
+    sentence that happens to wrap a page -- which is the ordinary case for
+    any sentence near a page break, not a rare one.
     """
     import pymupdf
 
     doc = pymupdf.open(str(pdf_path))
-    rendered = _normalise(" ".join(page.get_text() for page in doc))
+    rendered = _normalise(" ".join(page.get_text(clip=_BODY_CLIP) for page in doc))
     doc.close()
 
     findings: list[Finding] = []
