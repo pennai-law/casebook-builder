@@ -4,7 +4,7 @@ from pathlib import Path
 import fitz  # pymupdf
 import pytest
 
-from casebook.render import AltTextMissing, render_pdf
+from casebook.render import AltTextMissing, inline_markdown, pair_emphasis, render_pdf
 
 SAMPLE = """# Hotchkiss v. Greenwood
 
@@ -259,3 +259,74 @@ def test_every_heading_survives_the_content_loss_check(tmp_path):
 
     out = render_pdf(HEADINGS, tmp_path / "u.pdf", title="Part 0", version="v1")
     assert verify_pdf(out, HEADINGS) == []
+
+
+def test_star_pagination_is_not_consumed_as_emphasis():
+    text = "The opinion continues at *4 and again at *12 of the reporter."
+    out = pair_emphasis(text, "*", "i")
+    assert out == text
+    assert "<i>" not in out
+
+
+def test_bracketed_star_footnote_marker_is_not_consumed_as_emphasis():
+    text = "Decided February 21, 1966.[*]"
+    out = pair_emphasis(text, "*", "i")
+    assert out == text
+    assert "<i>" not in out
+
+
+def test_legitimate_italics_still_render():
+    assert pair_emphasis("*Graham* v. John Deere Co.", "*", "i") == (
+        "<i>Graham</i> v. John Deere Co."
+    )
+    assert pair_emphasis("*id.* at 17.", "*", "i") == "<i>id.</i> at 17."
+    assert pair_emphasis("*see* Smith v. Jones.", "*", "i") == "<i>see</i> Smith v. Jones."
+
+
+def test_bold_still_renders():
+    assert pair_emphasis("**Held.**", "**", "b") == "<b>Held.</b>"
+
+
+def test_star_pagination_and_italics_on_the_same_line_both_behave():
+    text = "This holds true, *see id.* at *16, notwithstanding the dissent."
+    out = pair_emphasis(text, "*", "i")
+    assert out == "This holds true, <i>see id.</i> at *16, notwithstanding the dissent."
+
+
+def test_unbalanced_emphasis_still_degrades_instead_of_pairing():
+    # A lone, genuinely-unbalanced delimiter (odd count after exclusions)
+    # is truncated to the leading balanced pairs rather than raising.
+    text = "*a* stray *b"
+    out = pair_emphasis(text, "*", "i")
+    assert out == "<i>a</i> stray *b"
+
+
+def test_inline_markdown_keeps_italics_when_line_also_has_star_pagination():
+    text = "*Graham v. John Deere Co.*, 383 U.S. 1, 4 (1966), citing the record at *4."
+    out = inline_markdown(text)
+    assert "<i>Graham v. John Deere Co.</i>" in out
+    assert "*4" in out
+
+
+def test_mixed_pagination_and_italics_line_renders_italic_span_in_pdf(tmp_path):
+    """End-to-end: a line with both star pagination and legitimate italics
+    must not fall back to plain text -- the italic run must actually reach
+    the page as an italic font, not merely survive as a string."""
+    md = (
+        "# Part 0\n\n"
+        "As the Court explained in *Graham*, the analysis proceeds at *4 "
+        "of the reporter.\n"
+    )
+    out = render_pdf(md, tmp_path / "u.pdf", title="Part 0", version="v1")
+    doc = fitz.open(out)
+    italic_span_found = False
+    for page in doc:
+        for block in page.get_text("dict")["blocks"]:
+            for line in block.get("lines", []):
+                for span in line["spans"]:
+                    if "Graham" in span["text"] and "italic" in span["font"].lower():
+                        italic_span_found = True
+    text = "".join(page.get_text() for page in doc)
+    doc.close()
+    assert "*4" in text, "star pagination marker should still be present in the text"
+    assert italic_span_found, "expected 'Graham' to render in an italic font"

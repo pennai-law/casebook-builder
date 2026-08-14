@@ -22,6 +22,7 @@ from casebook.render import (
     PAGE_WIDTH,
     RIGHT_MARGIN,
     TOP_MARGIN,
+    paired_emphasis_positions,
 )
 from casebook.specs import SpecError, validate_spec
 
@@ -274,6 +275,28 @@ def verify_unit(unit: dict, components: dict[str, str]) -> list[Finding]:
     return findings
 
 
+def _strip_consumed_emphasis(text: str) -> str:
+    """Remove exactly the `**`/`*` characters render.py's `pair_emphasis`
+    converts to tags -- mirroring `inline_markdown`'s two-pass order
+    (`**` before `*`, since pairing off a `**` run also removes the `*`
+    characters a later single-`*` pass would otherwise see). Any `*` that
+    `pair_emphasis` leaves as literal text (star pagination, `[*]`, an
+    unbalanced leftover) is left untouched here as well, since that is
+    what will actually be on the rendered page."""
+    for marker in ("**", "*"):
+        positions = paired_emphasis_positions(text, marker)
+        if not positions:
+            continue
+        pieces: list[str] = []
+        cursor = 0
+        for pos in positions:
+            pieces.append(text[cursor:pos])
+            cursor = pos + len(marker)
+        pieces.append(text[cursor:])
+        text = "".join(pieces)
+    return text
+
+
 def _normalise(text: str) -> str:
     """Lowercase and collapse all whitespace runs (including newlines) to a
     single space. Used to compare markdown prose against PDF-extracted text,
@@ -306,9 +329,19 @@ def _sentences(markdown: str) -> list[str]:
       the page actually reads "reference[superscript-1] points": a one
       character narrower gap than the source, but still a gap.
     - markdown link syntax -- rendered as just the link label
-    - emphasis/code markers (``*``, ``_``, ``~``, backtick) -- render.py's
-      ``pair_emphasis``/``inline_markdown`` convert these to tags, so the
-      markers themselves never reach the page
+    - code markers (backtick) -- render.py always converts a paired code
+      span to a font tag, so the backticks themselves never reach the page
+    - ``_``/``~`` -- render.py's ``inline_markdown`` does nothing special
+      with these; they are stripped here only because they are not
+      meaningful prose punctuation, not because the renderer removes them
+    - ``*``/``**`` emphasis markers, but *only* the ones render.py's
+      ``pair_emphasis`` actually consumes into `<b>`/`<i>` tags
+      (``paired_emphasis_positions``). Star pagination (``*4``), a
+      bracketed footnote-style marker (``[*]``), and any other `*`
+      `pair_emphasis` treats as literal text are left alone here too,
+      because they stay literal on the rendered page -- stripping them
+      unconditionally would compare against text the PDF was never going
+      to contain.
     """
     text = markdown
     text = re.sub(r"(?m)^:::\s*$", "", text)
@@ -321,7 +354,8 @@ def _sentences(markdown: str) -> list[str]:
     text = re.sub(r"(?m)^\[\^[^\]]+\]:\s*", "", text)
     text = re.sub(r"\[\^[^\]]+\]", _CHUNK_BOUNDARY, text)
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
-    text = re.sub(r"[*_~`]", "", text)
+    text = _strip_consumed_emphasis(text)
+    text = re.sub(r"[_~`]", "", text)
     parts = re.split(r"(?<=[.?!])\s+", text)
     # Everything reaching this point has already had directive syntax
     # stripped above, so whatever is left -- however short -- is real prose
