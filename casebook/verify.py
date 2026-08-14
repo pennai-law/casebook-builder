@@ -150,8 +150,14 @@ def verify_case(spec: dict, raw: str) -> list[Finding]:
             )
         )
 
-    # 6. Footnote reference integrity.
-    dropped = set(result.audit.get("dropped_footnotes", []))
+    # 6. Footnote reference integrity. Dropped labels are re-derived from
+    #    the spec directly, not read from assemble's audit -- a buggy or
+    #    corrupted assemble that under-reports a dropped label must not
+    #    cause this check to miss a dangling reference.
+    dropped = {
+        b["label"] for b in spec["blocks"]
+        if b.get("type") == "footnote" and b.get("action") == "drop"
+    }
     referenced = set(re.findall(r"\[\^([^\]]+)\]", result.markdown))
     for label in sorted(dropped & referenced):
         findings.append(

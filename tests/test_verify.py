@@ -65,6 +65,31 @@ def test_provenance_detects_injected_text(monkeypatch):
     assert bad and bad[0].severity == "error"
 
 
+def test_footnote_integrity_catches_dangling_reference_even_if_audit_is_wrong(monkeypatch):
+    # Check 6 must derive dropped labels from the spec, not from assemble's
+    # own audit -- a buggy/corrupted assemble that under-reports a dropped
+    # footnote must not cause the check to miss a dangling reference.
+    import casebook.verify as v
+    from casebook.assemble import AssembleResult
+
+    def fake(spec, raw):
+        return AssembleResult(
+            "Justice NELSON delivered the opinion of the court.[^1]",
+            {"raw_chars": len(raw), "kept_chars": 30, "retention": 0.3,
+             "inserts": [], "omissions": [], "problems": [],
+             "dropped_footnotes": []},  # wrong: audit under-reports the drop
+        )
+
+    monkeypatch.setattr(v, "assemble", fake)
+    spec = base_spec([
+        {"type": "keep", "start": "Justice NELSON", "end": "of the court.[^1]"},
+        {"type": "footnote", "label": "1", "action": "drop"},
+    ])
+    findings = verify_case(spec, RAW)
+    errors = [f for f in findings if f.check == "footnote-integrity"]
+    assert errors and errors[0].severity == "error"
+
+
 def test_provenance_flags_fabricated_deletion_notice(monkeypatch):
     # Defect 1: a fabricated "[Justice X's ... opinion is omitted.]" notice
     # with no declared omit block behind it must be caught, not stripped on
