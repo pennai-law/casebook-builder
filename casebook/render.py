@@ -30,6 +30,8 @@ from reportlab.platypus import (
     PageTemplate,
     Paragraph,
     Spacer,
+    Table,
+    TableStyle,
 )
 
 
@@ -275,6 +277,42 @@ def build_styles() -> dict[str, ParagraphStyle]:
             spaceAfter=2.8,
             allowWidows=0,
             allowOrphans=0,
+        ),
+        "bullet": ParagraphStyle(
+            "Bullet",
+            parent=base["Normal"],
+            fontName="Casebook",
+            fontSize=9.35,
+            leading=12.45,
+            textColor=INK,
+            alignment=TA_LEFT,
+            leftIndent=22,
+            bulletIndent=9,
+            firstLineIndent=0,
+            spaceAfter=3,
+            allowWidows=0,
+            allowOrphans=0,
+        ),
+        "table_cell": ParagraphStyle(
+            "TableCell",
+            parent=base["Normal"],
+            fontName="Casebook",
+            fontSize=8.2,
+            leading=10.3,
+            textColor=INK,
+            alignment=TA_LEFT,
+            firstLineIndent=0,
+            splitLongWords=True,
+        ),
+        "table_head": ParagraphStyle(
+            "TableHead",
+            parent=base["Normal"],
+            fontName="Casebook-Bold",
+            fontSize=8.2,
+            leading=10.3,
+            textColor=INK,
+            alignment=TA_LEFT,
+            firstLineIndent=0,
         ),
         "question": ParagraphStyle(
             "Question",
@@ -554,6 +592,68 @@ def is_source(line: str) -> bool:
     return plain.startswith("source:")
 
 
+TABLE_ROW_RE = re.compile(r"^\|.*\|$")
+TABLE_SEP_RE = re.compile(r"^\|(\s*:?-{3,}:?\s*\|)+$")
+BULLET_RE = re.compile(r"^[-*]\s+(.*)$")
+
+
+def split_table_row(line: str) -> list[str]:
+    """Cells of a pipe-table row. Leading and trailing pipes are framing."""
+    return [cell.strip() for cell in line.strip()[1:-1].split("|")]
+
+
+def table_flowable(rows: list[list[str]]) -> Table:
+    """A GitHub-style pipe table: first row is the header. Cells wrap; column
+    widths are shared out by each column's longest cell, with a floor so a
+    short column is never squeezed to nothing."""
+    ncols = max(len(r) for r in rows)
+    rows = [r + [""] * (ncols - len(r)) for r in rows]
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    def plain(cell: str) -> str:
+        return re.sub(r"[*`]", "", cell)
+
+    # A column is never narrower than its longest single word, so no word is
+    # broken mid-letter; the rest of the width goes out in proportion to each
+    # column's longest cell.
+    pad = 9
+    floors = []
+    for c in range(ncols):
+        widest = 0.0
+        for i, row in enumerate(rows):
+            font = "Casebook-Bold" if i == 0 else "Casebook"
+            for word in plain(row[c]).split():
+                widest = max(widest, stringWidth(word, font, 8.2))
+        floors.append(widest + pad)
+    longest = [max(len(plain(r[c])) for r in rows) or 1 for c in range(ncols)]
+    spare = max(FRAME_WIDTH - sum(floors), 0)
+    widths = [f + spare * n / sum(longest) for f, n in zip(floors, longest)]
+    if sum(widths) > FRAME_WIDTH:
+        scale = FRAME_WIDTH / sum(widths)
+        widths = [w * scale for w in widths]
+    data = [
+        [paragraph(cell, STYLES["table_head" if i == 0 else "table_cell"]) for cell in row]
+        for i, row in enumerate(rows)
+    ]
+    table = Table(data, colWidths=widths, repeatRows=1, hAlign="LEFT")
+    table.setStyle(
+        TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("BACKGROUND", (0, 0), (-1, 0), WARM_GRAY),
+                ("LINEABOVE", (0, 0), (-1, 0), 0.6, HAIRLINE),
+                ("LINEBELOW", (0, 0), (-1, 0), 0.6, HAIRLINE),
+                ("LINEBELOW", (0, 1), (-1, -1), 0.3, HAIRLINE),
+                ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                ("TOPPADDING", (0, 0), (-1, -1), 3),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ]
+        )
+    )
+    return table
+
+
 def build_story(markdown_text: str, base_dir: Path | None = None) -> list[Flowable]:
     lines = markdown_text.splitlines()
     story: list[Flowable] = []
@@ -655,6 +755,28 @@ def build_story(markdown_text: str, base_dir: Path | None = None) -> list[Flowab
 
         if stripped.startswith("#### "):
             story.append(paragraph(stripped[5:].strip().upper(), STYLES["subhead"]))
+            index += 1
+            continue
+
+        if TABLE_ROW_RE.match(stripped):
+            table_lines: list[str] = []
+            while index < len(lines) and TABLE_ROW_RE.match(lines[index].strip()):
+                table_lines.append(lines[index].strip())
+                index += 1
+            rows = [split_table_row(t) for t in table_lines if not TABLE_SEP_RE.match(t)]
+            if rows:
+                story.append(Spacer(1, 3))
+                story.append(table_flowable(rows))
+                story.append(Spacer(1, 7))
+            continue
+
+        bullet = BULLET_RE.match(stripped)
+        if bullet and not stripped.startswith("**") and not stripped.startswith("* *"):
+            item = bullet.group(1)
+            try:
+                story.append(Paragraph(inline_markdown(item), STYLES["bullet"], bulletText="\u2022"))
+            except Exception:
+                story.append(Paragraph(plain_fallback(item), STYLES["bullet"], bulletText="\u2022"))
             index += 1
             continue
 

@@ -351,6 +351,17 @@ def _sentences(markdown: str) -> list[str]:
     text = re.sub(r"(?m)^---\s*$", "", text)
     text = re.sub(r"(?m)^#{1,6}\s+", "", text)
     text = re.sub(r"(?m)^>\s*", "", text)
+    # Pipe tables: render.py typesets each cell as its own paragraph, so the
+    # separator row disappears and a cell boundary is a chunk boundary, not
+    # adjacent prose. Bullets: the "- " marker becomes a typeset bullet.
+    text = re.sub(r"(?m)^\|(\s*:?-{3,}:?\s*\|)+\s*$", "", text)
+    text = re.sub(
+        r"(?m)^\|(.*)\|\s*$",
+        lambda m: _CHUNK_BOUNDARY.join(c.strip() for c in m.group(1).split("|")) + _CHUNK_BOUNDARY + ".",
+        text,
+    )
+    # The typeset bullet glyph sits between items, so each item starts a new chunk.
+    text = re.sub(r"(?m)^(?:-\s+|\*\s+(?!\*))", _CHUNK_BOUNDARY, text)
     text = re.sub(r"(?m)^\[\^[^\]]+\]:\s*", "", text)
     text = re.sub(r"\[\^[^\]]+\]", _CHUNK_BOUNDARY, text)
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)

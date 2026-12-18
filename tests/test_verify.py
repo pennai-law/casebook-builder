@@ -519,3 +519,39 @@ def test_a_real_ocr_repair_is_comfortably_under_the_cap():
     findings = verify_case(spec, HOLDING_RAW)
     assert not [f for f in findings if f.severity == "error"]
     assert "fix-applied" in codes(findings)
+
+
+TABLE_DOC = """# Regimes
+
+A short paragraph before the table so the page has running text.
+
+| Regime | Term | What infringes |
+|---|---|---|
+| Patent | Twenty years from filing | Making, using or selling the claimed invention |
+| Copyright | Life of the author plus seventy years | Copying protected expression |
+
+- A bullet item that should render with a typeset bullet, not a hyphen.
+- **A bold lead.** A second bullet item with *emphasis* inside it.
+"""
+
+
+def test_table_and_bullets_render_without_raw_markup(tmp_path):
+    pdf = render_pdf(TABLE_DOC, tmp_path / "t.pdf", title="Unit", version="v1")
+    findings = verify_pdf(pdf, TABLE_DOC)
+    assert not [f for f in findings if f.check == "content-loss"]
+    import pymupdf
+
+    doc = pymupdf.open(str(pdf))
+    text = " ".join(page.get_text() for page in doc)
+    doc.close()
+    assert "|" not in text
+    assert "---" not in text
+    assert "\u2022" in text
+    assert "- A bullet" not in text
+
+
+def test_lost_table_cell_is_detected(tmp_path):
+    rendered = TABLE_DOC.replace("Copying protected expression", "Something else entirely here")
+    pdf = render_pdf(rendered, tmp_path / "t.pdf", title="Unit", version="v1")
+    findings = verify_pdf(pdf, TABLE_DOC)
+    assert [f for f in findings if f.check == "content-loss"]
