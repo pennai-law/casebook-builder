@@ -43,7 +43,7 @@
       }
     },
     "cut_citations": {
-      "description": "Editor-reviewed citations removed silently after rule 25 stripping, each found by the exact text just before it (\"after\", then one space, then \"cite\"; exactly one occurrence). For a citation the automatic patterns cannot classify, such as an \"Id.\" that refers back to a removed party-brief cite. verify checks each removal against the citation grammar, so prose cannot be cut through this channel.",
+      "description": "Editor-reviewed citations removed silently after rule 25 stripping, each found by the exact text just before it (\"after\", then one space, then \"cite\"; exactly one occurrence). For a citation the automatic patterns cannot classify, such as an \"Id.\" that refers back to a removed party-brief cite. verify checks each removal against the citation grammar, so prose cannot be cut through this channel. A cut that begins with \";\" joins the text before it directly. A brief cite in a declared cut may carry one parenthetical, which the editor has read.",
       "type": "array",
       "items": {
         "type": "object",
@@ -61,7 +61,7 @@
           "cite": {
             "type": "string",
             "minLength": 2,
-            "maxLength": 120
+            "maxLength": 400
           }
         }
       }

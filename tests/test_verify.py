@@ -1935,3 +1935,29 @@ def test_declared_ibid_with_quotation_note_and_mid_sentence_id_verify_clean():
                                     {"after": "A standard \u201cfor all.\u201d", "cite": "Ibid. (internal quotation marks omitted)."}])
     found = verify_case(spec, raw)
     assert not [f for f in found if f.severity == "error"], found
+
+
+def test_declared_brief_cut_may_carry_its_parenthetical():
+    raw = ('Ariad concedes the requirement. See Appellee Br. 2 ("a description (i) of the '
+           'invention, and (ii) of the manner."). Instead Ariad contends otherwise. It held so (CA Fed. 1990); '
+           'cf. Brief for United States as Amicus Curiae 33 (arguing that reliance matters). Next.\n')
+    spec = base_spec([{"type": "keep", "start": "Ariad concedes", "end": "Next."}],
+                     cut_citations=[
+                         {"after": "Ariad concedes the requirement.",
+                          "cite": 'See Appellee Br. 2 ("a description (i) of the invention, and (ii) of the manner.").'},
+                         {"after": "It held so (CA Fed. 1990)",
+                          "cite": "; cf. Brief for United States as Amicus Curiae 33 (arguing that reliance matters)"}])
+    found = verify_case(spec, raw)
+    assert not [f for f in found if f.severity == "error"], found
+
+
+def test_declared_paren_without_a_brief_cite_is_invalid():
+    raw = "The court held so. (arguing that the rule is wrong). Next.\n"
+    spec = base_spec([{"type": "keep", "start": "The court", "end": "Next."}],
+                     cut_citations=[{"after": "The court held so.", "cite": "(arguing that the rule is wrong)."}])
+    assert "invalid-removal" in codes(verify_case(spec, raw))
+
+
+def test_automatic_record_strip_still_refuses_a_brief_parenthetical():
+    from casebook.verify import _invalid_citation
+    assert _invalid_citation({"kind": "record", "removed": " See Appellee Br. 2 (arguing a point)."})

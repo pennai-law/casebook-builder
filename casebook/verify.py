@@ -801,11 +801,25 @@ _CITE_TOKENS: list[tuple[str, re.Pattern]] = [(kind, re.compile(rx)) for kind, r
 )]
 
 
-def _cite_grammar_problem(text: str, comma_quote: bool) -> str | None:
-    """None if `text` is wholly citation grammar, else what is wrong."""
+_BALANCED_PAREN_RE = re.compile(r"\((?:[^()]|\([^()]*\))*\)")
+
+
+def _cite_grammar_problem(text: str, comma_quote: bool, brief_paren: bool = False) -> str | None:
+    """None if `text` is wholly citation grammar, else what is wrong.
+
+    `brief_paren` admits one parenthetical of any content directly after a
+    brief cite. Only an editor's declared cut sets it: the editor has read
+    the parenthetical, and it must still hang on a brief cite.
+    """
     pos, kinds = 0, []  # kinds: significant tokens so far
     saw_cite = False
     while pos < len(text):
+        if brief_paren and kinds and kinds[-1] == "brief" and text[pos] == "(":
+            m = _BALANCED_PAREN_RE.match(text, pos)
+            if m:
+                kinds.append("paren-brief")
+                pos = m.end()
+                continue
         for kind, pattern in _CITE_TOKENS:
             m = pattern.match(text, pos)
             if m and m.end() > pos:
@@ -840,7 +854,7 @@ def _invalid_citation(entry: dict) -> str | None:
     """Why a citation audit entry is not a citation, or None if it is."""
     removed = entry.get("removed", entry.get("text", ""))
     replacement = entry.get("replacement", "")
-    problem = _cite_grammar_problem(removed, bool(replacement))
+    problem = _cite_grammar_problem(removed, bool(replacement), entry.get("kind") == "declared")
     if problem:
         return problem
     if replacement and (not _REPLACEMENT_RE.fullmatch(replacement)
@@ -948,7 +962,8 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> li
                 elif stage == "record" and not (re.search(_CITE_ANCHOR, old) or re.search(_CITE_BRIEF, old)):
                     problem = "record deletion identifies no record locator"
                 elif stage == "declared":
-                    match = [c for c in cuts if old == " " + c.get("cite", "")
+                    match = [c for c in cuts
+                             if old == ("" if c.get("cite", "")[:1] == ";" else " ") + c.get("cite", "")
                              and current[:start].endswith(c.get("after", "\0"))]
                     if not match:
                         problem = "declared cut is not a listed cite at its listed position"

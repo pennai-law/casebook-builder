@@ -1283,3 +1283,11 @@ def test_supreme_court_brief_left_for_the_editor(text):
 def test_brief_with_description_removed():
     text = "basic scientific research. Ariad Br. on Rehearing En Banc at 38-39. This question"
     assert strip_citations(text, ["record"])[0] == "basic scientific research. This question"
+
+
+def test_declared_cut_starting_with_semicolon_joins_without_space():
+    raw = "It held so (CA Fed. 1990); cf. Brief for United States as Amicus Curiae 33 (arguing x). Next.\n"
+    spec = spec_with([{"type": "keep", "start": "It held", "end": "Next."}])
+    spec["cut_citations"] = [{"after": "It held so (CA Fed. 1990)",
+                              "cite": "; cf. Brief for United States as Amicus Curiae 33 (arguing x)"}]
+    assert assemble(spec, raw).markdown.strip() == "It held so (CA Fed. 1990). Next."

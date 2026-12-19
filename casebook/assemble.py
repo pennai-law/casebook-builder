@@ -922,7 +922,10 @@ def strip_citations(markdown: str, kinds, cuts=()) -> tuple[str, list[dict]]:
         removed.begin("declared")
         found = []
         for cut in cuts:
-            needle = cut["after"] + " " + cut["cite"]
+            # A cut that opens with ";" (a cite after another authority)
+            # joins the text before it directly: "...); cf. Brief ... 33".
+            joiner = "" if cut["cite"][:1] == ";" else " "
+            needle = cut["after"] + joiner + cut["cite"]
             at = markdown.find(needle)
             if at < 0 or markdown.find(needle, at + 1) >= 0:
                 raise AnchorError(
