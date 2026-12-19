@@ -7,7 +7,7 @@ with the spec.
 
 from __future__ import annotations
 
-from casebook.assemble import _apply_fixes, _find
+from casebook.assemble import AnchorError, _apply_fixes, _find, figure_markdown
 from casebook.specs import validate_spec
 
 # CriticMarkup-style insertion marks. Struck source keeps the `~~` it has
@@ -43,6 +43,7 @@ def render_preview(spec: dict, raw: str) -> str:
     working, _ = _apply_fixes(raw, spec.get("fixes", {}))
     spans: list[tuple[int, int]] = []
     additions: list[tuple[int, str]] = []
+    figures: list[dict] = []
     cursor = 0
     for block in spec["blocks"]:
         kind = block["type"]
@@ -52,6 +53,8 @@ def render_preview(spec: dict, raw: str) -> str:
             if kind == "omit":
                 spans.append((start, end))
             cursor = end
+        elif kind == "insert" and block["class"] == "figure":
+            figures.append(block)
         elif kind == "insert":
             text = block["text"]
             additions.append(
@@ -59,6 +62,22 @@ def render_preview(spec: dict, raw: str) -> str:
             )
         elif kind == "heading":
             additions.append((cursor, "#" * block["level"] + " " + block["text"]))
+
+    # A figure is anchored, not positional. The preview marks it right after
+    # its anchor -- the first occurrence outside every struck span, i.e. in
+    # kept text -- rather than at the following paragraph break, which in
+    # the raw text may fall inside an omission. `assemble` enforces the
+    # anchor's uniqueness; the preview only has to show where it lands.
+    for block in figures:
+        anchor = block["after"]
+        pos = working.find(anchor)
+        while pos != -1 and any(s <= pos < e for s, e in spans):
+            pos = working.find(anchor, pos + 1)
+        if pos == -1:
+            raise AnchorError(
+                f"figure {block['src']!r}: anchor {anchor!r} not found in kept text"
+            )
+        additions.append((pos + len(anchor), "\n\n" + figure_markdown(block) + "\n\n"))
 
     out: list[str] = []
     last = 0

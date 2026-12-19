@@ -14,15 +14,18 @@ from casebook.assemble import (
     _join_pieces,
     _renumber_footnotes,
     assemble,
+    figure_markdown,
 )
 from casebook.render import (
     BOTTOM_MARGIN,
     LEFT_MARGIN,
     PAGE_HEIGHT,
+    IMAGE_RE,
     PAGE_WIDTH,
     RIGHT_MARGIN,
     TOP_MARGIN,
     paired_emphasis_positions,
+    parse_image_attrs,
     split_case_heading,
     split_part_heading,
 )
@@ -54,6 +57,8 @@ def _expected_markdown(spec: dict, raw: str) -> str:
     pieces: list[str] = []
     joins: list[str] = []  # joins[i] is the join before pieces[i + 1]: "para" or "inline"
     renamed_footnotes: dict[str, str] = {}
+    kept: list[str] = []
+    figures: list[dict] = []
     cursor = 0
     pending_ellipsis = False
     # Same gap bookkeeping as assemble()'s walk, re-derived here rather than
@@ -93,6 +98,7 @@ def _expected_markdown(spec: dict, raw: str) -> str:
             join = _join_for(start)
             flush_ellipsis(join)
             _append(working[start:end], join)
+            kept.append(working[start:end])
             cursor = end
             last_real_end = end
             gap_open = False
@@ -119,6 +125,9 @@ def _expected_markdown(spec: dict, raw: str) -> str:
                 gap_open = False
             cursor = end
 
+        elif kind == "insert" and block["class"] == "figure":
+            figures.append(block)
+
         elif kind == "insert":
             join = _join_for(cursor)
             flush_ellipsis(join)
@@ -139,7 +148,30 @@ def _expected_markdown(spec: dict, raw: str) -> str:
 
     flush_ellipsis(_join_for(cursor))
     markdown = _join_pieces(pieces, joins)
+    markdown = _expected_with_figures(markdown, kept, figures)
     return _renumber_footnotes(markdown, renamed_footnotes)
+
+
+def _expected_with_figures(markdown: str, kept: list[str], figures: list[dict]) -> str:
+    """Re-derive figure placement by paragraph index rather than by offset
+    splicing (assemble's method): the anchor's end falls in paragraph N of
+    the markdown, and the figure follows paragraph N. Anchor-count rules
+    are assemble's to enforce -- it raises before verify could get here --
+    so a violation is reported here only as a mismatch, never silently
+    resolved."""
+    segments = markdown.split("\n\n")
+    after: dict[int, list[str]] = {}
+    for block in figures:
+        anchor = block["after"]
+        if sum(t.count(anchor) for t in kept) != 1 or markdown.count(anchor) != 1:
+            continue
+        end = markdown.index(anchor) + len(anchor)
+        after.setdefault(markdown[:end].count("\n\n"), []).append(figure_markdown(block))
+    out: list[str] = []
+    for i, segment in enumerate(segments):
+        out.append(segment)
+        out.extend(after.get(i, []))
+    return "\n\n".join(out)
 
 
 def _first_mismatch(expected: str, actual: str) -> tuple[int, str, str] | None:
@@ -335,6 +367,76 @@ def _strip_consumed_emphasis(text: str) -> str:
     return text
 
 
+IMAGE_LINE_RE = re.compile(r"(?m)^!\[.*$")
+
+
+def _figure_as_typeset(match: re.Match) -> str:
+    """What render.py prints for one figure line: its title caption and its
+    credit, each a separate chunk. Lines IMAGE_RE cannot read are left for
+    `verify_figures` to report, and contribute nothing here."""
+    image = IMAGE_RE.match(match.group(0))
+    if not image:
+        return ""
+    printed = []
+    if image.group("title"):
+        printed.append(image.group("title").strip())
+    try:
+        credit = parse_image_attrs(image.group("attrs")).get("credit")
+    except ValueError:
+        credit = None
+    if credit:
+        printed.append(credit)
+    if not printed:
+        return ""
+    return _CHUNK_BOUNDARY + _CHUNK_BOUNDARY.join(printed) + _CHUNK_BOUNDARY
+
+
+def verify_figures(components: dict[str, str], base_dir) -> list[Finding]:
+    """Pre-render figure checks across every component, cases included.
+
+    Every line that opens like an image must parse as one (otherwise it
+    would be typeset as literal markdown), carry alt text, resolve to a
+    file under ``base_dir`` (the unit directory, as render.py resolves it),
+    and have well-formed attributes. Reported as findings so a build lists
+    every bad figure at once instead of dying in the renderer on the first.
+    """
+    from pathlib import Path
+
+    findings: list[Finding] = []
+    for path, text in components.items():
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not stripped.startswith("!["):
+                continue
+            image = IMAGE_RE.match(stripped)
+            if not image:
+                findings.append(
+                    Finding("figure", "error",
+                            f"component {path!r}: figure line cannot be read "
+                            f"and would print as literal text: {stripped[:120]!r}")
+                )
+                continue
+            src = image.group("src").strip()
+            if not image.group("alt").strip():
+                findings.append(
+                    Finding("figure", "error",
+                            f"component {path!r}: figure {src!r} has no alt text")
+                )
+            if not (Path(base_dir) / src).is_file():
+                findings.append(
+                    Finding("figure", "error",
+                            f"component {path!r}: figure source {src!r} not found "
+                            f"(resolved against the unit directory)")
+                )
+            try:
+                parse_image_attrs(image.group("attrs"))
+            except ValueError as exc:
+                findings.append(
+                    Finding("figure", "error", f"component {path!r}: {exc}")
+                )
+    return findings
+
+
 def _normalise(text: str) -> str:
     """Lowercase and collapse all whitespace runs (including newlines) to a
     single space. Used to compare markdown prose against PDF-extracted text,
@@ -370,8 +472,11 @@ def _sentences(markdown: str) -> list[str]:
     - fenced ``:::statute``/``:::claim`` delimiter lines (the fence *body*
       is real prose and is kept; a label on the opening line is kept too,
       since render.py typesets it as its own paragraph)
-    - image embeds (``![alt](src)``) -- render.py typesets only the alt
-      text, as a caption, not the markdown line itself
+    - image embeds (``![alt](src "caption"){credit="..."}``) -- the
+      markdown line never reaches the page. A printed caption given as a
+      title, and a credit, are expected on the page as their own chunks;
+      an untitled legacy figure's alt-text caption is not required (it
+      never was), and alt text behind a title is never printed at all
     - ``\\newpage`` and bare ``---`` rule markers -- layout-only, no text
     - heading ``#`` prefixes and blockquote ``>`` prefixes; a case heading's
       name and citation, and a part heading's number and title, are split
@@ -405,7 +510,7 @@ def _sentences(markdown: str) -> list[str]:
     text = markdown
     text = re.sub(r"(?m)^:::\s*$", "", text)
     text = re.sub(r"(?m)^:::(?:statute|claim)\s*(.*)$", r"\1", text)
-    text = re.sub(r"(?m)^!\[[^\]]*\]\([^)]*\)\s*$", "", text)
+    text = IMAGE_LINE_RE.sub(_figure_as_typeset, text)
     text = re.sub(r"(?m)^\\newpage\s*$", "", text)
     text = re.sub(r"(?m)^---\s*$", "", text)
     text = re.sub(r"(?m)^#\s+(.+)$", _part_heading_as_typeset, text)
@@ -506,8 +611,8 @@ def verify_pdf(pdf_path, markdown: str) -> list[Finding]:
 
     This is deliberately one-directional: markdown -> PDF. Content the
     renderer adds that markdown never contained -- the title page, the
-    version stamp, running headers, figure alt-text captions -- is never
-    flagged, because this check is not a diff of the two documents, only a
+    version stamp, running headers, a legacy figure's alt-text caption -- is
+    never flagged, because this check is not a diff of the two documents, only a
     check that nothing was lost on the way to the page.
 
     Errs toward false alarms over false passes: a sentence is flagged the

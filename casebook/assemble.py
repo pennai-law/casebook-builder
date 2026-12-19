@@ -60,6 +60,24 @@ def _join_pieces(pieces: list[str], joins: list[str]) -> str:
     return out
 
 
+def figure_markdown(block: dict) -> str:
+    """The one-line markdown a `figure` insert assembles to, in the form
+    render.py's IMAGE_RE reads: alt in the brackets, the printed caption as
+    the title (an empty title prints no caption), credit and width in a
+    trailing attribute block. The schema forbids the characters that would
+    break this syntax (`]` in alt, `"` in caption and credit, `}` in credit),
+    so no escaping is needed."""
+    line = f'![{block["alt"]}]({block["src"]} "{block.get("caption", "")}")'
+    attrs = []
+    if "width" in block:
+        attrs.append(f'width={block["width"]:g}')
+    if "credit" in block:
+        attrs.append(f'credit="{block["credit"]}"')
+    if attrs:
+        line += "{" + " ".join(attrs) + "}"
+    return line
+
+
 class AnchorError(ValueError):
     """Raised when an anchor or fix string is not found in the raw text."""
 
@@ -158,6 +176,49 @@ def _renumber_footnotes(markdown: str, renamed: dict[str, str]) -> str:
     return _FOOTNOTE_REF_RE.sub(_sub, markdown)
 
 
+def _place_figures(markdown: str, kept: list[str], figures: list[dict]) -> str:
+    """Splice each figure line in after the paragraph whose kept text
+    contains the figure's `after` anchor.
+
+    The anchor must occur exactly once across the kept opinion text, and
+    exactly once in the assembled markdown as a whole -- so it can neither
+    be ambiguous nor land in an editorial insert or heading. The figure
+    goes at the first paragraph break at or after the anchor's end (or the
+    end of the case), never mid-paragraph: a block image inside a sentence
+    would split the sentence. Figures sharing a paragraph appear in spec
+    order.
+    """
+    placements: list[tuple[int, int, str]] = []
+    for order, block in enumerate(figures):
+        anchor = block["after"]
+        in_kept = sum(text.count(anchor) for text in kept)
+        if in_kept != 1:
+            raise AnchorError(
+                f"figure {block['src']!r}: anchor {anchor!r} occurs {in_kept} "
+                f"times in the kept opinion text; it must occur exactly once"
+                + (" -- lengthen it" if in_kept else "")
+            )
+        in_all = markdown.count(anchor)
+        if in_all != 1:
+            raise AnchorError(
+                f"figure {block['src']!r}: anchor {anchor!r} occurs once in "
+                f"kept text but {in_all} times in the assembled case (it also "
+                f"appears in an insert or heading); lengthen it"
+            )
+        end = markdown.index(anchor) + len(anchor)
+        brk = markdown.find("\n\n", end)
+        placements.append((len(markdown) if brk == -1 else brk, order, figure_markdown(block)))
+
+    out: list[str] = []
+    last = 0
+    for pos, _order, line in sorted(placements):
+        out.append(markdown[last:pos])
+        out.append("\n\n" + line)
+        last = pos
+    out.append(markdown[last:])
+    return "".join(out)
+
+
 def assemble(spec: dict, raw: str) -> AssembleResult:
     validate_spec(spec)
     raw_chars = len(raw)
@@ -175,6 +236,8 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
         "fixes": fixes_applied,
     }
     dropped_footnotes: set[str] = set()
+    kept: list[str] = []  # keep-block texts, for figure anchor resolution
+    figures: list[dict] = []
     renamed_footnotes: dict[str, str] = {}
     cursor = 0
     pending_ellipsis = False
@@ -216,6 +279,7 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
             flush_ellipsis(join)
             text = working[start:end]
             _append(text, join)
+            kept.append(text)
             audit["kept_chars"] += len(text)
             cursor = end
             last_real_end = end
@@ -250,6 +314,20 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
                 gap_open = False
             cursor = end
 
+        elif kind == "insert" and block["class"] == "figure":
+            # Anchored, not positional: placed after the walk, once the
+            # kept text it anchors to exists. It does not touch the cursor
+            # or the gap bookkeeping.
+            figures.append(block)
+            audit["inserts"].append(
+                {
+                    "class": "figure",
+                    "text": block.get("caption", ""),
+                    "src": block["src"],
+                    "after": block["after"],
+                }
+            )
+
         elif kind == "insert":
             join = _join_for(cursor)
             flush_ellipsis(join)
@@ -275,6 +353,9 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
 
     flush_ellipsis(_join_for(cursor))
     markdown = _join_pieces(pieces, joins)
+    # Figures are placed before footnote renumbering so their anchors are
+    # matched against the text as it stands in the raw source.
+    markdown = _place_figures(markdown, kept, figures)
     markdown = _renumber_footnotes(markdown, renamed_footnotes)
 
     audit["retention"] = (

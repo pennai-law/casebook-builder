@@ -27,7 +27,7 @@ from casebook.assemble import assemble
 from casebook.render import render_pdf
 from casebook.specs import load_spec
 from casebook.timing import stage
-from casebook.verify import Finding, verify_case, verify_pdf, verify_unit
+from casebook.verify import Finding, verify_case, verify_figures, verify_pdf, verify_unit
 
 UNIT_SCHEMA_PATH = Path(__file__).parent / "schemas" / "unit.schema.json"
 
@@ -162,6 +162,7 @@ def build_unit(
         for spec, raw in cases:
             findings.extend(verify_case(spec, raw))
         findings.extend(verify_unit(unit, components))
+        findings.extend(verify_figures(components, content_dir))
 
     if any(f.severity == "error" for f in findings):
         return 1, findings, None

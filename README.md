@@ -46,3 +46,57 @@ Two subcommands are implemented:
 library functions behind them are implemented and used by `build`, but
 invoking them from the CLI prints to stderr and exits non-zero rather than
 reporting a success it did not perform.
+
+## Figures
+
+A figure is a markdown image line on its own paragraph. Paths resolve from
+the unit manifest's directory.
+
+```markdown
+![Alt text for screen readers](../figures/x.png "Printed caption"){width=0.6 credit="U.S. Patent No. 2,627,798, Fig. 1"}
+```
+
+- **Alt text** (in the brackets) is required; the build fails without it.
+- **Caption.** A title (`"..."`) is printed as the caption in small type,
+  and the alt text is then not printed. With no title, the alt text is
+  printed as the caption, as before. An empty title (`""`) prints no
+  caption.
+- **Attributes** (optional): `width` is a fraction of the text width
+  (0 < w ≤ 1; default 4.5 in.); `credit` prints as a smaller source line
+  under the caption. Any other key is an error.
+- The figure is centred, scaled to fit the page, and kept on one page with
+  its caption and credit. Before rendering, the build checks every figure
+  line in every component: it must parse, carry alt text, and point at a
+  file that exists.
+
+**Inside a case.** Add a `figure` insert to the case spec. It is anchored
+rather than positional: it goes after the paragraph of kept opinion text
+that contains `after`, wherever the block sits in the list (by convention,
+right after the keep block holding the anchor). The anchor must occur
+exactly once in the kept text and nowhere else in the assembled case, and
+may not begin or end with whitespace. The figure is never bracketed.
+
+```json
+{
+  "type": "insert",
+  "class": "figure",
+  "after": "permits the shank to flex under stress for its entire length.",
+  "src": "../figures/graham-fig-1.png",
+  "alt": "Patent drawing of the spring clamp in normal and open positions.",
+  "caption": "The '798 patent clamp",
+  "credit": "U.S. Patent No. 2,627,798, Fig. 1",
+  "width": 0.7
+}
+```
+
+`after`, `src` and `alt` are required; `caption`, `credit` and `width` are
+optional. Leave out `caption` to print the drawing uncaptioned, as a commercial casebook
+does with patent drawings. The schema rejects characters that would break
+the image line (`]` in alt, `"` in caption or credit, `}` in credit). The
+provenance check re-derives the figure's placement independently, the
+assembly audit records each figure, and the content-loss check expects a
+printed caption and credit on the page.
+
+**Accessibility limit.** reportlab cannot write a tagged PDF, so there is no
+structure tree to carry `/Alt`. Alt text lives in the spec, the component
+markdown and the assembled `.md`, not in the PDF itself.

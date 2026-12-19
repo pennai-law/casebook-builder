@@ -253,11 +253,11 @@
       ]
     },
     "insert": {
+      "description": "Non-source text (or a figure) added to the assembled case. Classes other than `figure` are positional: they land where they sit in the block list, and carry `text`. A `figure` insert is anchored instead: it places an image after the paragraph of kept opinion text that contains `after`, wherever the block sits in the list (by convention, right after the keep block holding the anchor). `after` must occur exactly once in the kept text and nowhere else in the assembled case. `src` resolves from the unit manifest's directory, like an apparatus image. `alt` is the screen-reader description and is required; `caption` is the short printed caption -- omit it to print no caption, as a commercial casebook prints patent drawings; `credit`, if present, prints as a small source line beneath; `width` is the figure's width as a fraction of the text width.",
       "type": "object",
       "required": [
         "type",
-        "class",
-        "text"
+        "class"
       ],
       "additionalProperties": false,
       "properties": {
@@ -269,14 +269,82 @@
             "editorial",
             "deletion-notice",
             "star-page",
-            "heading"
+            "heading",
+            "figure"
           ]
         },
         "text": {
           "type": "string",
           "minLength": 1
+        },
+        "after": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^\\S$|^\\S[\\s\\S]*\\S$",
+          "description": "Anchor in kept opinion text; may not begin or end with whitespace."
+        },
+        "src": {
+          "type": "string",
+          "pattern": "^[^\\s\")]+\\.(png|PNG|jpg|JPG|jpeg|JPEG)$"
+        },
+        "alt": {
+          "type": "string",
+          "maxLength": 1000,
+          "pattern": "^(?=.*\\S)[^\\]\\n]+$"
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^(?=.*\\S)[^\"\\n]+$"
+        },
+        "credit": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^(?=.*\\S)[^\"}\\n]+$"
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "class": {
+                "const": "figure"
+              }
+            },
+            "required": [
+              "class"
+            ]
+          },
+          "then": {
+            "required": [
+              "after",
+              "src",
+              "alt"
+            ],
+            "properties": {
+              "text": false
+            }
+          },
+          "else": {
+            "required": [
+              "text"
+            ],
+            "properties": {
+              "after": false,
+              "src": false,
+              "alt": false,
+              "caption": false,
+              "credit": false,
+              "width": false
+            }
+          }
+        }
+      ]
     },
     "footnote": {
       "type": "object",

@@ -40,7 +40,68 @@ class AltTextMissing(ValueError):
 
 
 FENCE_RE = re.compile(r"^:::(statute|claim)\s*(.*)$")
-IMAGE_RE = re.compile(r"^!\[(?P<alt>[^\]]*)\]\((?P<src>[^)]+)\)\s*$")
+# A figure line: ``![alt](src)``, optionally with a title that is printed as
+# the caption, and an attribute block for the source credit and width:
+#
+#     ![alt text](../figures/x.png "Printed caption"){width=0.6 credit="U.S. Patent No. 1, Fig. 1"}
+#
+# Without a title the alt text is printed as the caption (the original
+# behaviour, kept for existing apparatus). An empty title (``""``) prints no
+# caption at all -- the form a case-spec figure insert without a caption
+# assembles to, matching a commercial casebook's uncaptioned patent drawings.
+IMAGE_RE = re.compile(
+    r'^!\[(?P<alt>[^\]]*)\]'
+    r'\((?P<src>[^)"]+?)(?:\s+"(?P<title>[^"]*)")?\s*\)'
+    r'(?:\{(?P<attrs>[^}]*)\})?\s*$'
+)
+_IMAGE_ATTR_RE = re.compile(r'(\w+)=(?:"([^"]*)"|(\S+))')
+IMAGE_ATTRS = ("width", "credit")
+
+
+def parse_image_attrs(attrs: str | None) -> dict:
+    """Parse a figure line's ``{key=value key="quoted value"}`` block.
+
+    Only ``width`` (a fraction of the text width, 0 < w <= 1) and ``credit``
+    are recognised. Anything else -- an unknown key, a malformed pair, a bad
+    width -- raises ValueError rather than being silently ignored, so a typo
+    cannot quietly drop a credit line.
+    """
+    result: dict = {}
+    if not attrs or not attrs.strip():
+        return result
+    rest = _IMAGE_ATTR_RE.sub("", attrs).strip()
+    if rest:
+        raise ValueError(f"figure attributes {attrs!r}: cannot parse {rest!r}")
+    for key, quoted, bare in _IMAGE_ATTR_RE.findall(attrs):
+        value = quoted if quoted or bare == "" else bare
+        if key not in IMAGE_ATTRS:
+            raise ValueError(
+                f"figure attributes {attrs!r}: unknown key {key!r} "
+                f"(expected one of {', '.join(IMAGE_ATTRS)})"
+            )
+        if key == "width":
+            try:
+                width = float(value)
+            except ValueError:
+                raise ValueError(f"figure width {value!r} is not a number") from None
+            if not 0 < width <= 1:
+                raise ValueError(
+                    f"figure width {value!r} must be a fraction of the text "
+                    f"width, greater than 0 and at most 1"
+                )
+            result["width"] = width
+        else:
+            if not value.strip():
+                raise ValueError(f"figure attributes {attrs!r}: empty {key}")
+            result[key] = value
+    return result
+
+
+def figure_caption(image: re.Match) -> str:
+    """The caption render.py prints under a figure: the title if the line
+    has one (possibly empty, meaning no caption), else the alt text."""
+    title = image.group("title")
+    return image.group("alt").strip() if title is None else title.strip()
 
 
 
@@ -298,6 +359,26 @@ def build_styles() -> dict[str, ParagraphStyle]:
             leading=10.2,
             alignment=TA_CENTER,
             spaceBefore=3,
+            spaceAfter=9,
+        ),
+        "caption_over_credit": style(
+            "CaptionOverCredit",
+            fontName="Casebook",
+            fontSize=8.5,
+            leading=10.2,
+            alignment=TA_CENTER,
+            spaceBefore=3,
+            spaceAfter=1,
+        ),
+        # A figure's source line ("U.S. Patent No. 2,627,798, Fig. 1"), below
+        # the caption if there is one.
+        "figure_credit": style(
+            "FigureCredit",
+            fontName="Casebook",
+            fontSize=7.5,
+            leading=9,
+            alignment=TA_CENTER,
+            spaceBefore=1,
             spaceAfter=9,
         ),
         "bullet": style(
@@ -1015,7 +1096,8 @@ def build_story(markdown_text: str, base_dir: Path | None = None) -> list[Flowab
                 raise ValueError(f"could not read image {str(src_path)!r}: {exc}") from exc
             if not image_width:
                 raise ValueError(f"image {str(src_path)!r} reports zero width; cannot scale")
-            width = IMAGE_MAX_WIDTH
+            attrs = parse_image_attrs(image.group("attrs"))
+            width = FRAME_WIDTH * attrs["width"] if "width" in attrs else IMAGE_MAX_WIDTH
             height = width * image_height / image_width
             if height > IMAGE_MAX_HEIGHT:
                 width = width * (IMAGE_MAX_HEIGHT / height)
@@ -1025,16 +1107,22 @@ def build_story(markdown_text: str, base_dir: Path | None = None) -> list[Flowab
                     f"figure {str(src_path)!r} (alt: {alt!r}) could not be sized to "
                     f"fit the page; check its dimensions"
                 )
-            # Keep the figure and its caption on one page.
+            # Keep the figure, its caption and its credit on one page. The PDF
+            # is not tagged -- reportlab cannot write a structure tree, so
+            # there is nowhere to attach /Alt -- and the alt text therefore
+            # lives in the markdown source and the assembled .md, not in the
+            # PDF. See the README.
+            caption = figure_caption(image)
+            group: list[Flowable] = [Image(str(src_path), width=width, height=height)]
+            if caption:
+                caption_style = STYLES["caption_over_credit" if "credit" in attrs else "caption"]
+                group.append(paragraph(caption, caption_style))
+            if "credit" in attrs:
+                group.append(paragraph(attrs["credit"], STYLES["figure_credit"]))
+            if len(group) == 1:
+                group.append(Spacer(1, 9))
             story.append(Spacer(1, 6))
-            story.append(
-                KeepTogether(
-                    [
-                        Image(str(src_path), width=width, height=height),
-                        paragraph(alt, STYLES["caption"]),
-                    ]
-                )
-            )
+            story.append(KeepTogether(group))
             index += 1
             continue
 
@@ -1188,7 +1276,9 @@ def render_pdf(
     """Render assembled markdown to a chapter PDF.
 
     ``base_dir`` is the directory image sources in ``![alt](src)`` lines are
-    resolved against; it defaults to the current working directory.
+    resolved against; it defaults to the current working directory. See
+    ``IMAGE_RE`` for the figure line's optional caption title and
+    ``{width=... credit="..."}`` attributes.
     """
     register_fonts()
     out_path = Path(out_path)
