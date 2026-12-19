@@ -347,3 +347,17 @@ def test_build_reports_typst_missing_cleanly(tmp_path, capsys, monkeypatch):
     assert rc != 0
     assert "brew install typst" in out.out + out.err
     assert "Traceback" not in out.out + out.err
+
+
+def test_info_findings_print_as_one_line_per_check(capsys):
+    from casebook.cli import _print_findings
+    from casebook.verify import Finding
+    _print_findings([
+        Finding("fix-applied", "info", "a -> b"),
+        Finding("fix-applied", "info", "c -> d"),
+        Finding("role-span", "warning", "w"),
+    ])
+    out = capsys.readouterr().out
+    assert "[warning] role-span: w" in out
+    assert "a -> b" not in out
+    assert "[info] fix-applied: 2" in out

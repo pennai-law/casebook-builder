@@ -512,7 +512,7 @@ def test_a_short_rewrite_that_still_changes_meaning_is_reported_as_a_warning():
 
     fix_findings = [f for f in findings if f.check == "fix-applied"]
     assert len(fix_findings) == 1
-    assert fix_findings[0].severity == "warning"
+    assert fix_findings[0].severity == "info"
     assert "was invalid for" in fix_findings[0].message
     assert "was valid for" in fix_findings[0].message
     # Still no error: the point is that the rewrite is surfaced, not that
@@ -1402,3 +1402,107 @@ def test_verify_agrees_on_star_page_rejoin():
     spec = base_spec([{"type": "keep", "start": "The device", "end": "screen."}])
     assert v._expected_markdown(spec, raw) == "The device locates on the touch screen."
     assert not [f for f in verify_case(spec, raw) if f.severity == "error"]
+
+
+# --- fix H: independent raw-trace provenance, star joins, claim lint ---------
+
+TRACE_RAW = (
+    "The court held the patent obvious and the judgment *1050 is affirmed. "
+    "See KSR, 550 U.S. 398, 127 S.Ct. 1727 (2007). J.A. 57. The jury agreed.\n"
+)
+
+
+def _trace_spec(**extra):
+    return base_spec(
+        [{"type": "keep", "start": "The court held", "end": "jury agreed."}],
+        strip_citations=["parallel", "record"], **extra,
+    )
+
+
+def test_trace_accepts_logged_removals():
+    findings = verify_case(_trace_spec(), TRACE_RAW)
+    assert not [f for f in findings if f.check == "unlogged-change"], findings
+
+
+def test_trace_catches_a_word_deleting_bug_in_strip_star_pages(monkeypatch):
+    # Rex probe 2: a bug that also deletes a word. The mirrored provenance
+    # check calls the same helper and passes; the raw trace must not.
+    import casebook.assemble as a
+    real = a.strip_star_pages_with_joins
+
+    def buggy(markdown, *args, **kw):
+        text, removed, joins = real(markdown, *args, **kw)
+        return text.replace(" obvious", ""), removed, joins
+
+    monkeypatch.setattr(a, "strip_star_pages_with_joins", buggy)
+    findings = verify_case(_trace_spec(), TRACE_RAW)
+    bad = [f for f in findings if f.check == "unlogged-change"]
+    assert bad and bad[0].severity == "error" and "obvious" in bad[0].message
+
+
+def test_trace_catches_a_word_deleting_bug_in_italics(monkeypatch):
+    import casebook.assemble as a
+    real = a.italicize_citations
+
+    def buggy(markdown, spec):
+        text, entries = real(markdown, spec)
+        return text.replace(" jury", ""), entries
+
+    monkeypatch.setattr(a, "italicize_citations", buggy)
+    findings = verify_case(_trace_spec(), TRACE_RAW)
+    assert [f for f in findings if f.check == "unlogged-change"]
+
+
+def test_trace_accepts_inserts_headings_fences_and_quote_lifts():
+    raw = "Intro text here.\n\nHe said \u201cAlpha beta.\u201d and left.\n\nOmitted part.\n\nEnd text.\n"
+    spec = base_spec([
+        {"type": "heading", "level": 3, "text": "A Heading"},
+        {"type": "keep", "start": "Intro", "end": "here."},
+        {"type": "insert", "class": "editorial", "text": "An editor's note."},
+        {"type": "keep", "start": "He said", "end": "said"},
+        {"type": "keep", "start": "\u201cAlpha", "end": "beta.\u201d", "role": "quote"},
+        {"type": "keep", "start": "and left.", "end": "left."},
+        {"type": "omit", "start": "Omitted", "end": "part.", "notice": "ellipsis"},
+        {"type": "keep", "start": "End text.", "end": "End text."},
+    ])
+    findings = verify_case(spec, raw)
+    assert not [f for f in findings if f.check == "unlogged-change"], findings
+
+
+def test_star_join_is_a_warning():
+    raw = "The device locates on\n\n*1050\n\nthe touch screen.\n"
+    spec = base_spec([{"type": "keep", "start": "The device", "end": "screen."}])
+    joins = [f for f in verify_case(spec, raw) if f.check == "star-join"]
+    assert joins and joins[0].severity == "warning"
+    assert "locates on" in joins[0].message and "the touch" in joins[0].message
+
+
+def test_claim_fence_still_wrapped_in_marks_warns():
+    from casebook.verify import _lint_quotations
+    mixed = "::: claim\n\"A vehicle pedal, comprising a pivot.\u201d\n:::"
+    assert [f.check for f in _lint_quotations(mixed, "t")] == ["quoted-block-quote"]
+    straight = '::: claim\n"1. A battery with "a" and "b" parts."\n:::'
+    assert [f.check for f in _lint_quotations(straight, "t")] == ["quoted-block-quote"]
+    bare = "::: claim\n1. A battery.\n:::"
+    assert _lint_quotations(bare, "t") == []
+
+
+# --- fix H: verify binds footnotes with the converter's own rule ------------
+
+
+def test_note_defined_before_its_marker_is_not_a_footnote():
+    from casebook.verify import _typst_expected
+    md = ("## Foo v. Bar, 1 U.S. 1 (1900)\n\n[1] A note text here that is long enough.\n\n"
+          "Body sentence cites it.[1] More words follow here.\n")
+    exp = _typst_expected(md)
+    # The converter prints the early definition as a body paragraph and the
+    # later marker literally; verify must expect the same.
+    assert exp["footnotes"] == ""
+    assert "A note text here" in exp["body"]
+
+
+def test_footnote_bindings_wrapper_matches_converter():
+    from casebook.typst.bindings import footnote_bindings
+    md = ("## Foo v. Bar, 1 U.S. 1 (1900)\n\nMajority text.[1]\n\n[1] Majority note.\n\n"
+          "Dissent text.[1]\n\n[1] Dissent note.\n")
+    assert footnote_bindings(md) == [(4, 2, "1", "[1]"), (8, 6, "1", "[1]")]

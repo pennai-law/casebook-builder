@@ -110,7 +110,7 @@ def test_short_form_is_matched_as_a_whole_word():
 
 def test_no_italicize_suppresses_a_hit():
     text = "Exs. J, K, Contour v. Bar, 1 F.3d 1"
-    assert ital(text, no_italicize=["Exs. J, K, Contour v. Bar"]) == text
+    assert ital(text, no_italicize=["Contour v. Bar"]) == text
     assert ital("Id. at 3", no_italicize=["Id."]) == "Id. at 3"
 
 
@@ -263,3 +263,55 @@ def test_comma_names_keep_their_parts():
         "Collieries*, 512 U.S. 267")
     assert ital("Regents of the Univ. of Cal. v. Eli Lilly & Co., 119 F.3d 1559") == \
         "*Regents of the Univ. of Cal. v. Eli Lilly & Co.*, 119 F.3d 1559"
+
+
+# --- fix H: sentence-spill boundaries and the self-check ---------------------
+
+def test_bare_name_stops_at_an_interior_sentence_end():
+    assert ital("Smith v. Jones. Next, Doe v. Roe. Done") == (
+        "*Smith v. Jones*. Next, *Doe v. Roe*. Done"
+    )
+    assert ital("See Graham v. John Deere. Hotchkiss, however, held.") == (
+        "See *Graham v. John Deere*. Hotchkiss, however, held."
+    )
+
+
+def test_sentence_final_name_leaves_its_period_roman():
+    assert ital("The Court decided Parker v. Flook.") == "The Court decided *Parker v. Flook*."
+
+
+def test_abbreviation_period_stays_inside_the_name():
+    assert ital("The Court cited Smith v. Acme Co. Later it held.") == (
+        "The Court cited *Smith v. Acme Co.* Later it held."
+    )
+
+
+def test_bare_name_takes_an_inc_tail():
+    assert ital("as in Alice v. CLS Bank, Inc., the claims") == (
+        "as in *Alice v. CLS Bank, Inc.*, the claims"
+    )
+
+
+def test_bare_name_ends_before_a_verb():
+    assert ital("The court in Smith v. Jones held that it was") == (
+        "The court in *Smith v. Jones* held that it was"
+    )
+
+
+def test_italics_self_check_raises_when_a_word_is_lost(monkeypatch):
+    import casebook.italics as it
+    real = it._italicize_line
+
+    def buggy(line, spec, entries):
+        return real(line, spec, entries).replace(" held", "")
+
+    monkeypatch.setattr(it, "_italicize_line", buggy)
+    with pytest.raises(RuntimeError):
+        italicize_citations("See Id. at 4. The court held.", spec_with())
+
+
+def test_exhibit_list_before_a_name_is_not_part_of_it():
+    # Part 6, Contour
+    text = ("see also GoPro's Responsive Claim Construction Br. at Exs. J, K, "
+            "Contour IP Holding, LLC v. GoPro, Inc., No. 3:17-cv-04738-WHO (N.D. Cal. 2018).")
+    assert "Exs. J, K, *Contour IP Holding, LLC v. GoPro, Inc.*, No." in ital(text)

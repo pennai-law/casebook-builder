@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
+from difflib import SequenceMatcher
 from typing import NamedTuple
 
 from casebook.assemble import (
     DELETION_NOTICE,
+    DELETION_NOTICE,
     ELLIPSIS,
+    _FOOTNOTE_TAIL_RE,
     QUOTE_BLOCK_MIN_WORDS,
     ROLE_FENCE_RE,
     _apply_fixes,
@@ -28,6 +32,7 @@ from casebook.assemble import (
     strip_star_pages,
     wrap_role,
 )
+from casebook.typst.bindings import footnote_bindings
 from casebook.render import (
     BOTTOM_MARGIN,
     LEFT_MARGIN,
@@ -249,7 +254,7 @@ def verify_case(spec: dict, raw: str) -> list[Finding]:
         findings.append(
             Finding(
                 "fix-applied",
-                "warning",
+                "info",
                 f"raw text was rewritten before extraction ({raw.count(source)}x): "
                 f"{source!r} -> {replacement!r}",
             )
@@ -303,6 +308,19 @@ def verify_case(spec: dict, raw: str) -> list[Finding]:
             )
         )
 
+    # 2b. Raw trace: independent of every removal helper (Rex Major 1).
+    findings.extend(_lint_unlogged_changes(spec, raw, result.markdown, result.audit))
+
+    # Star-page rejoins (rule 20): every one is listed, since a join can
+    # also glue the halves of a word a page break split ("disclo sure").
+    for join in result.audit.get("star_pages_rejoined", []):
+        findings.append(Finding(
+            "star-join", "warning",
+            f"{spec['id']}: star page {join['marker']} removed and the lines "
+            f"around it joined: ...{join['before']!r} + {join['after']!r}...; "
+            f"check the join is one sentence and no word was split",
+        ))
+
     # 7. Lint (warnings only): back-references whose antecedent was cut
     #    (rule 22) and caption material kept before the judge line (rule 26).
     findings.extend(_lint_back_references(spec, raw))
@@ -311,6 +329,122 @@ def verify_case(spec: dict, raw: str) -> list[Finding]:
     findings.extend(_lint_quotations(result.markdown, spec["id"]))
 
     return findings
+
+
+# --- independent raw trace (Rex Major 1) ------------------------------------
+#
+# `_expected_markdown` mirrors assemble's walk and calls the same removal
+# helpers, so a helper that deletes a word deletes it on both sides and the
+# comparison passes. This check does not call any of them. It takes the raw
+# text of each kept span (after declared fixes), diffs it against the
+# assembled case token by token, and requires every deleted token to be
+# accounted for by an audit removal entry (star page, footnote marker,
+# stripped citation's exact text, lifted quotation mark) and every added
+# token by an insert, heading, notice, ellipsis, role fence, figure line, a
+# citation removal's recorded replacement, or a `*` of a logged italic span.
+# Whitespace is not a token, so joins and spacing are free. What is left is
+# an `unlogged-change` error: text changed that no log explains.
+
+# A star page is one token, so it can never align with an italic `*`;
+# letters and digits split ("*2355id." is a page glued to "id.").
+_TRACE_TOKEN_RE = re.compile(r"\*{1,2}\d+|[^\W\d_]+|\d+|_|[^\w\s]")
+
+
+def _trace_tokens(text: str) -> list[str]:
+    return _TRACE_TOKEN_RE.findall(text)
+
+
+def _lint_unlogged_changes(spec: dict, raw: str, markdown: str, audit: dict) -> list[Finding]:
+    working, _ = _apply_fixes(raw, spec.get("fixes", {}))
+    kept: list[str] = []
+    allowed_in: Counter = Counter()
+    renamed: dict[str, str] = {}
+    cursor = 0
+    omits = 0
+    for block in spec["blocks"]:
+        kind = block["type"]
+        if kind in ("keep", "omit"):
+            start = _find(working, block["start"], cursor, f"{kind} start")
+            end = _find(working, block["end"], start, f"{kind} end") + len(block["end"])
+            cursor = end
+            if kind == "keep":
+                kept.append(working[start:end])
+                if block.get("role"):
+                    allowed_in.update(_trace_tokens(f"::: {block['role']} :::"))
+            else:
+                omits += 1
+                if block["notice"] == "deletion-notice":
+                    allowed_in.update(_trace_tokens(DELETION_NOTICE.format(
+                        author=block["author"],
+                        kind="dissenting" if block["opinion_type"] == "dissent" else "concurring",
+                    )))
+        elif kind == "insert" and block["class"] == "figure":
+            allowed_in.update(_trace_tokens(figure_markdown(block)))
+        elif kind == "insert":
+            text = block["text"]
+            allowed_in.update(_trace_tokens(f"[{text}]" if block["class"] == "editorial" else text))
+        elif kind == "heading":
+            allowed_in.update(_trace_tokens("#" * block["level"] + " " + block["text"]))
+        elif kind == "footnote" and block["action"] == "renumber":
+            renamed[block["label"]] = block["new_label"]
+    for _ in range(omits):
+        allowed_in.update(_trace_tokens(ELLIPSIS))
+    source = "\n\n".join(kept)
+    if renamed:
+        source = re.sub(
+            r"\[\^([^\]\s]+)\]",
+            lambda m: f"[^{renamed.get(m.group(1), m.group(1))}]", source,
+        )
+
+    allowed_out: Counter = Counter()
+    for marker in audit.get("star_pages_removed", []):
+        allowed_out.update(_trace_tokens(marker))
+    for marker in audit.get("footnote_markers_removed", []):
+        allowed_out.update(_trace_tokens(marker))
+    for entry in audit.get("citations_removed", []):
+        allowed_out.update(_trace_tokens(entry.get("removed", entry["text"])))
+        allowed_in.update(_trace_tokens(entry.get("replacement", "")))
+    for key in ("quotations_lifted", "claim_quotes_lifted"):
+        for entry in audit.get(key, []):
+            allowed_out.update(entry.get("marks", ""))
+    allowed_in["*"] += 2 * len(audit.get("italicized", []))
+
+    src, out = _trace_tokens(source), _trace_tokens(markdown)
+    deleted: Counter = Counter()
+    inserted: Counter = Counter()
+    where: list[tuple[int, int, int, int]] = []
+    matcher = SequenceMatcher(None, src, out, autojunk=False)
+    for op, i1, i2, j1, j2 in matcher.get_opcodes():
+        if op == "equal":
+            continue
+        deleted.update(src[i1:i2])
+        inserted.update(out[j1:j2])
+        where.append((i1, i2, j1, j2))
+    lost = deleted - allowed_out
+    added = inserted - allowed_in
+    if not lost and not added:
+        return []
+    # Point at the first diff region holding an unexplained token.
+    context = ""
+    for i1, i2, j1, j2 in where:
+        if any(t in lost for t in src[i1:i2]) or any(t in added for t in out[j1:j2]):
+            context = (
+                f" First at: raw {' '.join(src[max(0, i1 - 8):i2 + 8])!r} -> "
+                f"output {' '.join(out[max(0, j1 - 8):j2 + 8])!r}"
+            )
+            break
+    parts = []
+    if lost:
+        parts.append("removed without a log entry: " + ", ".join(
+            f"{t!r}x{n}" for t, n in list(lost.items())[:12]))
+    if added:
+        parts.append("added without a source: " + ", ".join(
+            f"{t!r}x{n}" for t, n in list(added.items())[:12]))
+    return [Finding(
+        "unlogged-change", "error",
+        f"{spec['id']}: the output differs from the raw kept text in ways no "
+        f"audit entry explains; " + "; ".join(parts) + "." + context,
+    )]
 
 
 # --- lint warnings: companion rules 22 and 26 ------------------------------
@@ -522,14 +656,15 @@ def _quotation_units(text: str) -> list[tuple[str, str]]:
 
     while i < len(lines):
         s = lines[i].strip()
-        if s == "::: quote":
+        if s in ("::: quote", "::: claim"):
             flush()
             body: list[str] = []
             i += 1
             while i < len(lines) and lines[i].strip() != ":::":
                 body.append(lines[i])
                 i += 1
-            units.append(("quote-role", "\n".join(body).strip()))
+            kind = "quote-role" if s == "::: quote" else "claim-role"
+            units.append((kind, "\n".join(body).strip()))
         elif s.startswith(">"):
             flush()
             body = []
@@ -564,8 +699,20 @@ def _lint_quotations(text: str, label: str) -> list[Finding]:
                         f"{quotation.strip()[:60]!r}",
                     ))
             continue
-        words = quote_word_count(unit)
         first = unit[:60]
+        if kind == "claim-role":
+            # A claim keeps its marks only when assembly refused to lift
+            # them (marks that do not pair, a straight opening mark with a
+            # curly closing one): say so, since the claim prints quoted.
+            core = _FOOTNOTE_TAIL_RE.sub("", unit.strip())
+            if core[:1] in "\u201c\"" and core[-1:] in "\u201d\"":
+                findings.append(Finding(
+                    "quoted-block-quote", "warning",
+                    f"{label}: claim still wrapped in quotation marks (assembly "
+                    f"could not pair them): {first!r}",
+                ))
+            continue
+        words = quote_word_count(unit)
         if words < QUOTE_BLOCK_MIN_WORDS:
             findings.append(Finding(
                 "short-block-quote", "warning",
@@ -1333,10 +1480,11 @@ _MD_FN_DEF_RE = re.compile(r"^\[\^([^\]]+)\]:\s*(.*)$")
 def _typst_expected(markdown: str) -> dict[str, str]:
     """The markdown split into the three streams the Typst book prints.
 
-    Footnotes are re-derived as the converter places them (one scope per
-    level-1 or level-2 heading): a definition ("[4] text", "[*] text",
-    "[^id]: text") is a footnote when its marker occurs elsewhere in its
-    scope. It then prints at the page foot as "4 text" -- the number, a
+    Footnotes are bound by the converter's own rule, through
+    `casebook.typst.bindings.footnote_bindings` (one scope per level-1 or
+    level-2 heading; a definition ("[4] text", "[*] text", "[^id]: text")
+    binds to its marker's first occurrence after the previous same-marker
+    definition and before it). It then prints at the page foot as "4 text" -- the number, a
     space, the text -- and its marker's first occurrence in the scope
     prints as a superscript (a chunk boundary here). A definition whose
     marker is absent stays a body paragraph, as printed. Figure captions
@@ -1348,34 +1496,16 @@ def _typst_expected(markdown: str) -> dict[str, str]:
     notes: list[str] = []
     captions: list[str] = []
 
-    starts = [0] + [i for i, ln in enumerate(lines)
-                    if ln.strip().startswith(("# ", "## "))] + [len(lines)]
-    for a, b in zip(starts, starts[1:]):
-        defs = []
-        for i in range(a, b):
-            stripped = lines[i].strip()
-            m = _MD_FN_DEF_RE.match(stripped)
-            if m:
-                defs.append((i, f"[^{m.group(1)}]", m.group(1).rsplit("-", 1)[-1], m.group(2)))
-                continue
-            m = _OPINION_FN_DEF_RE.match(stripped)
-            if m:
-                defs.append((i, f"[{m.group(1)}]", m.group(1), m.group(2)))
-        if not defs:
-            continue
-        def_lines = {d[0] for d in defs}
-        scope = [i for i in range(a, b) if i not in def_lines]
-        for line_no, marker, label, text in defs:
-            if not any(marker in lines[i] for i in scope):
-                continue
-            body[line_no] = ""
-            notes.append(f"{label} {text}")
-            if marker.startswith("[^"):
-                continue  # every [^id] prints as a superscript; _sentences handles it
-            for i in scope:
-                if marker in body[i]:
-                    body[i] = body[i].replace(marker, _CHUNK_BOUNDARY, 1)
-                    break
+    # The converter's own binding rule (casebook.typst.bindings), not a
+    # copy: a definition binds only to a marker before it in its scope.
+    for def_line, marker_line, label, marker in footnote_bindings(markdown):
+        text = _MD_FN_DEF_RE.match(lines[def_line].strip()) or \
+            _OPINION_FN_DEF_RE.match(lines[def_line].strip())
+        body[def_line] = ""
+        notes.append(f"{label} {text.group(2)}")
+        if marker.startswith("[^"):
+            continue  # every [^id] prints as a superscript; _sentences handles it
+        body[marker_line] = body[marker_line].replace(marker, _CHUNK_BOUNDARY, 1)
 
     headers: list[str] = []
     rows: list[str] = []

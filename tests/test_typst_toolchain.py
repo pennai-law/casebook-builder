@@ -73,3 +73,11 @@ def test_bold_is_real_face(tmp_path):
     assert not re.search(rb"\b[1-7] Tr\b", page.read_contents())
     names = [f[3] for f in page.get_fonts(full=True)]
     assert any("Baskervville" in n for n in names), names
+
+
+def test_compile_returns_typst_warnings(tmp_path):
+    src = tmp_path / "doc.typ"
+    # an unknown font family is a warning, not an error, in Typst
+    src.write_text('#set text(font: "NoSuchFontAnywhere")\nHello.\n', encoding="utf-8")
+    warnings = compile_typst(src, tmp_path / "doc.pdf", tmp_path)
+    assert warnings and any("NoSuchFontAnywhere" in w or "font" in w for w in warnings)

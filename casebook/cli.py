@@ -106,8 +106,7 @@ def _run_build(args: list[str]) -> int:
         _print_timing_summary(timing_log, run_id)
         return 1
 
-    for finding in findings:
-        print(f"[{finding.severity}] {finding.check}: {finding.message}")
+    _print_findings(findings)
 
     if pdf_path is not None:
         print(f"built {pdf_path.resolve()}")
@@ -117,6 +116,20 @@ def _run_build(args: list[str]) -> int:
     _print_timing_summary(timing_log, run_id)
 
     return exit_code
+
+
+def _print_findings(findings) -> None:
+    """Print errors and warnings in full; collapse info findings (each
+    `fixes` rewrite, for one) to one count line per check, since the
+    audit JSON beside the PDF lists every one."""
+    infos: dict[str, int] = {}
+    for finding in findings:
+        if finding.severity == "info":
+            infos[finding.check] = infos.get(finding.check, 0) + 1
+            continue
+        print(f"[{finding.severity}] {finding.check}: {finding.message}")
+    for check, count in infos.items():
+        print(f"[info] {check}: {count} (listed in the audit JSON)")
 
 
 def _run_preview(args: list[str]) -> int:

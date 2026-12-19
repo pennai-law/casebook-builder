@@ -40,10 +40,13 @@ def find_typst() -> Path:
     return Path(exe)
 
 
-def compile_typst(source: Path, out_pdf: Path, root: Path) -> None:
+def compile_typst(source: Path, out_pdf: Path, root: Path) -> list[str]:
     """Compile source to out_pdf. Fonts come only from FONT_DIR plus the
     faces embedded in Typst itself (Libertinus Serif); system fonts are
-    ignored, so the macOS "Baskerville" can never be picked up."""
+    ignored, so the macOS "Baskerville" can never be picked up.
+
+    Returns Typst's warnings (each "warning: ..." block of its stderr,
+    which a successful compile used to discard)."""
     cmd = [str(find_typst()), "compile", "--root", str(root),
            "--font-path", str(FONT_DIR), "--ignore-system-fonts",
            str(source), str(out_pdf)]
@@ -51,6 +54,18 @@ def compile_typst(source: Path, out_pdf: Path, root: Path) -> None:
     if proc.returncode != 0:
         raise TypstError(proc.stderr)
     _reject_missing_glyphs(source, out_pdf)
+    return _warnings(proc.stderr)
+
+
+def _warnings(stderr: str) -> list[str]:
+    """Split Typst's stderr into one string per "warning:" block."""
+    blocks: list[list[str]] = []
+    for line in stderr.splitlines():
+        if line.startswith("warning:"):
+            blocks.append([line])
+        elif blocks and line.strip():
+            blocks[-1].append(line)
+    return ["\n".join(b) for b in blocks]
 
 
 def _reject_missing_glyphs(source: Path, pdf: Path) -> None:

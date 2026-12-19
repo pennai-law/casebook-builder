@@ -110,7 +110,8 @@ rule, because a commercial casebook prints a claim set apart without them. `veri
 `claim_quotes_lifted` with whether marks came off. A claim whose marks do not
 pair (a straight opening mark with a curly closing one, or extra straight
 marks inside) keeps them. A figure anchored on the lifted closing mark still
-places: the anchor resolves without the mark.
+places: the anchor resolves without the mark. `verify` warns
+(`quoted-block-quote`) on a claim fence that still prints wrapped in marks.
 
 `verify` and `verify_unit` also warn, never fail, when:
 
@@ -122,6 +123,43 @@ places: the anchor resolves without the mark.
 Words are counted between a matched opening and closing double quotation
 mark (curly or straight); single quotes never open a quotation. A paragraph
 whose marks do not pair cleanly is skipped.
+
+## Text removal and the raw trace
+
+Assembly removes some source text after the block walk, and logs every
+removal in the case's audit (`<unit>.audit.json`):
+
+- **Star pages** (companion rule 20, always on): `star_pages_removed`. A
+  one-digit marker inside a line ("claims 1 and *2 are") counts only when
+  another marker within 15 pages corroborates it. A marker alone on its line
+  that interrupted a sentence (no terminal punctuation before it, and either
+  a lower-case next line or a comma or function word before it; never inside
+  a claim fence) rejoins the sentence: `star_pages_rejoined` records both
+  edges, and `verify` lists every join as a `star-join` warning, since a join
+  can also glue the halves of a split word.
+- **Cut footnote markers** (rule 20): `footnote_markers_removed`.
+- **Citations** (rule 25, opt-in per spec with `"strip_citations"`:
+  `parallel`, `record`, `pins`): `citations_removed`, each with the exact
+  substring removed and any replacement. A record cite's parenthetical goes
+  with it only when it is on an allow-list (exhibit tokens, document names,
+  a short product name, "quoting/citing J.A. ..."); one that opens on a
+  participle or quotes anything keeps the whole cite. "(citations
+  omitted)"-type signals stay when their cite goes. **Known gap:** a mixed
+  string cite ("See Smith v. Jones, 1 F.3d 2; J.A. 5.") is left whole.
+- **Quotation marks** lifted from `quote` and `claim` spans, and italics
+  (`italicized`).
+
+`verify` checks these removals independently of the code that made them
+(`unlogged-change`, an error): it diffs the raw text of every kept span,
+after declared fixes, against the assembled case token by token, and every
+deleted or added token must be explained by an audit entry, an insert,
+heading, notice, ellipsis, fence or figure, or the `*` of a logged italic
+span. The italics stage also checks itself: with its stars removed, its
+output must equal its input.
+
+Findings print as `[error]`, `[warning]` or `[info]`. Info findings (each
+applied `fixes` rewrite) print as one count line per check; the audit JSON
+lists them. Typst's own compile warnings appear as `typst-warning`.
 
 ## Figures
 

@@ -92,6 +92,7 @@ def render_typst_pdf(
     version: str,
     base_dir: Path | None = None,
     kdp: bool = False,
+    warnings: list[str] | None = None,
 ) -> Path:
     """Render assembled markdown to a part PDF; same contract as
     `render.render_pdf`, plus `kdp`.
@@ -99,7 +100,8 @@ def render_typst_pdf(
     With `kdp=False` (a review draft) every page carries
     "Draft · {title} · {version}" in 7 pt at its foot. With `kdp=True` the
     draft line is dropped and metadata, XMP and bookmarks are stripped.
-    Neither prints a cover page.
+    Neither prints a cover page. Typst's own warnings are appended to
+    `warnings` when a list is passed.
     """
     out_path = Path(out_path).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -121,7 +123,9 @@ def render_typst_pdf(
         f"draft: {draft})\n\n" + body,
         encoding="utf-8",
     )
-    compile_typst(source, out_path, root)
+    typst_warnings = compile_typst(source, out_path, root)
+    if warnings is not None:
+        warnings.extend(typst_warnings)
     # A debug copy beside the PDF (it imports the template from the build
     # directory, so it is for reading, not compiling).
     if source.resolve() != out_path.with_suffix(".typ"):

@@ -588,7 +588,7 @@ def test_assemble_strips_citations_when_the_spec_asks():
         "The Court held in KSR, 550 U.S. 398, 418 (2007), that the claim was "
         "obvious. The jury agreed."
     )
-    assert out.audit["citations_removed"] == [
+    assert [{"kind": c["kind"], "text": c["text"]} for c in out.audit["citations_removed"]] == [
         {"kind": "parallel", "text": "127 S.Ct. 1727, 167 L.Ed.2d 705"},
         # In the order applied: parentheticals, then citation sentences.
         {"kind": "record", "text": "(J.A. 58)"},
@@ -728,7 +728,7 @@ def test_assemble_and_schema_accept_pins():
     spec["strip_citations"] = ["pins"]
     out = assemble(spec, raw)
     assert out.markdown == "Justice X delivered it. See Order, 2021 WL 4148651. Done."
-    assert out.audit["citations_removed"] == [{"kind": "pins", "text": ", at *6"}]
+    assert out.audit["citations_removed"] == [{"kind": "pins", "text": ", at *6", "removed": ", at *6"}]
 
 
 # --- structural roles --------------------------------------------------------
@@ -903,7 +903,8 @@ def test_quote_role_handles_straight_and_curly_marks():
 def test_quote_role_records_each_lifted_quotation_in_the_audit():
     audit = assemble(_quote_spec(), QUOTE_RAW).audit
     assert audit["quotations_lifted"] == [
-        {"words": 6, "marks_removed": True, "text": "Alpha beta gamma \u2018inner words\u2019 delta."}
+        {"words": 6, "marks_removed": True, "marks": "\u201c\u201d",
+         "text": "Alpha beta gamma \u2018inner words\u2019 delta."}
     ]
 
 
@@ -940,7 +941,6 @@ def test_quote_word_count_ignores_bare_punctuation():
      "of claim 8.\u201d\n\n. . ."),
     ("solutions.\u201d J.A. 57 (quoting J.A. 10638-39). While the expert",
      "solutions.\u201d While the expert"),
-    ("Samsung documents). Such", "Samsung documents). Such"),
     ("See J.A. 56-57 (JMOL Order citing several Samsung documents). Such internal",
      "Such internal"),
     # a string of record cites, each identified by exhibit
@@ -985,6 +985,7 @@ def test_citations_omitted_signal_survives_its_record_cite():
 
 
 @pytest.mark.parametrize("text", [
+    "Samsung documents). Such",
     # exhibit lists the court sets out are opinion text
     "\u2022 PTX 119 at 11: presentation prepared by Samsung\u2019s design team",
     # a record cite whose parenthetical quotes testimony stays whole
@@ -1007,7 +1008,6 @@ def test_removing_a_cite_after_comma_quote_keeps_the_sentence_period():
     ("location on\n\n*1050\n\nthe touch", "location on the touch"),
     ("is, is\n\n*1051\n\njust a very", "is, is just a very"),
     ("speeds with\n\n*1376\n\nKaulbach discloses", "speeds with Kaulbach discloses"),
-    ("claim\n\n*1380\n\n1 and Kaulbach", "claim 1 and Kaulbach"),
     ("the jury\u2019s\n\n*1055\n\nfact finding", "the jury\u2019s fact finding"),
 ])
 def test_star_page_that_split_a_sentence_rejoins_it(before, after):
@@ -1021,6 +1021,12 @@ def test_star_page_that_split_a_sentence_rejoins_it(before, after):
     "erroneous unlock,\u201d J.A. 50950;\n\n*1052\n\n\u2022 PTX 120",
     ":::\n\n*1050\n\nthe next",
     "the end of a note\n\n*1050\n\n[12] A note.",
+    # fix H: the last-word branch needs a function word or a comma
+    "A. Claim construction\n\n*1050\n\nThe district court construed",
+    "1. Commercial success\n\n*1050\n\nSamsung argues",
+    "the touch screen (emphasis added)\n\n*1050\n\nThe jury",
+    "OPINION\n\n*1050\n\nthe court",
+    "claim\n\n*1380\n\n1 and Kaulbach",
 ])
 def test_star_page_between_real_paragraphs_does_not_join(text):
     out = strip_star_pages(text)[0]
@@ -1037,7 +1043,8 @@ def test_claim_role_strips_outer_quotation_marks():
     out = assemble(spec, raw)
     assert "::: claim\n1. A widget comprising a \u2018gear\u2019.\n:::" in out.markdown
     assert out.audit["claim_quotes_lifted"] == [
-        {"marks_removed": True, "text": "1. A widget comprising a \u2018gear\u2019."}
+        {"marks_removed": True, "marks": "\u201c\u201d",
+         "text": "1. A widget comprising a \u2018gear\u2019."}
     ]
     assert out.audit["quotations_lifted"] == []
 
@@ -1056,3 +1063,101 @@ def test_figure_anchored_on_a_lifted_claim_mark_still_places():
     assert md.index("1. A knob of clay.") < md.index("![A knob]") < md.index("End.")
     import casebook.verify as v
     assert v._expected_markdown(spec, raw) == md
+
+
+# --- fix H: review of fix A ---------------------------------------------------
+
+from casebook.assemble import strip_star_pages_with_joins
+
+
+@pytest.mark.parametrize("text", [
+    # a parenthetical that opens on a participle is the court's substance
+    "The expert agreed. J.A. 5 (testifying that no skilled artisan would combine the references). Next",
+    "The expert agreed. J.A. 5 (conceding obviousness). Next",
+    "The expert agreed, J.A. 5 (admitting the iPhone embodied claim 8), and the jury found",
+    "The expert agreed. J.A. 5 (describing the Tr. 45 exhibit as decisive). Next",
+    # single curly quotes count as quoting
+    "The expert agreed. J.A. 5 (Q: \u2018Is it?\u2019 A: \u2018No.\u2019). Next",
+    # a lower-case free-text note is not on the allow-list
+    "The expert agreed. J.A. 5 (a point nobody disputed). Next",
+    # bare "JA 400" with a space, not after a signal or ";"
+    "an LED (JA 2) assembly",
+    "the device, JA 400, was sold",
+    "See Fig. 3. JA 12. Next",
+    # A-page parentheticals with neither a range nor a signal: sample labels
+    "compound (A123) as a white solid",
+    "labelled (A12, A13) in the table",
+])
+def test_fix_h_record_strip_leaves_these_alone(text):
+    assert strip_citations(text, ["record"]) == (text, [])
+
+
+@pytest.mark.parametrize("before, after", [
+    ("The expert agreed. J.A. 5 (cleaned up). Next", "The expert agreed. (cleaned up). Next"),
+    ("The expert agreed. J.A. 5 (emphasis ours). Next", "The expert agreed. (emphasis ours). Next"),
+    ("The expert agreed. J.A. 5 (footnote removed). Next", "The expert agreed. (footnote removed). Next"),
+    # allow-listed identifying parentheticals still go with their cite
+    ("held so. J.A. 5 (DTX 12). Next", "held so. Next"),
+    ("held so. J.A. 5 (Ex. 4). Next", "held so. Next"),
+    ("held so. J.A. 5 (Trial Tr. 45). Next", "held so. Next"),
+    ("held so. J.A. 5 (Smith Decl.). Next", "held so. Next"),
+    ("held so. J.A. 5 (jury instruction 12). Next", "held so. Next"),
+    ("held so. J.A. 5 (Megace ES). Next", "held so. Next"),
+    # the space form after a signal or a semicolon
+    ("as found. See JA 12. Next", "as found. Next"),
+    ("as found. JA5; JA 6. Next", "as found. Next"),
+    # A pages with a range or a signal
+    ("the examiner rejected it (A123-24), and", "the examiner rejected it, and"),
+    ("as the record shows (see A55).", "as the record shows."),
+])
+def test_fix_h_record_citations_removed(before, after):
+    assert strip_citations(before, ["record"])[0] == after
+
+
+def test_star_page_inside_prose_with_a_small_number_is_not_a_page():
+    assert strip_star_pages("claims 1 and *2 are") == ("claims 1 and *2 are", [])
+    # corroborated by a neighbouring marker, a small number is a page
+    assert strip_star_pages("the Court *3 held, as *4 it said")[0] == "the Court held, as it said"
+    # alone on its line it is a page
+    assert strip_star_pages("First.\n\n*2\n\nSecond.")[1] == ["*2"]
+
+
+def test_star_rejoin_function_word_or_comma():
+    assert strip_star_pages("a housing having a slot,\n\n*12\n\nA lever pivots")[0] == (
+        "a housing having a slot, A lever pivots"
+    )
+    assert strip_star_pages("held by the court in\n\n*1050\n\nGraham that")[0] == (
+        "held by the court in\n\n\n\nGraham that"
+    )
+    assert strip_star_pages("the patents of\n\n*1050\n\nGraham were")[0] == (
+        "the patents of Graham were"
+    )
+
+
+def test_star_rejoin_never_inside_a_claim_fence():
+    text = "::: claim\n1. A device comprising:\n\na housing,\n\n*12\n\na lever, and\n\na spring.\n:::"
+    out = strip_star_pages(text)[0]
+    assert "a housing,\n\n" in out and "*12" not in out
+
+
+def test_star_rejoin_is_recorded_with_both_edges():
+    text, removed, joins = strip_star_pages_with_joins("the location on\n\n*1050\n\nthe touch screen")
+    assert text == "the location on the touch screen"
+    assert removed == ["*1050"]
+    assert joins == [{"marker": "*1050", "before": "the location on", "after": "the touch screen"}]
+
+
+def test_two_standalone_star_markers_rejoin_cleanly():
+    assert strip_star_pages("ends with the\n\n*1050\n\n*1051\n\nnext word")[0] == (
+        "ends with the next word"
+    )
+    # not a join: both markers go, no stray space
+    out = strip_star_pages("It ends.\n\n*1050\n\n*1051\n\nNext.")[0]
+    assert out.replace("\n", "") == "It ends.Next." and " \n" not in out
+
+
+def test_assemble_audits_star_page_rejoins():
+    raw = "The device locates on\n\n*1050\n\nthe touch screen.\n"
+    spec = spec_with([{"type": "keep", "start": "The device", "end": "screen."}])
+    out = assemble(spec, raw)
+    assert out.audit["star_pages_rejoined"][0]["marker"] == "*1050"

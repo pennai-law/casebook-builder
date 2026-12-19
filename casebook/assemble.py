@@ -1,8 +1,12 @@
 """Turn a spec plus raw opinion text into assembled markdown.
 
-Pure: no I/O. Opinion text is verbatim by construction — this module only
-copies slices of `raw`, and every non-source character comes from a declared
-`insert` block or a fixed notice template.
+Pure: no I/O. The block walk only copies slices of `raw`; every non-source
+character comes from a declared `insert` block or a fixed notice template.
+After the walk, logged passes remove star pages, cut footnote markers,
+opted-in citations and lifted quotation marks, and add italics. Each
+removal is recorded in the audit, and verify's raw trace
+(`_lint_unlogged_changes`) checks the output against the raw kept text
+without calling any of these passes.
 """
 
 from __future__ import annotations
@@ -207,6 +211,12 @@ def _closes_as_emphasis(text: str, end: int) -> bool:
 _NO_JOIN_PREFIXES = ("#", ":::", "![", ">", "\u2022", "|")
 # Characters that may close a sentence after its terminal punctuation.
 _SENTENCE_CLOSERS = "\u201d\"\u2019')]*"
+# A last word before the marker that cannot end a sentence or a heading.
+_JOIN_FUNCTION_WORDS = frozenset(
+    {"with", "the", "of", "by", "on", "and", "to", "a", "an", "that", "is", "are", "or"}
+)
+# A star page alone on its line.
+_STANDALONE_STAR_RE = re.compile(r"[ \t]*\*{1,2}\d{1,5}[ \t]*")
 
 
 def _star_page_split_sentence(before: str, after: str) -> bool:
@@ -215,10 +225,10 @@ def _star_page_split_sentence(before: str, after: str) -> bool:
     between two paragraphs (CourtListener often prints "location on\n\n
     *1050\n\nthe touch"). Conservative: the line before must not end in
     terminal punctuation (. ? ! : ;, allowing closing marks and footnote
-    references after it), neither line may be structure (a heading, fence,
-    figure, footnote, list item), and either the next line starts in lower
-    case or the last word before the marker does ("speeds with / Kaulbach",
-    "claim / 1 and") -- a title-case heading ends in a capitalised word."""
+    references after it) and must not be all capitals (a heading); neither
+    line may be structure (a heading, fence, figure, footnote, list item);
+    and either the next line starts in lower case, or the line before ends
+    in a comma or a function word ("speeds with / Kaulbach")."""
     prev = before.rsplit("\n", 1)[-1].strip()
     nxt = after.split("\n", 1)[0].strip()
     if not prev or not nxt:
@@ -227,53 +237,106 @@ def _star_page_split_sentence(before: str, after: str) -> bool:
         return False
     if _FN_DEFINITION_RE.match(nxt) or _FN_DEFINITION_RE.match(prev):
         return False
+    if not any(c.islower() for c in prev):
+        return False
     core = _FOOTNOTE_TAIL_RE.sub("", re.sub(r"(?:\[\^?\d+\])+$", "", prev))
     core = core.rstrip(_SENTENCE_CLOSERS)
     if not core or core[-1] in ".?!:;":
         return False
     if nxt[0].islower():
         return True
-    last_word = prev.split()[-1].lstrip("(\u201c\"\u2018'[")
-    return last_word[:1].islower()
+    if core.endswith(","):
+        return True
+    return prev.split()[-1] in _JOIN_FUNCTION_WORDS
 
 
-def strip_star_pages(markdown: str) -> tuple[str, list[str]]:
-    """Remove star pagination (companion rule 20), with one adjoining space.
+def _claim_fence_spans(markdown: str) -> list[tuple[int, int]]:
+    """Character spans of `::: claim` fence bodies."""
+    spans = []
+    for m in re.finditer(r"(?m)^::: claim[ \t]*\n", markdown):
+        close = re.search(r"(?m)^:::[ \t]*$", markdown[m.end():])
+        spans.append((m.end(), m.end() + close.start() if close else len(markdown)))
+    return spans
 
-    Returns the cleaned text and the markers removed, in order. The space
-    removed is the one after the marker when the marker opens a phrase
-    (start of a line, after whitespace or opening punctuation), and the one
-    before it when punctuation follows ("claims *27, and" -> "claims, and").
-    After closing punctuation the following space stays, so a marker glued
-    to a footnote reference ("novelty.[13]*190 The") leaves "novelty.[13]
-    The". A marker alone on its line that interrupted a sentence
-    (`_star_page_split_sentence`) takes the blank lines around it too, and
-    the sentence rejoins with one space. Emphasis that begins with a digit
-    (`*35 U.S.C.*`, `**1.**`), `[*]`, bare asterisks and Westlaw pin cites
-    are left alone.
-    """
+
+def _is_star_page(markdown: str, start: int, end: int, numbers: list[int]) -> bool:
+    """A one-digit `*N` inside a line is a star page only if another
+    candidate marker in the text lies within 15 pages of it: "claims 1 and
+    *2 are" is prose, "the Court *3 held, as *4 it said" is pagination. A
+    marker alone on its line, or with two or more digits, needs no
+    corroboration."""
+    token = markdown[start:end].lstrip("*")
+    if len(token) > 1:
+        return True
+    line_start = markdown.rfind("\n", 0, start) + 1
+    line_end = markdown.find("\n", end)
+    line = markdown[line_start : len(markdown) if line_end == -1 else line_end]
+    if _STANDALONE_STAR_RE.fullmatch(line):
+        return True
+    n = int(token)
+    return sum(1 for m in numbers if abs(m - n) <= 15) > 1
+
+
+def strip_star_pages_with_joins(
+    markdown: str,
+) -> tuple[str, list[str], list[dict]]:
+    """`strip_star_pages`, also returning one {"marker", "before", "after"}
+    entry per sentence rejoined, with up to 40 characters of each edge."""
     protected = [m.span() for m in _WESTLAW_PIN_RE.finditer(markdown)]
+    claims = _claim_fence_spans(markdown)
+    candidates = [
+        m for m in _STAR_PAGE_RE.finditer(markdown)
+        if not any(a <= m.start() < b for a, b in protected)
+    ]
+    numbers = [int(re.sub(r"\D", "", m.group(0))) for m in candidates]
     out: list[str] = []
     removed: list[str] = []
+    joins: list[dict] = []
     last = 0
-    for match in _STAR_PAGE_RE.finditer(markdown):
+    for match in candidates:
         start, end = match.span()
-        if start < last or any(a <= start < b for a, b in protected):
+        if start < last:
             continue
         if _closes_as_emphasis(markdown, end):
+            continue
+        if not _is_star_page(markdown, start, end, numbers):
             continue
         before = markdown[start - 1] if start > 0 else "\n"
         after = markdown[end] if end < len(markdown) else "\n"
         if before == "\n" and after == "\n":
-            # Alone on its line. If it split a sentence, the whitespace on
-            # both sides collapses to one space and the sentence rejoins.
+            # Alone on its line. Look past any further lone markers to the
+            # real next line; if the run split a sentence, the whitespace
+            # around it collapses to one space and the sentence rejoins.
             left = len(markdown[:start].rstrip())
+            chain = [match.group(0)]
             right = len(markdown) - len(markdown[end:].lstrip())
-            if left >= last and _star_page_split_sentence(
-                markdown[:left], markdown[right:]
+            while True:
+                line_end = markdown.find("\n", right)
+                line = markdown[right : len(markdown) if line_end == -1 else line_end]
+                if not line or not _STANDALONE_STAR_RE.fullmatch(line):
+                    break
+                chain.append(line.strip())
+                rest = markdown[right + len(line):]
+                right = len(markdown) - len(rest.lstrip())
+            in_claim = any(a <= start < b for a, b in claims)
+            if (
+                left >= last
+                and not in_claim
+                and _star_page_split_sentence(markdown[:left], markdown[right:])
             ):
                 out.append(markdown[last:left] + " ")
-                removed.append(match.group(0))
+                removed.extend(chain)
+                joins.append({
+                    "marker": chain[0] if len(chain) == 1 else " ".join(chain),
+                    "before": markdown[max(0, left - 40):left].split("\n")[-1],
+                    "after": markdown[right:right + 40].split("\n")[0],
+                })
+                last = right
+                continue
+            if len(chain) > 1:
+                # Not a join: the whole run goes, leaving one paragraph break.
+                out.append(markdown[last:left] + "\n\n")
+                removed.extend(chain)
                 last = right
                 continue
         opens_phrase = (
@@ -292,7 +355,28 @@ def strip_star_pages(markdown: str) -> tuple[str, list[str]]:
         removed.append(match.group(0))
         last = end
     out.append(markdown[last:])
-    return "".join(out), removed
+    return "".join(out), removed, joins
+
+
+def strip_star_pages(markdown: str) -> tuple[str, list[str]]:
+    """Remove star pagination (companion rule 20), with one adjoining space.
+
+    Returns the cleaned text and the markers removed, in order. The space
+    removed is the one after the marker when the marker opens a phrase
+    (start of a line, after whitespace or opening punctuation), and the one
+    before it when punctuation follows ("claims *27, and" -> "claims, and").
+    After closing punctuation the following space stays, so a marker glued
+    to a footnote reference ("novelty.[13]*190 The") leaves "novelty.[13]
+    The". A marker alone on its line that interrupted a sentence
+    (`_star_page_split_sentence`, never inside a claim fence) takes the
+    blank lines around it too, and the sentence rejoins with one space;
+    `strip_star_pages_with_joins` also reports each rejoin. A one-digit
+    marker inside a line needs a neighbouring marker to count
+    (`_is_star_page`). Emphasis that begins with a digit (`*35 U.S.C.*`,
+    `**1.**`), `[*]`, bare asterisks and Westlaw pin cites are left alone.
+    """
+    text, removed, _ = strip_star_pages_with_joins(markdown)
+    return text, removed
 
 
 # A footnote definition: a line that starts with the marker -- CourtListener
@@ -399,40 +483,70 @@ _PARALLEL_RE = re.compile(
 # "Record": joint-appendix cites -- "J.A. 123", "J.A. 10638:17-19",
 # "J.A. 11982:23-11983:2", "J.A. 3958 at 6:27-36", "J.A. 1150-1151 at
 # ¶ 32", "J.A. 15649 ll. 9-16", "J.A. 13035:12-18, 13036:13-20", the
-# bare "JA5970" form and a court's own defined short form "Joint Appendix
-# (“JA”) 5957" -- and "A123" appendix pages. "Appx" is not matched.
+# bare "JA5970" form ("JA 5970" with a space only after a signal or "; ",
+# since "JA 400" is as often a model number) and a court's own defined
+# short form "Joint Appendix (“JA”) 5957" -- and "A123" appendix pages.
+# "Appx" is not matched.
 _JA_PAGE = r"\d+(?::\d+)?(?:[-\u2013]\d+(?::\d+)?)?"
 _JA = (
-    r"(?:J\.\s?A\.\s?|(?<![\w.])JA ?|Joint Appendix (?:\((?:\u201cJA\u201d|\"JA\")\) )?)"
+    r"(?:J\.\s?A\.\s?|(?<![\w.])JA(?=\d)"
+    r"|(?:(?<=[Ss]ee )|(?<=[Cc]f\. )|(?<=also )|(?<=; ))JA "
+    r"|Joint Appendix (?:\((?:\u201cJA\u201d|\"JA\")\) )?)"
     + _JA_PAGE
     + r"(?: at \d+:" + _RANGE + r")?(?: at \u00b6{1,2} ?" + _RANGE + r")?"
     r"(?: ll?\. " + _RANGE + r")?"
     r"(?:, \d+(?::" + _RANGE + r"|[-\u2013]\d+)?(?= *[,;.)(]))*"
 )
-# A short parenthetical that only identifies the record document --
-# "(PTX 119)", "(Megace ES)", "(JMOL Order citing PTX 157)", "(quoting J.A.
-# 10638-39)" -- belongs to the J.A. cite before it and goes with it. One that
-# quotes anything (testimony, say) is the court's substance and keeps the
-# whole cite in place, and so does a quotation-alteration signal such as
-# "(citations omitted)", which is about the quoted passage, not the cite.
-_ALTERATION = r"\b(?:omitted|added|original|supplied)\b"
-_ID_PAREN = rf" \((?![^()]*{_ALTERATION})[^()\u201c\u201d\"]{{1,80}}\)"
+# A parenthetical that only identifies the record document belongs to the
+# J.A. cite before it and goes with it. It must be on the allow-list:
+#   - exhibit tokens: "(PTX 119)", "(DTX 12)", "(Ex. 4)";
+#   - a document name: "(JMOL Order citing PTX 157)", "(Trial Tr. 45)",
+#     "(Smith Decl.)", "(jury instruction 12)" -- Order, Op., Opinion,
+#     Decision, Br., Tr., Dep., Decl., instruction, verdict form;
+#   - a short capitalised product name: "(Megace ES)";
+#   - "quoting" or "citing" plus a record cite: "(quoting J.A. 10638-39)".
+# Anything else -- above all a parenthetical that opens on a participle
+# ("testifying that ...", "conceding obviousness") or quotes anything,
+# single quotes included -- is the court's substance and keeps the whole
+# cite in place. So does a quotation-alteration signal such as "(citations
+# omitted)" or "(cleaned up)", which is about the quoted passage, not the
+# cite: the cite goes and the signal stays.
+_ALTERATION = r"\b(?:omitted|added|original|supplied|cleaned up|ours|removed)\b"
+_NO_QUOTES = "[^()\u201c\u201d\"\u2018\u2019]"
+_EXHIBIT = r"(?:PTX|DTX|JTX|PX|DX|Exs?\.) ?[A-Z]?\d+[\w.-]*"
+_DOC_NAME = (
+    r"(?:Order|Op\.|Opinion|Decision|Br\.|Tr\.|Dep\.|Decl\.|[Ii]nstructions?"
+    r"|[Vv]erdict [Ff]orm)"
+)
+_ID_BODY = (
+    rf"(?:quoting|citing) J\.\s?A\.\s?{_JA_PAGE}(?:[;,] (?:J\.\s?A\.\s?)?{_JA_PAGE})*"
+    rf"|{_EXHIBIT}(?:(?: at [\d, -]+)?(?:[,;] {_EXHIBIT})*)"
+    rf"|(?![a-z]+ing\b){_NO_QUOTES}{{0,60}}(?<![\w.]){_DOC_NAME}(?![\w]){_NO_QUOTES}{{0,60}}"
+    r"|[A-Z][\w-]*(?: [A-Z0-9][\w-]*){0,3}"
+)
+_ID_PAREN = rf" \((?![^()]*{_ALTERATION})(?:{_ID_BODY})\)"
 _JA_ID = rf"{_JA}(?:{_ID_PAREN})*"
 _ALTERATION_PAREN = rf"\([^()]*{_ALTERATION}[^()]*\)"
 _A_PAGE = r"(?<![\w.])A\d{2,6}(?:[-\u2013]A?\d+)?(?!\w)"
+# Without a signal, an A page counts only as a range ("A123-24"): a bare
+# "(A123)" or "(A12, A13)" is as likely a sample or compound label.
+_A_RANGE = r"(?<![\w.])A\d{2,6}[-\u2013]A?\d+(?!\w)"
 _SIGNAL = r"(?:(?:[Ss]ee also|[Ss]ee|[Cc]f\.)(?: supra)? )?"
 _PAREN_SIGNAL = r"(?:(?:[Ss]ee also|[Ss]ee|[Cc]f\.|quoting|citing) )?"
+_STRONG_SIGNAL = r"(?:[Ss]ee also|[Ss]ee|[Cc]f\.) "
 
 
 def _chain(cite: str) -> str:
     return rf"{cite}(?:[;,] {_SIGNAL}{cite})*"
 
 
-_RECORD_CITE = rf"(?:{_JA}|{_A_PAGE})"
 # A parenthetical holding nothing but record cites goes with its parens and
 # the space before them: "infringement (J.A. 57)." -> "infringement.", and
 # "Samsung Br. 35-36 (quoting J.A. 20743)." -> "Samsung Br. 35-36.".
-_RECORD_PAREN_RE = re.compile(rf" ?\({_PAREN_SIGNAL}{_chain(_RECORD_CITE)}\)")
+_RECORD_PAREN_RE = re.compile(
+    rf" ?\((?:{_PAREN_SIGNAL}{_chain(rf'(?:{_JA}|{_A_RANGE})')}"
+    rf"|{_STRONG_SIGNAL}{_chain(rf'(?:{_JA}|{_A_PAGE})')})\)"
+)
 # What may stand before a citation sentence: a sentence end, optionally
 # closed by one quotation mark or parenthesis. Not ",”" -- a cite after a
 # comma-quote is part of the sentence, and _RECORD_COMMA_QUOTE_RE handles it.
@@ -498,9 +612,9 @@ def _remove_pins(pattern: re.Pattern, text: str, removed: list[dict]) -> str:
     last = 0
     for match in pattern.finditer(text):
         start, end = match.span()
-        removed.append({"kind": "pins", "text": match.group(0)})
         if text[start - 1 : start] == "." and text[end : end + 1] == ".":
             end += 1
+        removed.append({"kind": "pins", "text": match.group(0), "removed": text[start:end]})
         out.append(text[last:start])
         last = end
     out.append(text[last:])
@@ -511,7 +625,11 @@ def strip_citations(markdown: str, kinds) -> tuple[str, list[dict]]:
     """Remove parallel, pin and/or record citations (companion rule 25).
 
     `kinds` is the spec's "strip_citations" list. Returns the cleaned text
-    and one {"kind", "text"} entry per removal, in the order applied.
+    and one {"kind", "text", "removed"} entry per removal, in the order
+    applied: "text" is the citation for display, "removed" the exact
+    substring taken out (commas, spaces and periods included), and
+    "replacement", when present, what was put in its place. verify's raw
+    trace accounts for every deleted character against "removed".
     Parallel stripping keeps the official cite and its pin and year:
     "550 U.S. 398, 127 S.Ct. 1727, 167 L.Ed.2d 705 (2007)" becomes
     "550 U.S. 398 (2007)". Record stripping removes J.A. citation sentences,
@@ -525,9 +643,11 @@ def strip_citations(markdown: str, kinds) -> tuple[str, list[dict]]:
 
     if "parallel" in kinds:
         def _parallel(match: re.Match) -> str:
-            removed.append(
-                {"kind": "parallel", "text": match.group("parallel").lstrip(" ,")}
-            )
+            removed.append({
+                "kind": "parallel",
+                "text": match.group("parallel").lstrip(" ,"),
+                "removed": match.group("parallel"),
+            })
             return match.group("official")
 
         markdown = _PARALLEL_RE.sub(_parallel, markdown)
@@ -538,13 +658,20 @@ def strip_citations(markdown: str, kinds) -> tuple[str, list[dict]]:
 
     if "record" in kinds:
         def _record(match: re.Match) -> str:
-            removed.append({"kind": "record", "text": match.group(0).strip(" ,")})
+            removed.append({
+                "kind": "record", "text": match.group(0).strip(" ,"),
+                "removed": match.group(0),
+            })
             return ""
 
         def _comma_quote(match: re.Match) -> str:
-            removed.append({"kind": "record", "text": match.group(0)[3:].rstrip(".;")})
             quote, end = match.group("q"), match.group("end")
-            return "." + quote if end == "." else quote + end
+            replacement = "." + quote if end == "." else quote + end
+            removed.append({
+                "kind": "record", "text": match.group(0)[3:].rstrip(".;"),
+                "removed": match.group(0), "replacement": replacement,
+            })
+            return replacement
 
         markdown = _RECORD_PAREN_RE.sub(_record, markdown)
         markdown = _RECORD_BEFORE_SIGNAL_RE.sub(_record, markdown)
@@ -794,6 +921,9 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
             flush_ellipsis(join)
             role = block.get("role")
             kept.append(text)
+            if role in ("quote", "claim"):
+                found = outer_quotation_marks(text)
+                marks = text[found[0]] + text[found[1]] if found else ""
             if role == "quote":
                 # Rule 27: a block quote carries no outer quotation marks.
                 text, removed = lift_quotation(text)
@@ -801,6 +931,7 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
                     {
                         "words": quote_word_count(text),
                         "marks_removed": removed,
+                        "marks": marks,
                         "text": text.strip(),
                     }
                 )
@@ -809,7 +940,7 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
                 # an opinion wraps it in; the same outermost pair comes off.
                 text, removed = lift_quotation(text)
                 audit["claim_quotes_lifted"].append(
-                    {"marks_removed": removed, "text": text.strip()}
+                    {"marks_removed": removed, "marks": marks, "text": text.strip()}
                 )
             # A role block always opens on its own line, even after an
             # inline omission; the ellipsis above keeps the natural join.
@@ -893,7 +1024,9 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
     markdown = _renumber_footnotes(markdown, renamed_footnotes)
     # Last: anchors, fixes and figures above all resolve against raw text,
     # star markers included.
-    markdown, audit["star_pages_removed"] = strip_star_pages(markdown)
+    (
+        markdown, audit["star_pages_removed"], audit["star_pages_rejoined"]
+    ) = strip_star_pages_with_joins(markdown)
     markdown, audit["footnote_markers_removed"] = strip_orphan_footnote_markers(
         markdown, {renamed_footnotes.get(label, label) for label in source_labels}
     )

@@ -66,7 +66,10 @@ _PREFIXED_CITED_RE = re.compile(
     rf"(?<![\w])(?P<n>(?:In re|Ex parte|Application of) {_PARTY}{_TAIL}){_CITE}"
 )
 # Without one: the name ends at a comma, parenthesis, sentence end or "and".
-_END = r"(?=,| \(|\.\s|\.$|;| and | decided|$)"
+_END = (
+    r"(?=,| \(|\.\s|\.$|;| and | decided"
+    r"| (?:held|holds|found|finds|concluded|stated|explained|noted|reasoned)\b|$)"
+)
 _VS_BARE_RE = re.compile(
     rf"(?<![\w'\u2019.-])(?P<n>{_PARTY}{_TAIL}{_VS}{_W}(?: {_W}){{0,9}}?{_TAIL}){_END}",
     re.M,
@@ -108,7 +111,26 @@ _FN_DEF_RE = re.compile(r"^\[\^[^\]\s]+\]:\s*")
 _PROTECTED_INLINE_RE = re.compile(r"\[[^\]]*\]\([^)]*\)|\[\^[^\]\s]+\]|`[^`]*`")
 
 
-def _clean_case_span(text: str, start: int, end: int) -> tuple[int, int]:
+# Words a period can follow inside a case name: party abbreviations
+# (Bluebook T6), single initials, and anything with an inner period
+# ("U.S", "L.P").
+_ABBREVIATIONS = frozenset("""
+Co Cos Inc Corp Ltd LLC Mfg Servs Serv Labs Lab Bros Ass'n Ass’n Int'l Int’l
+Assocs Assoc Pharms Pharm Techs Tech Sys Indus Prods Prod Elecs Elec Mach Equip
+Sup Ry Cal Am Mich Ill Mass Pa Tex Fla Ga Va Wis Minn Del Conn Dist Ct Comm'n
+Comm’n Dep't Dep’t Bd Univ Sec Chem Gen Nat'l Nat’l Ins Mut Fed Hosp
+Med Mgmt Commc'ns Commc’ns Inv Invs Enters Grp Distrib Mktg Res Sols
+No Nos Envtl Fin Auth Admin Adm'r Ctr Cty Twp Gov't Gov’t Dev
+Transp Tel Prop Props Rd Ref Sch Soc'y Soc’y Sur Sav Indem
+rel Atl All Auto Off Cnty Electrs Pat Cont'l Cont’l Eng'g Eng’g
+""".split())
+
+
+def _is_abbreviation(word: str) -> bool:
+    return len(word) == 1 or "." in word or word in _ABBREVIATIONS
+
+
+def _clean_case_span(text: str, start: int, end: int, bare: bool = False) -> tuple[int, int]:
     """Trim sentence words off the front of a matched name and pull a final
     abbreviation's period inside it."""
     name = text[start:end]
@@ -123,6 +145,10 @@ def _clean_case_span(text: str, start: int, end: int) -> tuple[int, int]:
         # abbreviations in names are short ("Co.", "Pharms.").
         for m in re.finditer(r"\b[A-Za-z]{7,}\. (?=[A-Z])", plaintiff):
             cut = max(cut, m.end())
+        # An exhibit list before the name: "Br. at Exs. J, K, Contour IP
+        # Holding, LLC v. GoPro" -> the name starts at "Contour".
+        for m in re.finditer(r"\bExs?\. (?:[A-Z]\d*, )*[A-Z]\d*,? (?=[A-Z])", plaintiff):
+            cut = max(cut, m.end())
         # A clause that names a court or office before the case: "the
         # District Court for the Eastern District of X, Burroughs v. ..."
         for m in re.finditer(r", (?=[A-Z])", plaintiff[cut:]):
@@ -132,6 +158,21 @@ def _clean_case_span(text: str, start: int, end: int) -> tuple[int, int]:
         if cut:
             start += cut
             name = text[start:end]
+    if v and bare:
+        # A bare name (no citation to end it) stops at an interior sentence
+        # end on the defendant's side -- a period after a word that is not
+        # an abbreviation, then a capital
+        # ("Smith v. Jones. Next, ..."), and a sentence-final period after
+        # such a word stays roman ("Parker v. Flook.").
+        v = re.search(_VS, name)
+        d0 = start + v.end()
+        for m in re.finditer(r"([A-Za-z][\w'\u2019-]*)\.(?= [A-Z])", text[d0:end]):
+            if not _is_abbreviation(m.group(1)):
+                end = d0 + m.end(1)
+                break
+        last = re.search(r"([A-Za-z][\w'\u2019.-]*)\.$", text[d0:end])
+        if last and not _is_abbreviation(last.group(1)):
+            end -= 1
     lead = _LEAD_RE.match(name)
     if lead and not name.startswith(("In re ", "Ex parte ")):
         start += lead.end()
@@ -146,7 +187,7 @@ def _case_spans(text: str) -> list[tuple[int, int]]:
         for m in regex.finditer(text):
             s, e = m.span("n")
             if regex in (_VS_CITED_RE, _VS_BARE_RE):
-                s, e = _clean_case_span(text, s, e)
+                s, e = _clean_case_span(text, s, e, bare=regex is _VS_BARE_RE)
             elif text[e : e + 1] == "." and _ABBREV_END_RE.search(text[s:e]):
                 e += 1
             if s >= e or " v. " not in text[s:e] and regex in (_VS_CITED_RE, _VS_BARE_RE):
@@ -278,5 +319,18 @@ def italicize_citations(markdown: str, spec: dict) -> tuple[str, list[dict]]:
         if skip_fence or stripped.startswith(("#", "![")) or not stripped:
             out.append(line)
             continue
-        out.append(_italicize_line(line, spec, entries))
+        before = len([e for e in entries if e["kind"] != "skipped"])
+        new = _italicize_line(line, spec, entries)
+        added = len([e for e in entries if e["kind"] != "skipped"]) - before
+        # Self-check: the stage only ever inserts `*` pairs. Removing every
+        # star from both sides must give the same text, and exactly two
+        # stars per italicized span must have been added.
+        if new.replace("*", "") != line.replace("*", "") or (
+            new.count("*") != line.count("*") + 2 * added
+        ):
+            raise RuntimeError(
+                f"italicize_citations changed more than emphasis on a line: "
+                f"{line[:80]!r} -> {new[:80]!r}"
+            )
+        out.append(new)
     return "\n".join(out), entries

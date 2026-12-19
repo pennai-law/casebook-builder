@@ -188,8 +188,12 @@ def build_unit(
     with stage("render", unit_id, log_path=timing_log, run_id=run_id):
         if renderer == "typst":
             from casebook.typst.render import render_typst_pdf
+            typst_warnings: list[str] = []
             render_typst_pdf(markdown, out_path, unit["title"], unit["version"],
-                             base_dir=content_dir, kdp=kdp)
+                             base_dir=content_dir, kdp=kdp, warnings=typst_warnings)
+            findings.extend(
+                Finding("typst-warning", "warning", w) for w in typst_warnings
+            )
         else:
             render_pdf(markdown, out_path, unit["title"], unit["version"],
                        base_dir=content_dir)
