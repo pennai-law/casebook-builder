@@ -8,12 +8,13 @@ pointed outside the package). Only an install can catch that, so this test
 does the install.
 
 The venv is created with --system-site-packages and the wheel installed
-with --no-deps, so no dependency is downloaded: reportlab, pymupdf,
-jsonschema, pyyaml and requests come from the interpreter running the
-tests. What is being tested is this package's own contents, not pip's
-ability to resolve a dependency tree.
+with --no-deps, so no dependency is downloaded. If the test interpreter
+is itself in a venv, the package directories of the existing dependencies
+are exposed explicitly to the child. The engine must still import from
+the child venv, and the wheel must contain the required resources.
 """
 
+import importlib.util
 import json
 import os
 import shutil
@@ -113,10 +114,32 @@ def test_a_build_runs_from_an_installed_wheel(wheel, tmp_path):
         check=True, capture_output=True, text=True, env=CLEAN_ENV,
     )
     bin_dir = venv / ("Scripts" if sys.platform == "win32" else "bin")
+    interpreter = bin_dir / ("python.exe" if sys.platform == "win32" else "python")
+    # A child venv does not inherit its parent's venv site-packages, even
+    # with --system-site-packages. Expose the already installed dependency
+    # directories without passing the repo/PYTHONPATH or contacting pip's index.
+    purelib = subprocess.check_output(
+        [str(interpreter), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+        env=CLEAN_ENV, text=True,
+    ).strip()
+    dependency_paths = []
+    for name in ("requests", "jsonschema", "yaml", "reportlab", "pymupdf"):
+        dependency = importlib.util.find_spec(name)
+        assert dependency is not None and dependency.origin
+        directory = str(Path(dependency.origin).resolve().parent.parent)
+        if directory not in dependency_paths:
+            dependency_paths.append(directory)
+    (Path(purelib) / "test-dependencies.pth").write_text("\n".join(dependency_paths) + "\n")
     subprocess.run(
-        [str(bin_dir / "pip"), "install", "--no-deps", "--no-index", str(wheel)],
+        [str(interpreter), "-m", "pip", "install", "--force-reinstall", "--no-deps",
+         "--no-index", str(wheel)],
         check=True, capture_output=True, text=True, env=CLEAN_ENV,
     )
+    installed = subprocess.check_output(
+        [str(interpreter), "-c", "import casebook; print(casebook.__file__)"],
+        env=CLEAN_ENV, cwd=tmp_path, text=True,
+    ).strip()
+    assert Path(installed).resolve().is_relative_to(venv.resolve())
 
     content = tmp_path / "content"
     content.mkdir()
