@@ -190,3 +190,54 @@ def test_build_persists_the_assembly_audit_beside_the_pdf(tmp_path):
     # And the same rewrite is visible in the operator's findings, not only
     # in the file.
     assert any(f.check == "fix-applied" for f in findings)
+
+
+def _pdf_fonts(pdf_path):
+    import pymupdf
+    with pymupdf.open(pdf_path) as doc:
+        return {f[3] for page in doc for f in page.get_fonts()}
+
+
+def test_build_defaults_to_typst(tmp_path):
+    unit_path = _write_unit(tmp_path, [_write_case_component(tmp_path)])
+    exit_code, findings, pdf_path = build_unit(
+        unit_path, tmp_path / "out", timing_log=tmp_path / "t.jsonl")
+    assert exit_code == 0
+    assert any("Baskervville" in name for name in _pdf_fonts(pdf_path))
+
+
+def test_build_reportlab_still_works(tmp_path):
+    unit_path = _write_unit(tmp_path, [_write_case_component(tmp_path)])
+    exit_code, findings, pdf_path = build_unit(
+        unit_path, tmp_path / "out", timing_log=tmp_path / "t.jsonl",
+        renderer="reportlab")
+    assert exit_code == 0 and pdf_path.exists()
+    assert not any("Baskervville" in name for name in _pdf_fonts(pdf_path))
+
+
+def test_build_kdp_strips_links_and_metadata(tmp_path):
+    import pymupdf
+    unit_path = _write_unit(tmp_path, [_write_case_component(tmp_path)])
+    exit_code, findings, pdf_path = build_unit(
+        unit_path, tmp_path / "out", timing_log=tmp_path / "t.jsonl", kdp=True)
+    assert exit_code == 0
+    with pymupdf.open(pdf_path) as doc:
+        assert not any(p.get_links() for p in doc)
+        assert not any(list(p.annots()) for p in doc)
+        assert not any(v for k, v in doc.metadata.items() if k != "format")
+
+
+def test_build_rejects_unknown_renderer(tmp_path):
+    unit_path = _write_unit(tmp_path, [_write_case_component(tmp_path)])
+    with pytest.raises(ValueError):
+        build_unit(unit_path, tmp_path / "out", renderer="word")
+
+
+def test_timing_log_records_the_renderer(tmp_path):
+    unit_path = _write_unit(tmp_path, [_write_case_component(tmp_path)])
+    log = tmp_path / "t.jsonl"
+    build_unit(unit_path, tmp_path / "out", timing_log=log, renderer="reportlab")
+    build_unit(unit_path, tmp_path / "out", timing_log=log)
+    rows = [json.loads(l) for l in log.read_text().splitlines()]
+    assert {r["renderer"] for r in rows[:5]} == {"reportlab"}
+    assert {r["renderer"] for r in rows[5:]} == {"typst"}

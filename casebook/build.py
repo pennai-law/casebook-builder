@@ -26,9 +26,10 @@ import yaml
 from casebook.assemble import assemble
 from casebook.render import render_pdf
 from casebook.specs import load_spec
-from casebook.timing import stage
+from casebook.timing import stage as _stage
 from casebook.verify import Finding, verify_case, verify_figures, verify_pdf, verify_unit
 
+RENDERERS = ("typst", "reportlab")
 UNIT_SCHEMA_PATH = Path(__file__).parent / "schemas" / "unit.schema.json"
 
 
@@ -67,6 +68,8 @@ def build_unit(
     out_dir: Path | None = None,
     timing_log: Path | None = None,
     run_id: str | None = None,
+    renderer: str = "typst",
+    kdp: bool = False,
 ) -> tuple[int, list[Finding], Path | None]:
     """Build one unit end to end.
 
@@ -82,16 +85,30 @@ def build_unit(
     correlate this run's rows against anything else); `cli.py` passes its
     own so it can print a this-run summary alongside the lifetime one.
 
+    `renderer` is "typst" (the default KDP-ready book) or "reportlab" (the
+    legacy back end, kept for one release). `kdp` strips the draft line and
+    all metadata, links and bookmarks from the Typst PDF; it has no meaning
+    for ReportLab. Every timing row records the renderer. A missing or too-old
+    Typst raises `TypstMissing`, a failed compile `TypstError`; `cli.py`
+    reports both as clean one-line failures.
+
     Returns (exit_code, findings, pdf_path). `pdf_path` is None when the
     build stopped before rendering (an error-severity finding surfaced by
     the pre-render verification). `exit_code` is 0 unless at least one
     finding is `error` severity -- warnings never fail a build.
     """
+    if renderer not in RENDERERS:
+        raise ValueError(f"unknown renderer {renderer!r}; choose from {', '.join(RENDERERS)}")
+    if kdp and renderer != "typst":
+        raise ValueError("--kdp needs the typst renderer")
     unit_path = Path(unit_path).resolve()
     content_dir = unit_path.parent
     out_dir = Path(out_dir) if out_dir is not None else default_out_dir(unit_path)
     timing_log = Path(timing_log) if timing_log is not None else out_dir / "timings.jsonl"
     run_id = run_id or uuid.uuid4().hex
+
+    def stage(name, unit, log_path, run_id):
+        return _stage(name, unit, log_path=log_path, run_id=run_id, renderer=renderer)
 
     # The unit id -- the identifier every later stage is timed under -- only
     # exists once the manifest has been loaded and validated, so this first
@@ -169,10 +186,16 @@ def build_unit(
 
     out_path = Path(out_dir) / f"{unit_id}.pdf"
     with stage("render", unit_id, log_path=timing_log, run_id=run_id):
-        render_pdf(markdown, out_path, unit["title"], unit["version"], base_dir=content_dir)
+        if renderer == "typst":
+            from casebook.typst.render import render_typst_pdf
+            render_typst_pdf(markdown, out_path, unit["title"], unit["version"],
+                             base_dir=content_dir, kdp=kdp)
+        else:
+            render_pdf(markdown, out_path, unit["title"], unit["version"],
+                       base_dir=content_dir)
 
     with stage("verify_pdf", unit_id, log_path=timing_log, run_id=run_id):
-        findings.extend(verify_pdf(out_path, markdown))
+        findings.extend(verify_pdf(out_path, markdown, renderer=renderer))
 
     exit_code = 1 if any(f.severity == "error" for f in findings) else 0
     return exit_code, findings, out_path

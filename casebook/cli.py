@@ -9,10 +9,12 @@ from pathlib import Path
 
 from casebook import __version__
 from casebook.assemble import AnchorError
-from casebook.build import UnitError, build_unit, default_out_dir
+from casebook.build import RENDERERS, UnitError, build_unit, default_out_dir
 from casebook.preview import render_preview
 from casebook.specs import SpecError, load_spec
 from casebook.timing import summarise
+from casebook.typst.render import FigureOutsideRoot
+from casebook.typst.toolchain import TypstError, TypstMissing
 
 COMMANDS = ("fetch", "assemble", "verify", "render", "build", "preview")
 
@@ -21,7 +23,8 @@ COMMANDS = ("fetch", "assemble", "verify", "render", "build", "preview")
 # the raw text is the commonest real authoring error there is, and because
 # it is a plain ValueError it used to escape as a raw traceback and skip the
 # timing summary.
-INPUT_ERRORS = (UnitError, SpecError, AnchorError, OSError)
+INPUT_ERRORS = (UnitError, SpecError, AnchorError, OSError,
+                TypstMissing, TypstError, FigureOutsideRoot)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -71,7 +74,18 @@ def _run_build(args: list[str]) -> int:
         "--out", type=Path, default=None,
         help="output directory for the rendered PDF (default: <content dir>/build)",
     )
+    parser.add_argument(
+        "--renderer", choices=RENDERERS, default="typst",
+        help="page-setting back end (default: typst; reportlab is the legacy one)",
+    )
+    parser.add_argument(
+        "--kdp", action="store_true",
+        help="KDP interior file: no draft line, metadata, bookmarks or links "
+             "(typst only)",
+    )
     opts = parser.parse_args(args)
+    if opts.kdp and opts.renderer != "typst":
+        parser.error("--kdp needs --renderer typst")
 
     # A build must be self-contained relative to its manifest, not the
     # operator's cwd -- default the output directory (and, inside it, the
@@ -84,7 +98,8 @@ def _run_build(args: list[str]) -> int:
 
     try:
         exit_code, findings, pdf_path = build_unit(
-            opts.unit, out_dir, timing_log=timing_log, run_id=run_id
+            opts.unit, out_dir, timing_log=timing_log, run_id=run_id,
+            renderer=opts.renderer, kdp=opts.kdp,
         )
     except INPUT_ERRORS as exc:
         print(f"build failed: {exc}")

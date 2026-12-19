@@ -19,7 +19,8 @@ from pathlib import Path
 
 
 @contextmanager
-def stage(name: str, unit: str, log_path: Path, run_id: str | None = None):
+def stage(name: str, unit: str, log_path: Path, run_id: str | None = None,
+          renderer: str | None = None):
     log_path = Path(log_path)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     started = datetime.now(timezone.utc).isoformat()
@@ -38,6 +39,7 @@ def stage(name: str, unit: str, log_path: Path, run_id: str | None = None):
             "started": started,
             "failed": failed,
             "run_id": run_id,
+            "renderer": renderer,
         }
         with log_path.open("a") as fh:
             fh.write(json.dumps(row) + "\n")

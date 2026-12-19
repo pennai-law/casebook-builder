@@ -37,6 +37,11 @@ Two subcommands are implemented:
   It writes the PDF, an assembly audit (`<unit>.audit.json`) and a timing
   log beside the manifest (override with `--out`), prints every finding,
   and exits non-zero if any finding is error severity.
+  The page-setting back end is Typst by default (the KDP-ready book; needs
+  `typst` 0.15.1 or newer on PATH, `brew install typst`). `--renderer
+  reportlab` selects the legacy ReportLab back end, kept for one release.
+  `--kdp` builds the KDP interior file: no draft line, metadata, bookmarks
+  or links (Typst only). Without it the PDF is a review draft.
 - `casebook preview <spec.json> <raw.md>` writes the human-review preview:
   the raw text with omitted spans struck through and every editorial
   insertion marked, so a reviewer can see at a glance what is source and

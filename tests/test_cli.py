@@ -315,3 +315,35 @@ def test_preview_command_reports_a_bad_anchor_on_stderr(tmp_path, capsys):
     assert rc != 0
     assert "preview failed" in captured.err
     assert not (tmp_path / "case.preview.md").exists()
+
+
+def test_cli_kdp_flag(tmp_path, capsys):
+    import pymupdf
+    unit_path = _write_unit(tmp_path)
+    out_dir = tmp_path / "out"
+    rc = main(["build", str(unit_path), "--out", str(out_dir), "--kdp"])
+    assert rc == 0
+    with pymupdf.open(out_dir / "part00.pdf") as doc:
+        assert not any(p.get_links() for p in doc)
+        assert not any(v for k, v in doc.metadata.items() if k != "format")
+
+
+def test_cli_renderer_reportlab(tmp_path, capsys):
+    unit_path = _write_unit(tmp_path)
+    out_dir = tmp_path / "out"
+    assert main(["build", str(unit_path), "--out", str(out_dir),
+                 "--renderer", "reportlab"]) == 0
+    assert (out_dir / "part00.pdf").exists()
+
+
+def test_build_reports_typst_missing_cleanly(tmp_path, capsys, monkeypatch):
+    from casebook.typst import toolchain
+    def boom():
+        raise toolchain.TypstMissing("typst not found on PATH; install it with: brew install typst")
+    monkeypatch.setattr(toolchain, "find_typst", boom)
+    unit_path = _write_unit(tmp_path)
+    rc = main(["build", str(unit_path), "--out", str(tmp_path / "out")])
+    out = capsys.readouterr()
+    assert rc != 0
+    assert "brew install typst" in out.out + out.err
+    assert "Traceback" not in out.out + out.err
