@@ -984,3 +984,331 @@ def test_lint_does_not_run_on_case_components_in_verify_unit():
     unit = {"title": "Part 4", "components": [{"kind": "case", "path": "c"}]}
     text = f"He wrote \u201c{_quote_words(60)}\u201d."
     assert "long-inline-quote" not in _lint_checks(verify_unit(unit, {"c": text}))
+
+
+# --- Typst output (Task 6) ----------------------------------------------------
+#
+# The Typst book hyphenates, sets curly quotes, mirrors its margins, floats
+# figures and sets footnotes at the page foot. verify_pdf reads the body
+# region by page parity, reads footnotes and figure captions separately, and
+# tolerates exactly three normalisations: soft hyphens, line-end hyphen joins
+# and curly quotes.
+
+from casebook.verify import _normalise, _sentences, _vocabulary, body_clip  # noqa: E402
+
+
+def test_soft_hyphen_rejoined():
+    assert _normalise("obvi\xadousness and nonobvi\xad ousness") == \
+        "obviousness and nonobviousness"
+
+
+def test_line_end_hyphen_joined_when_the_word_is_in_the_source():
+    vocab = _vocabulary("The test of obviousness under section 103.")
+    assert _normalise("the test of obvi-\nousness", vocab) == "the test of obviousness"
+
+
+def test_real_hyphen_compound_kept():
+    vocab = _vocabulary("The teaching-suggestion-motivation test was rigid.")
+    assert _normalise("the teaching-\nsuggestion-motivation test", vocab) == \
+        "the teaching-suggestion-motivation test"
+    assert _normalise("the teaching-suggestion-\nmotivation test", vocab) == \
+        "the teaching-suggestion-motivation test"
+
+
+def test_hyphen_join_cannot_invent_a_word():
+    # "obvi ousness" printed with a stray space mid-word is not a line-end
+    # hyphen and must not be repaired into the source word.
+    vocab = _vocabulary("obviousness")
+    assert _normalise("obvi ousness", vocab) == "obvi ousness"
+    assert _normalise("obviousness", vocab) != _normalise("obvi ousness", vocab)
+
+
+def test_compound_spelled_both_ways_reads_joined():
+    # Part 4 has both "non-obvious" and "nonobvious"; a line end after
+    # "non-" cannot say which was meant, so both read joined.
+    vocab = _vocabulary("non-obvious subject matter; the nonobvious test")
+    assert _normalise("non-\nobvious subject", vocab) == \
+        _normalise("non-obvious subject", vocab) == "nonobvious subject"
+    # A compound spelled only one way keeps its hyphen mid-line.
+    vocab = _vocabulary("a well-known rule")
+    assert _normalise("a well-known rule", vocab) == "a well-known rule"
+
+
+def test_line_break_at_a_dash_is_not_a_space():
+    # A line breaks after an em or en dash, or before an em dash, with
+    # nothing added, whether or not the source has a space there.
+    assert _normalise("Company\u2014\nboth") == _normalise("Company\u2014both")
+    assert _normalise("materials\n\u2014 porcelain") == _normalise("materials\u2014 porcelain")
+    assert _normalise("materials\u2014\nporcelain") == _normalise("materials\u2014 porcelain")
+    assert _normalise("1199\u2013\n1200") == _normalise("1199\u20131200")
+    # Words either side of a dash are never run together.
+    assert _normalise("a \u2014 b") == "a\u2014b" != _normalise("ab")
+
+
+def test_curly_quotes_fold():
+    assert _normalise("\u201cthe court\u2019s \u2018rule\u2019\u201d \u201etext\u201f \u201aa\u201b") == \
+        "\"the court's 'rule'\" \"text\" 'a'"
+
+
+def test_body_clip_mirrors():
+    # Right-hand (odd) pages carry the 76 pt inside margin on the left;
+    # left-hand (even) pages on the right. Top and bottom 66 pt; 504 x 720.
+    assert body_clip(1) == (76, 66, 434, 654)
+    assert body_clip(2) == (70, 66, 428, 654)
+    assert body_clip(37) == body_clip(1)
+    assert body_clip(38) == body_clip(2)
+
+
+def test_role_fences_ignored():
+    md = ("Before the passage.\n\n::: quote\nThe quoted passage runs here.\n:::\n\n"
+          "::: claim\n1. A knob comprising clay.\n:::\n\n"
+          "::: subdivision\nII.\n:::\n\n::: disposition\nAFFIRMED.\n:::\n")
+    joined = " ".join(_sentences(md, renderer="typst"))
+    assert ":::" not in joined
+    for role in ("quote", "claim", "subdivision", "disposition"):
+        assert role not in joined.replace("quoted", "")
+    for text in ("The quoted passage runs here.", "A knob comprising clay.", "AFFIRMED."):
+        assert text in joined
+
+
+def test_notes_head_display():
+    md = "### Notes\n\n**1. The reasoning.** Text follows here."
+    text = " ".join(_sentences(md, renderer="typst"))
+    pieces = [p.strip() for p in text.split(_CHUNK_BOUNDARY) if p.strip()]
+    # "NOTES" is set as a display head: its own chunk, never run into the
+    # first note.
+    assert pieces[0] == "Notes"
+    assert pieces[1].startswith("1. The reasoning.")
+
+
+def test_statute_label_and_section_heads_are_display():
+    md = (":::statute 35 U.S.C. § 103 — Conditions\nA patent may not issue.\n:::\n\n"
+          "# 4.5 Nonobviousness at the Office\n\nMost law is made in court.\n\n"
+          "# Introduction\n\nThe opening words.")
+    text = " ".join(_sentences(md, renderer="typst"))
+    pieces = [p.strip() for p in text.split(_CHUNK_BOUNDARY) if p.strip()]
+    assert "35 U.S.C. § 103 — Conditions" in pieces
+    assert "4.5" in pieces and "Nonobviousness at the Office" in pieces
+    assert "Introduction" in pieces
+
+
+def _typst_png(path, size=(400, 300)):
+    from PIL import Image
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", size, color=(60, 60, 60)).save(path)
+
+
+def _typst_paragraph(rng, k, min_words=40, max_words=140):
+    n = rng.randint(min_words, max_words)
+    words = [rng.choice(_VARIED_WORDS) for _ in range(n)]
+    # Sentence breaks at varied points, so page breaks fall inside sentences.
+    for j in range(rng.randint(8, 20), n, rng.randint(9, 23)):
+        words[j] = words[j] + "."
+        if j + 1 < n:
+            words[j + 1] = words[j + 1].capitalize()
+    words[0] = f"Paragraph{k} " + words[0]
+    return " ".join(words) + "."
+
+
+TYPST_DROP = "The dropped sentence about prosecution laches is right here."
+TYPST_DUP = ("Paragraph DUP explains that a reissue patent may not enlarge the "
+             "scope of the original claims after two years have passed.")
+TYPST_FOOTNOTE = ("The court's twelfth footnote observes that the record was "
+                  "thin on the point of commercial success.")
+
+
+def typst_markdown(drop_sentence=False, duplicate=False, drop_footnote=False):
+    """A part with an opener, a numbered section, a case with many opinion
+    footnotes (so footnote blocks land on pages where a paragraph runs on
+    across the break), a floated figure, a statute, role fences, a block
+    quote, TeX quotes, a lone backtick, a real hyphen compound and a Notes
+    block."""
+    rng = random.Random(6)
+    intro = "\n\n".join(_typst_paragraph(rng, k) for k in range(6))
+    body = []
+    for k in range(10, 34):
+        para = _typst_paragraph(rng, k)
+        if k % 3 == 0:
+            n = k // 3
+            words = para.split(" ")
+            cut = rng.randint(5, len(words) - 5)
+            words[cut] = words[cut] + f"[{n}]"
+            para = " ".join(words)
+            body.append(para)
+            note = (TYPST_FOOTNOTE if n == 4 else
+                    " ".join(rng.choice(_VARIED_WORDS) for _ in range(rng.randint(12, 70))).capitalize() + ".")
+            if not (drop_footnote and n == 4):
+                body.append(f"[{n}] {note}")
+        else:
+            body.append(para)
+        if k == 20:
+            body.append("![A door knob drawing](../figures/knob.png \"Figure 1. The knob\")"
+                        "{width=0.45 credit=\"U.S. Patent No. 2,197 (1841)\"}")
+        if k == 16:
+            body.append("The ``teaching-suggestion-motivation'' test of the 1970's asked "
+                        "whether `prior art taught the step, under 35 U.S.C. § 103.")
+            body.append(TYPST_DUP)
+            if duplicate:
+                body.append(TYPST_DUP)
+            sentence = "" if drop_sentence else " " + TYPST_DROP
+            body.append("The court turned to the second ground." + sentence +
+                        " It then addressed the third ground at some length.")
+    quote = " ".join(rng.choice(_VARIED_WORDS) for _ in range(60)).capitalize() + "."
+    claim = "1. A knob comprising a shank and a head of clay or porcelain."
+    return f"""# Part 9 — Verification
+
+{intro}
+
+# 9.1 Origins and the Framework
+
+{rng.choice(_VARIED_WORDS).capitalize()} opens the section with a short paragraph.
+
+## Hotchkiss v. Greenwood, 52 U.S. (11 How.) 248 (1851)
+
+Mr. Justice NELSON delivered the opinion of the court.
+
+{chr(10).join(chr(10) + p for p in body).strip()}
+
+::: quote
+{quote}
+:::
+
+::: claim
+{claim}
+:::
+
+:::statute 35 U.S.C. § 103 — Conditions for patentability
+A patent for a claimed invention may not be obtained if the differences
+would have been obvious.
+:::
+
+### Notes
+
+**1. The reasoning must be explicit.** {_typst_paragraph(rng, 90)}
+
+**2. Analogous art.** {_typst_paragraph(rng, 91)}
+"""
+
+
+def _render_typst(tmp_path, md, name):
+    from casebook.typst.render import render_typst_pdf
+    _typst_png(tmp_path / "figures" / "knob.png")
+    content = tmp_path / "units"
+    content.mkdir(exist_ok=True)
+    return render_typst_pdf(md, tmp_path / "out" / f"{name}.pdf",
+                            title="Part 9 — Verification", version="v1",
+                            base_dir=content)
+
+
+@pytest.fixture(scope="module")
+def typst_pdf(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("typst")
+    return _render_typst(tmp, typst_markdown(), "clean")
+
+
+def test_typst_fixture_exercises_footnotes_and_floats(typst_pdf):
+    """The fixture is only a test if a footnote block sits on a page whose
+    body runs on past the break, and a figure floats into a page."""
+    import pymupdf
+    with pymupdf.open(typst_pdf) as doc:
+        assert doc[0].rect.width == 504 and doc[0].rect.height == 720
+        assert any(p.get_image_info() for p in doc)
+        rules = [i + 1 for i, p in enumerate(doc)
+                 for d in p.get_drawings() for it in d["items"]
+                 if it[0] == "l" and abs((it[2].x - it[1].x) - 72) < 1]
+        assert len(rules) >= 3
+
+
+def test_verify_pdf_clean_on_typst_fixture(typst_pdf):
+    findings = verify_pdf(typst_pdf, typst_markdown())
+    assert findings == [], [f.message for f in findings]
+
+
+def test_verify_pdf_detects_typst_renderer(typst_pdf):
+    # Detected from the 504 x 720 trim above; naming it gives the same.
+    assert verify_pdf(typst_pdf, typst_markdown(), renderer="typst") == []
+    with pytest.raises(ValueError):
+        verify_pdf(typst_pdf, typst_markdown(), renderer="latex")
+
+
+def test_typst_dropped_sentence_fails(tmp_path):
+    pdf = _render_typst(tmp_path, typst_markdown(drop_sentence=True), "drop")
+    findings = verify_pdf(pdf, typst_markdown())
+    loss = [f for f in findings if f.check == "content-loss"]
+    assert loss and any("prosecution laches" in f.message for f in loss), findings
+
+
+def test_typst_duplicated_paragraph_fails(tmp_path):
+    pdf = _render_typst(tmp_path, typst_markdown(duplicate=True), "dup")
+    findings = verify_pdf(pdf, typst_markdown())
+    dup = [f for f in findings if f.check == "content-duplicated"]
+    assert dup and any("Paragraph DUP" in f.message for f in dup), findings
+    assert all(f.severity == "error" for f in dup)
+
+
+def test_typst_missing_footnote_fails(tmp_path):
+    pdf = _render_typst(tmp_path, typst_markdown(drop_footnote=True), "nofn")
+    findings = verify_pdf(pdf, typst_markdown())
+    loss = [f for f in findings if f.check == "content-loss"]
+    assert loss and any("twelfth footnote" in f.message for f in loss), findings
+
+
+def test_typst_footnote_text_in_body_is_not_a_footnote(tmp_path):
+    """Footnotes are matched against the footnote area: the same words set
+    as a body paragraph do not satisfy them."""
+    md = typst_markdown()
+    rendered = md.replace(f"[4] {TYPST_FOOTNOTE}", f"Note 4. {TYPST_FOOTNOTE}")
+    pdf = _render_typst(tmp_path, rendered, "fnbody")
+    loss = [f for f in verify_pdf(pdf, md) if f.check == "content-loss"]
+    assert any("twelfth footnote" in f.message for f in loss)
+
+
+def test_line_breaks_at_slashes_and_bracket_pairs_are_not_spaces():
+    # Typst breaks after "/" and between ")(" without adding anything.
+    assert _normalise("law.cornell.edu/uscode/\ntext/35") == \
+        _normalise("law.cornell.edu/uscode/text/35")
+    assert _normalise("§ 102(b)\n(2)") == _normalise("§ 102(b)(2)")
+    assert _normalise('"[pre]-\nsolution activity"') == _normalise('"[pre]-solution activity"')
+
+
+def _typst_table_markdown(drop_word=False):
+    rng = random.Random(9)
+    long_cell = " ".join(rng.choice(_VARIED_WORDS) for _ in range(420))
+    if drop_word:
+        words = long_cell.split(" ")
+        words[300] = "zzqx"
+        long_cell = " ".join(words)
+    rows = "\n".join(
+        f"| Row {k} label | {' '.join(rng.choice(_VARIED_WORDS) for _ in range(9))} "
+        f"| {long_cell if k == 3 else 'short cell ' + str(k)} | Last column {k} |"
+        for k in range(1, 9))
+    intro = "\n\n".join(_typst_paragraph(rng, k) for k in range(4))
+    return f"""# 9.2 Tables
+
+{intro}
+
+| Heading one | Heading two words | Heading three | Heading four |
+|---|---|---|---|
+{rows}
+
+{_typst_paragraph(rng, 50)}
+"""
+
+
+def test_typst_table_row_broken_over_pages(tmp_path):
+    """A row that breaks over a page: the cell's lines on both pages are
+    one cell, and the header row Typst repeats on the next page is not
+    spliced into it (nor reported as duplicated)."""
+    import pymupdf
+    md = _typst_table_markdown()
+    pdf = _render_typst(tmp_path, md, "table")
+    with pymupdf.open(pdf) as doc:
+        assert len(doc) >= 3
+        assert sum(p.get_text().count("Heading three") for p in doc) >= 2  # repeated
+    assert verify_pdf(pdf, md) == []
+
+
+def test_typst_table_cell_change_fails(tmp_path):
+    pdf = _render_typst(tmp_path, _typst_table_markdown(drop_word=True), "table2")
+    loss = [f for f in verify_pdf(pdf, _typst_table_markdown()) if f.check == "content-loss"]
+    assert loss and any("tables" in f.message for f in loss)

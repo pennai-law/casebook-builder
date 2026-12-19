@@ -775,10 +775,103 @@ def verify_figures(components: dict[str, str], base_dir) -> list[Finding]:
     return findings
 
 
-def _normalise(text: str) -> str:
-    """Lowercase and collapse all whitespace runs (including newlines) to a
-    single space. Used to compare markdown prose against PDF-extracted text,
-    where line-wrap boundaries insert or drop whitespace unpredictably."""
+_SOFT_HYPHEN_RE = re.compile(r"\xad\s*")
+# A hyphen after any printed character ("[pre]- solution" too), then a break.
+_LINE_END_HYPHEN_RE = re.compile(r"(?<=\S)-\s+(?=\S)")
+_INNER_HYPHEN_RE = re.compile(r"(?<=\w)-(?=\w)")
+# A line may break after an em or en dash, and before an em dash, with
+# nothing added. The break then stands either for a space the source has
+# there ("materials\u2014 porcelain") or for none ("Company\u2014both"), and the
+# page cannot say which, so whitespace beside a dash is dropped on both
+# sides of the comparison.
+_LINE_END_DASH_RE = re.compile(r"\s*([\u2014\u2013])\s*")
+# Likewise after a slash ("law.cornell.edu/uscode/ text") and between a
+# closing and an opening bracket ("102(b) (2)", "1995) (en banc)").
+_LINE_END_BREAK_RE = re.compile(r"(?<=/)\s+|(?<=[)\]])\s+(?=[(\[])")
+_LEFT_FRAGMENT_RE = re.compile(r"\w+\Z")
+_RIGHT_FRAGMENT_RE = re.compile(r"\w+")
+_QUOTE_FOLD = str.maketrans({
+    "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'",
+    "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u201f": '"',
+})
+
+
+def _vocabulary(markdown: str) -> frozenset[str]:
+    """The lower-cased words of the source markdown, plus every adjacent
+    pair of a hyphenated compound ("teaching-suggestion",
+    "suggestion-motivation"). They decide whether a hyphen at a line end is
+    the typesetter's (the joined word is in the source) or the author's
+    (it is not)."""
+    text = markdown.lower()
+    return frozenset(re.findall(r"\w+", text)) | frozenset(
+        re.findall(r"(?=\b(\w+-\w+))", text))
+
+
+def _fragments(text: str, start: int, end: int) -> tuple[str, str] | None:
+    """The word fragments either side of text[start:end], or None unless
+    both sides are word characters."""
+    left = _LEFT_FRAGMENT_RE.search(text, max(0, start - 80), start)
+    right = _RIGHT_FRAGMENT_RE.match(text, end)
+    if not (left and right):
+        return None
+    return left.group(0).lower(), right.group(0).lower()
+
+
+def _join_line_end_hyphen(text: str, vocabulary: frozenset[str]) -> str:
+    """Rule 2 of `_normalise`: line-end joins."""
+    def at_line_end(m: re.Match) -> str:
+        pair = _fragments(m.string, m.start(), m.end())
+        if pair and "".join(pair) in vocabulary:
+            return ""  # the typesetter's hyphen: rejoin the word
+        return "-"  # the author's hyphen: keep it, drop the line break
+
+    text = _LINE_END_HYPHEN_RE.sub(at_line_end, text)
+
+    # A compound the source spells both ways ("non-obvious" and
+    # "nonobvious") cannot be told apart at a line end, where the rule
+    # above joins it. Its joined spelling is used on both sides.
+    def inner(m: re.Match) -> str:
+        left, right = _fragments(m.string, m.start(), m.end())
+        if left + right in vocabulary and f"{left}-{right}" in vocabulary:
+            return ""
+        return "-"
+
+    text = _INNER_HYPHEN_RE.sub(inner, text)
+    text = _LINE_END_DASH_RE.sub(r"\1", text)
+    return _LINE_END_BREAK_RE.sub("", text)
+
+
+def _normalise(text: str, vocabulary: frozenset[str] = frozenset()) -> str:
+    """Bring markdown prose and PDF-extracted text to one comparable form.
+
+    Exactly three typesetting normalisations, in this order, then case and
+    whitespace:
+
+    1. a soft hyphen and any break after it are removed;
+    2. line-end joins. A hyphen followed by a line break (``obvi-
+       ousness``) is rejoined when the joined word occurs in the source
+       (`vocabulary`); otherwise the hyphen is the author's
+       (``teaching-suggestion- motivation``), so it is kept and only the
+       break is dropped. A compound the source spells both ways
+       ("non-obvious", "nonobvious") is read in its joined spelling on
+       both sides, since a line end cannot tell the two apart. Whitespace
+       beside an em or en dash, after a slash, and between a closing and an
+       opening bracket is dropped: Typst breaks a line there with nothing
+       added, and the break may stand for a source space or for none;
+    3. curly quotes fold to straight ones (Typst's smart quotes and the
+       converter's TeX-quote rule set them; the source mostly has straight).
+
+    Then all whitespace runs (including newlines) collapse to one space and
+    the text is lower-cased, since line wraps insert or drop whitespace
+    unpredictably and display type changes case.
+
+    The same function runs on both sides of the comparison, so a hyphen
+    followed by a space in the source ("pre- and post-trial") is treated
+    exactly as it is on the page.
+    """
+    text = _SOFT_HYPHEN_RE.sub("", text)
+    text = _join_line_end_hyphen(text, vocabulary)
+    text = text.translate(_QUOTE_FOLD)
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
@@ -800,7 +893,66 @@ def _part_heading_as_typeset(match: re.Match) -> str:
     return f"Part {split[0]}{_CHUNK_BOUNDARY}{split[1]}"
 
 
-def _sentences(markdown: str) -> list[str]:
+def _typst_section_as_typeset(match: re.Match) -> str:
+    """A level-1 heading in the Typst book: the part opener sets "Part 4"
+    and the title as separate display lines; a numbered section sets its
+    number and its title in separate grid cells; any other section prints
+    its title. Each is display, ended by a chunk boundary."""
+    heading = match.group(1).strip()
+    part = split_part_heading(heading)
+    if part:
+        return f"Part {part[0]}{_CHUNK_BOUNDARY}{part[1]}{_CHUNK_BOUNDARY}"
+    numbered = re.match(r"^(\d+(?:\.\d+)+)\s+(.+)$", heading)
+    if numbered:
+        return f"{numbered.group(1)}{_CHUNK_BOUNDARY}{numbered.group(2)}{_CHUNK_BOUNDARY}"
+    return heading + _CHUNK_BOUNDARY
+
+
+def _typst_subhead_as_typeset(match: re.Match) -> str:
+    """A level-2 heading in the Typst book: a case caption (name and
+    citation on separate lines, the comma between them dropped) or a plain
+    subhead. Display, so its own chunk either way."""
+    split = split_case_heading(match.group(1))
+    heading = f"{split[0]}{_CHUNK_BOUNDARY}{split[1]}" if split else match.group(1)
+    return f"{_CHUNK_BOUNDARY}{heading}{_CHUNK_BOUNDARY}"
+
+
+def _typst_quotes_and_code(line: str) -> str:
+    """The converter's backtick rule (convert._quotes_and_code), with the
+    code span's text in place of the #raw call: ``x'' -> \u201cx\u201d,
+    `x' -> \u2018x\u2019, `code` -> code, a lone backtick -> \u2018."""
+    out: list[str] = []
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if ch != "`":
+            out.append(ch)
+            i += 1
+            continue
+        if line.startswith("``", i):
+            close = line.find("''", i + 2)
+            if close >= 0:
+                out.append("\u201c" + line[i + 2:close] + "\u201d")
+                i = close + 2
+            else:
+                out.append("\u201c")
+                i += 2
+            continue
+        nxt_tick = line.find("`", i + 1)
+        nxt_apos = line.find("'", i + 1)
+        if nxt_apos >= 0 and (nxt_tick < 0 or nxt_apos < nxt_tick):
+            out.append("\u2018" + line[i + 1:nxt_apos] + "\u2019")
+            i = nxt_apos + 1
+        elif nxt_tick >= 0:
+            out.append(line[i + 1:nxt_tick])
+            i = nxt_tick + 1
+        else:
+            out.append("\u2018")
+            i += 1
+    return "".join(out)
+
+
+def _sentences(markdown: str, renderer: str = "reportlab") -> list[str]:
     """Pull the substantial prose sentences out of assembled markdown --
     the text the renderer is expected to typeset onto the page verbatim
     (modulo markup). Strips everything the renderer treats as a directive
@@ -844,13 +996,41 @@ def _sentences(markdown: str) -> list[str]:
       because they stay literal on the rendered page -- stripping them
       unconditionally would compare against text the PDF was never going
       to contain.
+
+    With ``renderer="typst"`` (the Typst book, casebook/typst/):
+
+    - role fence lines (``::: claim|subdivision|disposition|quote`` and the
+      closing ``:::``, `ROLE_FENCE_RE`) never print and are stripped; their
+      body is prose and is kept;
+    - every heading, the statute callout label and the Notes head are
+      typeset display, set as blocks of their own: each is its own chunk,
+      never run into the prose after it (the template sets "NOTES",
+      "STATUTE:" and upper-cased section titles; case does not matter
+      after `_normalise`, and the added "STATUTE:" is not source text);
+      a numbered section's number and title are separate grid cells;
+    - figure lines are not body text: `_typst_expected` moves their caption
+      and credit to the figure stream before this runs;
+    - backticks follow the converter's rule (``x'' and `x' are quotes, a
+      paired `code` span prints its text, a lone backtick prints as an
+      opening quote), applied line by line as the converter applies it.
     """
+    typst = renderer == "typst"
     text = markdown
+    if typst:
+        text = ROLE_FENCE_RE.sub("", text)
+        text = re.sub(r"(?m)^:::(?:statute|claim)\s*(.*)$",
+                      lambda m: f"{_CHUNK_BOUNDARY}{m.group(1)}{_CHUNK_BOUNDARY}", text)
     text = re.sub(r"(?m)^:::\s*$", "", text)
     text = re.sub(r"(?m)^:::(?:statute|claim)\s*(.*)$", r"\1", text)
     text = IMAGE_LINE_RE.sub(_figure_as_typeset, text)
     text = re.sub(r"(?m)^\\newpage\s*$", "", text)
     text = re.sub(r"(?m)^---\s*$", "", text)
+    if typst:
+        text = re.sub(r"(?m)^#\s+(.+)$",
+                      lambda m: _CHUNK_BOUNDARY + _typst_section_as_typeset(m), text)
+        text = re.sub(r"(?m)^##\s+(.+)$", _typst_subhead_as_typeset, text)
+        text = re.sub(r"(?m)^#{3,6}\s+(.+)$",
+                      lambda m: f"{_CHUNK_BOUNDARY}{m.group(1)}{_CHUNK_BOUNDARY}", text)
     text = re.sub(r"(?m)^#\s+(.+)$", _part_heading_as_typeset, text)
     text = re.sub(r"(?m)^##\s+(.+)$", _case_heading_as_typeset, text)
     text = re.sub(r"(?m)^#{1,6}\s+", "", text)
@@ -859,9 +1039,11 @@ def _sentences(markdown: str) -> list[str]:
     # separator row disappears and a cell boundary is a chunk boundary, not
     # adjacent prose. Bullets: the "- " marker becomes a typeset bullet.
     text = re.sub(r"(?m)^\|(\s*:?-{3,}:?\s*\|)+\s*$", "", text)
+    # The Typst table prints no period after a row; ReportLab's does.
+    row_end = _CHUNK_BOUNDARY if typst else _CHUNK_BOUNDARY + "."
     text = re.sub(
         r"(?m)^\|(.*)\|\s*$",
-        lambda m: _CHUNK_BOUNDARY.join(c.strip() for c in m.group(1).split("|")) + _CHUNK_BOUNDARY + ".",
+        lambda m: _CHUNK_BOUNDARY.join(c.strip() for c in m.group(1).split("|")) + row_end,
         text,
     )
     # The typeset bullet glyph sits between items, so each item starts a new chunk.
@@ -884,7 +1066,10 @@ def _sentences(markdown: str) -> list[str]:
     # stray backtick in one paragraph with an unrelated one paragraphs away,
     # stripping both -- which is how four Ariad passages were reported as
     # lost from a PDF that plainly contained them.
-    text = re.sub(r"`([^`\n]+)`", r"\1", text)
+    if typst:
+        text = "\n".join(_typst_quotes_and_code(line) for line in text.split("\n"))
+    else:
+        text = re.sub(r"`([^`\n]+)`", r"\1", text)
     parts = re.split(r"(?<=[.?!])\s+", text)
     # Everything reaching this point has already had directive syntax
     # stripped above, so whatever is left -- however short -- is real prose
@@ -927,31 +1112,353 @@ def _chunks(normalised_sentence: str, size: int = 10) -> list[str]:
     return chunks
 
 
-# Clip rectangle for the body frame render.py lays running text out in
-# (see render.py's Frame(LEFT_MARGIN, BOTTOM_MARGIN, ...)), expressed in
-# pymupdf's top-left-origin page coordinates rather than PDF/reportlab's
-# bottom-left-origin ones -- pymupdf flips the y-axis for you, so the
-# frame's reportlab y-span [BOTTOM_MARGIN, PAGE_HEIGHT - TOP_MARGIN]
-# (measured up from the bottom) becomes [TOP_MARGIN, PAGE_HEIGHT -
-# BOTTOM_MARGIN] (measured down from the top) here. Validated empirically
+# Clip rectangle for the body frame the ReportLab renderer (render.py) lays
+# running text out in (see render.py's Frame(LEFT_MARGIN, BOTTOM_MARGIN,
+# ...)), expressed in pymupdf's top-left-origin page coordinates rather than
+# PDF/reportlab's bottom-left-origin ones -- pymupdf flips the y-axis for
+# you, so the frame's reportlab y-span [BOTTOM_MARGIN, PAGE_HEIGHT -
+# TOP_MARGIN] (measured up from the bottom) becomes [TOP_MARGIN, PAGE_HEIGHT
+# - BOTTOM_MARGIN] (measured down from the top) here. Validated empirically
 # against a real rendered page, not derived from arithmetic alone: with
 # this clip, `make_draw_running_page`'s running head and folio (drawn well
 # outside the frame, on a baseline 0.6in from the top against a 0.9in top
 # margin; nothing is drawn below the frame) are excluded from every content
 # page's extracted text, while every body paragraph -- including ones
-# running to a page's last visible line -- survives intact.
-_BODY_CLIP = (LEFT_MARGIN, TOP_MARGIN, PAGE_WIDTH - RIGHT_MARGIN, PAGE_HEIGHT - BOTTOM_MARGIN)
+# running to a page's last visible line -- survives intact. The Typst book
+# mirrors its margins and uses `body_clip` instead.
+_REPORTLAB_BODY_CLIP = (LEFT_MARGIN, TOP_MARGIN, PAGE_WIDTH - RIGHT_MARGIN,
+                        PAGE_HEIGHT - BOTTOM_MARGIN)
+
+# The Typst book's page (casebook/typst/book.typ, Global Constraints of the
+# KDP plan): trim 504 x 720 pt, mirrored margins, inside 76 and outside 70,
+# top and bottom 66.
+TYPST_PAGE_WIDTH, TYPST_PAGE_HEIGHT = 504, 720
+TYPST_INSIDE, TYPST_OUTSIDE, TYPST_TOP, TYPST_BOTTOM = 76, 70, 66, 66
+# The footnote separator: a 1 in rule at the body's left edge.
+_FOOTNOTE_RULE_LENGTH = 72
 
 
-def verify_pdf(pdf_path, markdown: str) -> list[Finding]:
+def body_clip(page_number: int) -> tuple[float, float, float, float]:
+    """The Typst book's body frame on 1-based page `page_number`, as
+    (x0, y0, x1, y1) in pymupdf's top-left-origin coordinates.
+
+    Odd pages are right-hand pages, with the inside margin on the left;
+    even pages are left-hand pages, with the inside margin on the right.
+    The head band above and the foot band below (running head, folio,
+    opener folio, draft line) lie outside it; footnotes print inside it,
+    below their rule, and are told apart by `_typst_page_streams`.
+    """
+    if page_number % 2:
+        left, right = TYPST_INSIDE, TYPST_OUTSIDE
+    else:
+        left, right = TYPST_OUTSIDE, TYPST_INSIDE
+    return (left, TYPST_TOP, TYPST_PAGE_WIDTH - right, TYPST_PAGE_HEIGHT - TYPST_BOTTOM)
+
+
+def _detect_renderer(doc) -> str:
+    """"typst" for the Typst book's 504 x 720 pt trim, else "reportlab"."""
+    if len(doc) and all(
+        abs(page.rect.width - TYPST_PAGE_WIDTH) < 0.5
+        and abs(page.rect.height - TYPST_PAGE_HEIGHT) < 0.5
+        for page in doc
+    ):
+        return "typst"
+    return "reportlab"
+
+
+def _footnote_rule_y(page, clip) -> float | None:
+    """The y of the footnote separator on `page`: the lowest horizontal
+    rule 1 in long that starts at the body's left edge and stands alone on
+    its line. Case-caption and section rules span the measure; a table's
+    edge is drawn cell by cell, so a 1 in first-column edge has another
+    segment beside it at the same height."""
+    x0 = clip[0]
+    segments = []
+    for drawing in page.get_drawings():
+        for item in drawing["items"]:
+            if item[0] == "l" and abs(item[1].y - item[2].y) < 0.5:
+                a, b = sorted((item[1], item[2]), key=lambda pt: pt.x)
+                segments.append((a.x, b.x, a.y))
+    found = None
+    for left, right, y in segments:
+        if (abs(left - x0) < 1 and abs((right - left) - _FOOTNOTE_RULE_LENGTH) < 1.5
+                and not any(abs(y2 - y) < 0.5 and (l2, r2) != (left, right)
+                            for l2, r2, y2 in segments)
+                and (found is None or y > found)):
+            found = y
+    return found
+
+
+def _figure_regions(page, lines) -> list[list[float]]:
+    """Each floated figure's region on `page`: the image, extended down
+    through the caption and credit lines set under it (8.5 and 7.5 pt,
+    each starting within a few points of the line above). The float's
+    14 pt clearance and the body's 10.2 pt size keep body text out."""
+    regions = []
+    for info in page.get_image_info():
+        x0, y0, x1, y1 = info["bbox"]
+        region = [x0, y0, x1, y1]
+        grew = True
+        while grew:
+            grew = False
+            for (lx0, ly0, lx1, ly1), size, _text in lines:
+                if (size <= 8.6 and region[3] - 1 <= ly0 <= region[3] + 8
+                        and lx1 > region[0] and lx0 < region[2] and ly1 > region[3]):
+                    region[3] = ly1
+                    grew = True
+        regions.append(region)
+    return regions
+
+
+# Table text is 9 pt (book.typ: `show table: set text(size: 9pt)`); body
+# text is 10.2, footnotes and captions 8.5 or less, and the 9 pt running
+# head (Cabin) lies outside the clip.
+_TABLE_SIZE = (8.8, 9.2)
+
+
+def _typst_page_streams(page, page_number: int) -> dict[str, list]:
+    """One Typst page's text lines by stream, in reading order. A line
+    belongs to the region its centre falls in:
+
+    - outside `body_clip` (head and foot bands): dropped;
+    - below the footnote rule: "footnotes";
+    - inside a figure region (image, caption, credit): "figures";
+    - 9 pt serif text: "tables", as (column, text, y) triples, the column
+      being the line's left edge measured from the body's. Every line of a
+      cell starts at its column's inset, so a cell's lines stay together
+      even when its row breaks across a page and the next cell's lines
+      come between;
+    - otherwise: "body".
+
+    Also "table_rules": the y of every horizontal rule but the footnote
+    separator, for `_repeated_header`.
+    """
+    import pymupdf
+
+    clip = body_clip(page_number)
+    lines = []
+    flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_LIGATURES
+    for block in page.get_text("dict", flags=flags)["blocks"]:
+        for line in block.get("lines", []):
+            spans = [span for span in line["spans"] if span["text"].strip()]
+            if not spans:
+                continue
+            text = "".join(span["text"] for span in line["spans"])
+            size = max(span["size"] for span in spans)
+            serif = not any(span["font"].startswith("Cabin") for span in spans)
+            lines.append((line["bbox"], size, text, serif))
+    rule_y = _footnote_rule_y(page, clip)
+    figures = _figure_regions(page, [(b, size, t) for b, size, t, _ in lines])
+    streams: dict[str, list] = {"body": [], "footnotes": [], "figures": [], "tables": []}
+    for (x0, y0, x1, y1), size, text, serif in lines:
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        if not (clip[0] <= cx <= clip[2] and clip[1] <= cy <= clip[3]):
+            continue
+        if rule_y is not None and cy > rule_y:
+            streams["footnotes"].append(text)
+        elif any(f[0] <= cx <= f[2] and f[1] <= cy <= f[3] for f in figures):
+            streams["figures"].append(text)
+        elif serif and _TABLE_SIZE[0] <= size <= _TABLE_SIZE[1]:
+            # measured from the body's left edge, which moves with page parity
+            streams["tables"].append((round(x0 - clip[0]), text, cy))
+        else:
+            streams["body"].append(text)
+    streams["table_rules"] = sorted(
+        item[1].y for drawing in page.get_drawings() for item in drawing["items"]
+        if item[0] == "l" and abs(item[1].y - item[2].y) < 0.5
+        and (rule_y is None or abs(item[1].y - rule_y) > 0.5))
+    return streams
+
+
+def _repeated_header(page_streams: dict, clip, continued: bool) -> set[int]:
+    """Indices (into page_streams["tables"]) of a repeated table header:
+    when a table runs on from the page before, Typst sets its header row
+    again at the top of this page, between the table's first two rules.
+    The original header, on the table's first page, is content and stays."""
+    tables = page_streams["tables"]
+    rules = page_streams["table_rules"]
+    if not (continued and tables and rules and abs(rules[0] - clip[1]) < 1):
+        return set()
+    below = [y for y in rules if y > rules[0] + 1]
+    if not below:
+        return set()
+    return {i for i, (_col, _text, cy) in enumerate(tables) if rules[0] < cy < below[0]}
+
+
+def _table_runs_off(page_streams: dict, clip) -> bool:
+    """A table reaches the foot of the body on this page (its last rule at
+    the bottom of the clip), so it may run on to the next."""
+    rules = page_streams["table_rules"]
+    return bool(page_streams["tables"] and rules and abs(rules[-1] - clip[3]) < 1)
+
+
+_TYPST_STREAMS = ("body", "footnotes", "figures", "tables")
+
+
+def _typst_rendered(doc) -> dict[str, str]:
+    """The PDF's text as streams, each the concatenation of its lines page
+    after page: body text runs on across page breaks with no running head,
+    footnote, floated figure or table spliced into a sentence; footnotes
+    run on across pages, so a footnote Typst breaks over a page is whole.
+    Table text runs column by column, so a cell broken over a page is
+    whole (cells are separate chunks, so their order does not matter); a
+    header row Typst repeats on a continuation page is left out."""
+    streams: dict[str, list[str]] = {name: [] for name in _TYPST_STREAMS}
+    columns: dict[int, list[str]] = {}
+    continued = False
+    for index, page in enumerate(doc):
+        clip = body_clip(index + 1)
+        page_streams = _typst_page_streams(page, index + 1)
+        for name in ("body", "footnotes", "figures"):
+            streams[name].extend(page_streams[name])
+        repeated = _repeated_header(page_streams, clip, continued)
+        for i, (column, text, _cy) in enumerate(page_streams["tables"]):
+            if i not in repeated:
+                columns.setdefault(column, []).append(text)
+        continued = _table_runs_off(page_streams, clip)
+    streams["tables"] = [line for column in columns.values() for line in column + [""]]
+    return {name: "\n".join(lines) for name, lines in streams.items()}
+
+
+_OPINION_FN_DEF_RE = re.compile(r"^\[(\d+|\*)\]\s+(.*)$")
+_MD_FN_DEF_RE = re.compile(r"^\[\^([^\]]+)\]:\s*(.*)$")
+
+
+def _typst_expected(markdown: str) -> dict[str, str]:
+    """The markdown split into the three streams the Typst book prints.
+
+    Footnotes are re-derived as the converter places them (one scope per
+    level-1 or level-2 heading): a definition ("[4] text", "[*] text",
+    "[^id]: text") is a footnote when its marker occurs elsewhere in its
+    scope. It then prints at the page foot as "4 text" -- the number, a
+    space, the text -- and its marker's first occurrence in the scope
+    prints as a superscript (a chunk boundary here). A definition whose
+    marker is absent stays a body paragraph, as printed. Figure captions
+    (a title) and credits go to the figure stream, each its own chunk.
+    Pipe tables go to the table stream, their header rows apart.
+    """
+    lines = markdown.split("\n")
+    body = list(lines)
+    notes: list[str] = []
+    captions: list[str] = []
+
+    starts = [0] + [i for i, ln in enumerate(lines)
+                    if ln.strip().startswith(("# ", "## "))] + [len(lines)]
+    for a, b in zip(starts, starts[1:]):
+        defs = []
+        for i in range(a, b):
+            stripped = lines[i].strip()
+            m = _MD_FN_DEF_RE.match(stripped)
+            if m:
+                defs.append((i, f"[^{m.group(1)}]", m.group(1).rsplit("-", 1)[-1], m.group(2)))
+                continue
+            m = _OPINION_FN_DEF_RE.match(stripped)
+            if m:
+                defs.append((i, f"[{m.group(1)}]", m.group(1), m.group(2)))
+        if not defs:
+            continue
+        def_lines = {d[0] for d in defs}
+        scope = [i for i in range(a, b) if i not in def_lines]
+        for line_no, marker, label, text in defs:
+            if not any(marker in lines[i] for i in scope):
+                continue
+            body[line_no] = ""
+            notes.append(f"{label} {text}")
+            if marker.startswith("[^"):
+                continue  # every [^id] prints as a superscript; _sentences handles it
+            for i in scope:
+                if marker in body[i]:
+                    body[i] = body[i].replace(marker, _CHUNK_BOUNDARY, 1)
+                    break
+
+    headers: list[str] = []
+    rows: list[str] = []
+    in_table = False
+    for i, line in enumerate(body):
+        stripped = line.strip()
+        if IMAGE_LINE_RE.match(stripped):
+            printed = _figure_as_typeset(IMAGE_LINE_RE.match(stripped))
+            body[i] = ""
+            if printed:
+                captions.append(printed)
+        if re.match(r"^\|.*\|$", stripped):
+            # A table's first row is its header, which Typst repeats on
+            # every page the table runs onto.
+            (rows if in_table else headers).append(stripped)
+            in_table = True
+            body[i] = ""
+        else:
+            in_table = False
+
+    boundary = f"\n{_CHUNK_BOUNDARY}\n"
+    return {
+        "body": "\n".join(body),
+        "footnotes": boundary.join(notes),
+        "figures": boundary.join(captions),
+        "tables": "\n".join(rows),
+        "table-headers": "\n".join(headers),
+    }
+
+
+# Chunks shorter than this are not counted for duplication: a short phrase
+# ("Id.", "Part 4") recurs legitimately, and display the template adds
+# ("NOTES", a superscript numeral) can repeat it.
+_DUPLICATE_MIN_WORDS = 5
+
+
+# (expected stream, rendered stream, where it prints, check duplication)
+_TYPST_CHECKS = (
+    ("body", "body", "the rendered PDF", True),
+    ("footnotes", "footnotes", "the PDF's footnotes", True),
+    ("figures", "figures", "the PDF's figure captions", True),
+    ("tables", "tables", "the PDF's tables", True),
+    # a header row repeats on every page its table runs onto
+    ("table-headers", "tables", "the PDF's tables", False),
+)
+
+
+def _verify_typst(doc, markdown: str, vocabulary: frozenset[str]) -> list[Finding]:
+    rendered = {name: _normalise(text, vocabulary)
+                for name, text in _typst_rendered(doc).items()}
+    expected = _typst_expected(markdown)
+    findings: list[Finding] = []
+    for stream, target, where, check_duplicates in _TYPST_CHECKS:
+        sentences = _sentences(expected[stream], renderer="typst")
+        page_text = rendered[target]
+        source_text = re.sub(r" +", " ", " ".join(
+            _normalise(s, vocabulary) for s in sentences).replace(_CHUNK_BOUNDARY, " "))
+        for sentence in sentences:
+            chunks = _chunks(_normalise(sentence, vocabulary))
+            if any(chunk not in page_text for chunk in chunks):
+                findings.append(Finding(
+                    "content-loss", "error",
+                    f"text present in markdown but absent from {where}: "
+                    f"{sentence[:100]!r}"))
+                continue
+            if check_duplicates and any(
+                    len(chunk.split(" ")) >= _DUPLICATE_MIN_WORDS
+                    and page_text.count(chunk) > source_text.count(chunk)
+                    for chunk in chunks):
+                findings.append(Finding(
+                    "content-duplicated", "error",
+                    f"text printed in {where} more often than the "
+                    f"markdown has it: {sentence[:100]!r}"))
+    return findings
+
+
+def verify_pdf(pdf_path, markdown: str, renderer: str | None = None) -> list[Finding]:
     """Check that every substantial sentence of the assembled markdown
     survived rendering into the PDF a student actually receives.
 
-    This is deliberately one-directional: markdown -> PDF. Content the
+    `renderer` is "reportlab" or "typst"; left as None it is detected from
+    the page size (the Typst book's 504 x 720 pt trim).
+
+    The core check is one-directional: markdown -> PDF. Content the
     renderer adds that markdown never contained -- the title page, the
-    version stamp, running headers, a legacy figure's alt-text caption -- is
-    never flagged, because this check is not a diff of the two documents, only a
-    check that nothing was lost on the way to the page.
+    version stamp, running headers, "STATUTE:" and "NOTES" display, a
+    legacy figure's alt-text caption -- is never flagged, because this check
+    is not a diff of the two documents, only a check that nothing was lost
+    on the way to the page.
 
     Errs toward false alarms over false passes: a sentence is flagged the
     moment any one of its word-chunks is missing from the rendered text,
@@ -960,21 +1467,39 @@ def verify_pdf(pdf_path, markdown: str) -> list[Finding]:
     paragraph at a page break -- exactly the defect class this check exists
     to catch.
 
-    Text is extracted clipped to the body frame (`_BODY_CLIP`) rather than
-    from the whole page, so the running head `make_draw_running_page`
-    draws on every content page is never joined into the middle of a
-    sentence that happens to wrap a page -- which is the ordinary case for
-    any sentence near a page break, not a rare one.
+    ReportLab: text is extracted clipped to the body frame
+    (`_REPORTLAB_BODY_CLIP`), so the running head is never joined into the
+    middle of a sentence that wraps a page.
+
+    Typst: the page is read in four streams (`_typst_page_streams`): the
+    body inside the mirrored `body_clip`, less the footnote block below its
+    rule, any floated figure and any table; the footnotes; the figure
+    captions and credits; and table text, column by column. Each source sentence is
+    looked for in its own stream: body prose in the body, a footnote's
+    "N text" in the footnotes, a caption in the captions, a table cell in
+    the tables. So a footnote or float that lands on a page where a
+    sentence runs on across the break never splits that sentence, and a
+    footnote is only satisfied by the footnote area. The Typst check also
+    catches duplication: a chunk of five or more words printed in a stream
+    more often than the markdown has it is a "content-duplicated" error
+    (a table's header row, which Typst repeats on each page, excepted).
     """
     import pymupdf
 
-    doc = pymupdf.open(str(pdf_path))
-    rendered = _normalise(" ".join(page.get_text(clip=_BODY_CLIP) for page in doc))
-    doc.close()
+    vocabulary = _vocabulary(markdown)
+    with pymupdf.open(str(pdf_path)) as doc:
+        if renderer is None:
+            renderer = _detect_renderer(doc)
+        if renderer == "typst":
+            return _verify_typst(doc, markdown, vocabulary)
+        if renderer != "reportlab":
+            raise ValueError(f"unknown renderer {renderer!r}")
+        rendered = _normalise(
+            " ".join(page.get_text(clip=_REPORTLAB_BODY_CLIP) for page in doc), vocabulary)
 
     findings: list[Finding] = []
     for sentence in _sentences(markdown):
-        normalised = _normalise(sentence)
+        normalised = _normalise(sentence, vocabulary)
         if any(chunk not in rendered for chunk in _chunks(normalised)):
             findings.append(
                 Finding(
