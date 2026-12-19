@@ -185,7 +185,8 @@ def test_build_persists_the_assembly_audit_beside_the_pdf(tmp_path):
     entry = audit["cases"][0]
     assert entry["case_id"] == "hotchkiss"
     assert entry["fixes"] == [
-        {"source": "the opinion", "replacement": "the 0pinion", "count": 1}
+        {"source": "the opinion", "replacement": "the 0pinion", "count": 1,
+         "offsets": [RAW.index("the opinion")]}
     ]
     assert entry["raw_chars"] == len(RAW)
     # And the same rewrite is visible in the operator's findings, not only
