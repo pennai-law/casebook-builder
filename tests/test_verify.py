@@ -1312,3 +1312,72 @@ def test_typst_table_cell_change_fails(tmp_path):
     pdf = _render_typst(tmp_path, _typst_table_markdown(drop_word=True), "table2")
     loss = [f for f in verify_pdf(pdf, _typst_table_markdown()) if f.check == "content-loss"]
     assert loss and any("tables" in f.message for f in loss)
+
+
+# --- Fix round 1: count-aware loss check, anchored footnote numbers -----------
+
+
+def _short_sentence_markdown(drop_id=False, drop_footnote=False, drop_affirmed=False,
+                             footnote_label="4"):
+    rng = random.Random(11)
+    paras = [_typst_paragraph(rng, k, 30, 60) for k in range(8)]
+    ids = ["Id.", "Id.", "Id."]
+    if drop_id:
+        ids.pop()
+    first_case = "\n\n".join(
+        f"{p} {i}" for p, i in zip(paras[:3], ids + [""] * (3 - len(ids))))
+    note_a = "" if drop_footnote else "[1] Id. at 5."
+    ending = "" if drop_affirmed else "\n\nAffirmed."
+    return f"""# 9.3 Short sentences
+
+## Alpha v. Beta, 1 U.S. 1 (1800)
+
+{first_case}
+
+The judgment below was affirmed. The court said so plainly.[1]
+
+{note_a}
+
+{paras[3]} The cited rule applies here.[{footnote_label}]
+
+[{footnote_label}] The fourth footnote explains the cited rule in a few words.
+{ending}
+
+## Gamma v. Delta, 2 U.S. 2 (1801)
+
+{paras[4]} The court repeated the point.[1]
+
+[1] Id. at 5.
+
+{paras[5]}
+"""
+
+
+def test_short_sentence_markdown_is_clean(tmp_path):
+    md = _short_sentence_markdown()
+    assert verify_pdf(_render_typst(tmp_path, md, "short"), md) == []
+
+
+def test_typst_dropped_one_of_several_id_sentences_fails(tmp_path):
+    pdf = _render_typst(tmp_path, _short_sentence_markdown(drop_id=True), "noid")
+    loss = [f for f in verify_pdf(pdf, _short_sentence_markdown()) if f.check == "content-loss"]
+    assert any("'Id.'" in f.message for f in loss), loss
+
+
+def test_typst_dropped_one_of_two_identical_footnotes_fails(tmp_path):
+    pdf = _render_typst(tmp_path, _short_sentence_markdown(drop_footnote=True), "nofn2")
+    loss = [f for f in verify_pdf(pdf, _short_sentence_markdown()) if f.check == "content-loss"]
+    assert any("footnotes" in f.message and "1 Id." in f.message for f in loss), loss
+
+
+def test_typst_dropped_affirmed_fails_though_the_word_recurs(tmp_path):
+    pdf = _render_typst(tmp_path, _short_sentence_markdown(drop_affirmed=True), "noaff")
+    loss = [f for f in verify_pdf(pdf, _short_sentence_markdown()) if f.check == "content-loss"]
+    assert any("Affirmed." in f.message for f in loss), loss
+
+
+def test_typst_footnote_number_is_anchored(tmp_path):
+    # Footnote 14 printed in place of 4 must not satisfy "4 The fourth ...".
+    pdf = _render_typst(tmp_path, _short_sentence_markdown(footnote_label="14"), "fn14")
+    loss = [f for f in verify_pdf(pdf, _short_sentence_markdown()) if f.check == "content-loss"]
+    assert any("footnotes" in f.message and "fourth footnote" in f.message for f in loss), loss

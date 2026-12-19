@@ -1417,28 +1417,72 @@ _TYPST_CHECKS = (
 )
 
 
+def _occurrences(chunk: str, text: str, cache: dict, key: str) -> int:
+    """Non-overlapping occurrences of `chunk` in `text` that start a word:
+    a chunk opening with a letter has no letter directly before it, and
+    one opening with a digit no digit. The anchor is what keeps "said."
+    from counting as "Id." and a printed footnote "14 text" from counting
+    as the expected "4 text"."""
+    if (key, chunk) not in cache:
+        first = chunk[:1]
+        count, pos = 0, text.find(chunk)
+        while pos >= 0:
+            before = text[pos - 1] if pos else " "
+            # A letter never runs into a word ("said." is not "Id."); a
+            # digit never runs into a number ("14 text" is not "4 text").
+            # A digit before a letter is a superscript footnote marker the
+            # source glues to the next word ("arts.[5]See") and is allowed.
+            if (first.isalpha() and before.isalpha()) or (first.isdigit() and before.isdigit()):
+                pos = text.find(chunk, pos + 1)  # mid-word: not a match
+            else:
+                count += 1
+                pos = text.find(chunk, pos + len(chunk))
+        cache[key, chunk] = count
+    return cache[key, chunk]
+
+
 def _verify_typst(doc, markdown: str, vocabulary: frozenset[str]) -> list[Finding]:
+    """Count-aware, per stream: every chunk must print at least as often as
+    the source has it (else content-loss) and, for chunks of five or more
+    words, no more often (else content-duplicated). Presence alone is not
+    enough: a dropped "Id." or "Affirmed.", or one of two identical
+    footnotes, leaves its text elsewhere in the stream.
+
+    The source count is taken over the stream's normalised sentences split
+    at chunk boundaries, so it never counts a match across a footnote
+    marker or a cell edge that the page cannot have. The page count can
+    only be the higher of the two when nothing is lost (the page adds
+    display and superscripts, never removes source text), so a shortfall is
+    a loss."""
     rendered = {name: _normalise(text, vocabulary)
                 for name, text in _typst_rendered(doc).items()}
     expected = _typst_expected(markdown)
     findings: list[Finding] = []
+    cache: dict = {}
     for stream, target, where, check_duplicates in _TYPST_CHECKS:
         sentences = _sentences(expected[stream], renderer="typst")
+        normalised = [_normalise(s, vocabulary) for s in sentences]
         page_text = rendered[target]
-        source_text = re.sub(r" +", " ", " ".join(
-            _normalise(s, vocabulary) for s in sentences).replace(_CHUNK_BOUNDARY, " "))
-        for sentence in sentences:
-            chunks = _chunks(_normalise(sentence, vocabulary))
-            if any(chunk not in page_text for chunk in chunks):
+        # one string per chunk-bounded segment, joined by a separator no
+        # chunk contains (chunks carry no NUL)
+        source_segments = _CHUNK_BOUNDARY.join(
+            seg.strip() for seg in " ".join(normalised).split(_CHUNK_BOUNDARY))
+        source_text = re.sub(r" +", " ", " ".join(normalised).replace(_CHUNK_BOUNDARY, " "))
+        for sentence, norm in zip(sentences, normalised):
+            chunks = _chunks(norm)
+            if any(_occurrences(c, page_text, cache, f"page:{target}")
+                   < _occurrences(c, source_segments, cache, f"segments:{stream}")
+                   for c in chunks):
                 findings.append(Finding(
                     "content-loss", "error",
                     f"text present in markdown but absent from {where}: "
                     f"{sentence[:100]!r}"))
                 continue
             if check_duplicates and any(
-                    len(chunk.split(" ")) >= _DUPLICATE_MIN_WORDS
-                    and page_text.count(chunk) > source_text.count(chunk)
-                    for chunk in chunks):
+                    len(c.split(" ")) >= _DUPLICATE_MIN_WORDS
+                    and _occurrences(c, page_text, cache, f"page:{target}")
+                    > _occurrences(c, source_text, cache, f"source:{stream}")
+                    for c in chunks):
                 findings.append(Finding(
                     "content-duplicated", "error",
                     f"text printed in {where} more often than the "
@@ -1491,7 +1535,8 @@ def verify_pdf(pdf_path, markdown: str, renderer: str | None = None) -> list[Fin
         if renderer is None:
             renderer = _detect_renderer(doc)
         if renderer == "typst":
-            return _verify_typst(doc, markdown, vocabulary)
+            # a sentence the source repeats reports one shortfall once
+            return list(dict.fromkeys(_verify_typst(doc, markdown, vocabulary)))
         if renderer != "reportlab":
             raise ValueError(f"unknown renderer {renderer!r}")
         rendered = _normalise(
