@@ -460,7 +460,7 @@ def _expected_markdown(spec: dict, raw: str, *, transform: bool = True) -> str:
     if not transform:
         return markdown
     markdown, _ = strip_star_pages(markdown)
-    markdown, _ = strip_citations(markdown, spec.get("strip_citations", []))
+    markdown, _ = strip_citations(markdown, spec.get("strip_citations", []), spec.get("cut_citations", []))
     markdown, _ = italicize_citations(markdown, spec)
     return markdown
 
@@ -515,12 +515,52 @@ def _lint_citation_policy(spec: dict, markdown: str) -> list[Finding]:
     patterns = (
         ("record", r"(?<![\w.])(?:J\.\s?A\.\s*|Joint Appendix |(?:Supp\. )?App\. (?:to Pet\. for Cert\. )?(?:at )?)\d+"),
         ("pins", r"(?:\bat |\b(?:WL|LEXIS)\s+\d+\s*,\s*)\*\d+(?:[-–]\*?\d+)?|[Ss]lip [Oo]p\.,? at \d+"),
+        ("record", r"(?<![\w.\u2019'-])(?:[A-Z][A-Za-z\u2019'\-]*\.? ){1,3}(?:Br\.|Brief) (?:at )?\d+|\bBrief (?:for|of) [^.;()]{1,80}?\d+|Tr\. of Oral Arg\. \d+|Oral Arg(?:ument|\.) at \d"),
         ("parallel", r"\b\d+ (?:U\. ?S\.|F\. ?(?:2d|3d|4th)|How\.|Pet\.)[,]? (?:at )?\d+(?:[-–]\d+)?(?: *, ?(?:\d+(?:[-–]\d+)?|n\. \d+))* *[,;] *\d+ (?:S\. ?Ct\.|L\. ?Ed\.|USPQ|U\. ?S\. ?P\. ?Q\.)"),
     )
     findings = []
     for kind, pattern in patterns:
         for match in re.finditer(pattern, markdown):
             findings.append(Finding("citation-policy", "warning", f"{spec['id']}: remaining {kind} locator candidate {match.group(0)!r}; review rule 25 and preserve any necessary authority identifier"))
+    return findings
+
+
+# What ends an "Id." chain back to a removed brief: any other citation.
+_BRIEF_ID_STOP = (
+    r"\b\d{1,4} (?:U\. ?S\.|F\.|S\. ?Ct\.|F\. ?Supp|USPQ|Fed\. ?(?:Cl|Appx))|J\.\s?A\.|\bv\. |\u00a7|\bcol\.|\bFig\.|"
+)
+_BRIEF_ID_RE = re.compile(r"(?:(?<=[.?!] )|(?<=[.?!][\u201d\"\u2019)] )|(?<=[.?!][\u201d\"\u2019] [\u201d\"\u2019] )|(?m:^))(?:[Ss]ee,? (?:e\.g\., )?)?(?:[Ii]d|[Ii]bid)\.")
+
+
+def _lint_brief_ids(spec: dict, result: AssembleResult) -> list[Finding]:
+    """Warn on each "Id." that may refer back to a removed party-brief cite.
+
+    Text alone cannot tell which authority an "Id." means, so the editor
+    reads each one and, where it refers to the brief, lists it in the
+    spec's cut_citations; a leftover "Id." would otherwise point at the
+    wrong authority.
+    """
+    plain = result.markdown.replace("*", "")
+    findings, seen = [], set()
+    for batch in result.audit.get("edit_batches", []):
+        if batch.get("stage") != "record":
+            continue
+        for edit in batch.get("edits", []):
+            if not re.search(_CITE_BRIEF, edit.get("old", "")):
+                continue
+            context = edit.get("after", "").replace("*", "")[:40]
+            at = plain.find(context) if context.strip() else -1
+            if at < 0:
+                continue
+            window = plain[at:at + 2500]
+            stop = re.search(_BRIEF_ID_STOP + _CITE_BRIEF, window)
+            window = window[:stop.start()] if stop else window
+            for m in _BRIEF_ID_RE.finditer(window):
+                pos = at + m.start()
+                if pos in seen:
+                    continue
+                seen.add(pos)
+                findings.append(Finding("brief-id", "warning", f"{spec['id']}: 'Id.' after a removed brief cite may refer to the brief; if so, list it in cut_citations. Context: ...{plain[max(0, pos - 80):pos + 30]}..."))
     return findings
 
 
@@ -663,6 +703,7 @@ def verify_case(spec: dict, raw: str, candidate: AssembleResult | None = None) -
     findings.extend(_lint_caption_before_judge(spec, result.markdown))
     findings.extend(_lint_quotations(result.markdown, spec["id"]))
     findings.extend(_lint_citation_policy(spec, result.markdown))
+    findings.extend(_lint_brief_ids(spec, result))
 
     return findings
 
@@ -722,6 +763,17 @@ _CITE_REPORTER = (
     rf"|USPQ(?:\s?2d)?),? (?:at )?{_CITE_NUM}"
 )
 _CITE_STAR = r"\*\d+(?:[-\u2013]\*?\d+)?"
+# A party-brief cite or oral-argument locator, with the alteration note that
+# may go with it (assemble's _BRIEF). Its own token kind, so the note is
+# admitted only directly after one.
+_CITE_BRIEF_PAGES = r"(?:at )?\d+(?:[-\u2013]\d+)?(?:, \d+(?:[-\u2013]\d+)?)*"
+_CITE_BRIEF = (
+    rf"(?:(?<![\w.\u2019'-])(?:[A-Z][A-Za-z\u2019'\-]*\.? ){{1,3}}(?:Br\.|Brief)(?: on [A-Z][a-z]+(?: [A-Z][a-z]+){{0,3}})? {_CITE_BRIEF_PAGES}"
+    rf"|(?<![\w.])(?:Reply )?Brief (?:for|of) (?:(?:[A-Z][\w.&\u2019'-]*|et al\.|of|and|the|for),? )+?"
+    rf"(?:as Amic(?:us|i) Curiae )?{_CITE_BRIEF_PAGES}(?: \((?:[A-Z][\w\u2019'-]* )?Brief ?\))?"
+    rf"|Tr\. of Oral Arg\. {_CITE_BRIEF_PAGES}"
+    r"|Oral Arg(?:ument|\.) at \d+:\d+(?:[-\u2013]\d+:\d+)?)"
+)
 _CITE_TOKENS: list[tuple[str, re.Pattern]] = [(kind, re.compile(rx)) for kind, rx in (
     ("space", r"\s+"),
     ("quote-lead", r",[\u201d\"]"),  # comma-quote form; position 0 only
@@ -729,14 +781,19 @@ _CITE_TOKENS: list[tuple[str, re.Pattern]] = [(kind, re.compile(rx)) for kind, r
     ("paren-cite", rf"\((?:quoting|citing) {_CITE_ANCHOR}(?:, {_CITE_NUM})*\)"),
     ("paren", r"\((?:PTX|DTX|JTX) \d+\)"),
     ("paren", rf"\((?:at _{{2,}} ?)?[Ss]lip [Oo]p\.,? at {_CITE_NUM}\)"),
+    ("brief", _CITE_BRIEF),
+    ("paren-alt", r"\((?:(?:alterations?|emphasis) (?:in original|added|deleted)|(?:internal )?quotation marks omitted|citations? omitted)\)"),
     ("cite", _CITE_REPORTER),
     ("cite", _CITE_ANCHOR),
+    ("idref", r"(?:[Ii]d|[Ii]bid)\.,?"),
     ("cite", rf"(?:at )?{_CITE_STAR}(?:, {_CITE_STAR})*(?:(?: &)? nn?\. ?{_CITE_NUM})?"),
     ("cite", rf"(?:at _{{2,}} ?)?[Ss]lip [Oo]p\.,? at {_CITE_NUM}"),
     ("pin", r"at \u00b6 ?\d+(?:[-\u2013]\d+)?"),
     ("pin", r"at \d+:\d+(?:[-\u2013]\d+)?"),
     ("pin", r"ll?\. \d+(?:[-\u2013]\d+)?"),
     ("pin", r"at _{2,}"),
+    ("pin", r"at \d+(?:[-\u2013]\d+)?"),
+    ("signal", r"[Ss]ee, e\.g\.,(?=\s)"),
     ("signal", r"(?:[Ss]ee also|[Ss]ee|[Cc]f\.|e\.g\.,?|[Aa]ccord|supra)(?=\s)"),
     ("number", _CITE_NUM),
     ("sep", r"[,;]"),
@@ -757,15 +814,19 @@ def _cite_grammar_problem(text: str, comma_quote: bool) -> str | None:
             return f"has text outside citation grammar at {text[pos:pos + 40]!r}"
         if kind == "quote-lead" and (pos != 0 or not comma_quote):
             return f"has a quotation mark outside the comma-quote form at {text[pos:pos + 40]!r}"
-        if kind == "number" and kinds[-2:] not in (["cite", "sep"], ["number", "sep"]):
+        if kind == "paren-alt" and (not kinds or kinds[-1] not in ("brief", "idref")):
+            return f"has an alteration note that follows no brief cite at {text[pos:pos + 40]!r}"
+        if kind == "number" and kinds[-2:] not in (["cite", "sep"], ["number", "sep"],
+                                                   ["brief", "sep"], ["pin", "sep"],
+                                                   ["idref", "sep"]):
             # A bare number only continues a cite: "J.A. 40872, 40874".
             return f"has a number that continues no cite at {text[pos:pos + 40]!r}"
         if kind != "space":
             # A sentence end inside the text must lead into another cite.
-            if kinds and kinds[-1] == "end" and kind not in ("cite", "signal"):
+            if kinds and kinds[-1] == "end" and kind not in ("cite", "signal", "brief", "idref"):
                 return f"runs past a sentence end at {text[pos:pos + 40]!r}"
             kinds.append(kind)
-            saw_cite = saw_cite or kind in ("cite", "paren-cite")
+            saw_cite = saw_cite or kind in ("cite", "paren-cite", "brief", "idref")
         pos = m.end()
     if not saw_cite:
         return "names no reporter, record or pin"
@@ -836,11 +897,15 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> li
         findings.append(Finding("provenance-ledger", "error", "independently reconstructed base text does not match assembly base"))
     for batch in candidate.audit.get("edit_batches", []):
         stage = batch.get("stage")
-        ranks = {"star": 0, "parallel": 1, "pins": 2, "record": 3, "italic": 4}
+        ranks = {"star": 0, "parallel": 1, "pins": 2, "record": 3, "declared": 3.5, "italic": 4}
         if stage not in ranks or ranks[stage] < previous:
             return findings + [Finding("provenance-ledger", "error", f"invalid or out-of-order transformation stage {stage!r}")]
         if stage in ("parallel", "pins", "record") and stage not in spec.get("strip_citations", []):
             return findings + [Finding("provenance-ledger", "error", f"undeclared citation transformation {stage!r}")]
+        if stage == "declared":
+            cuts = list(spec.get("cut_citations", []))
+            if len(batch.get("edits", [])) != len(cuts):
+                return findings + [Finding("provenance-ledger", "error", "declared citation cuts do not match the spec's cut_citations")]
         previous = ranks[stage]
         seen_stages.append(stage)
         pieces = []
@@ -880,8 +945,15 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> li
                     problem = "parallel deletion does not identify a parallel reporter"
                 elif stage == "pins" and not re.search(r"\*\d|[Ss]lip [Oo]p\.", old):
                     problem = "pin deletion does not identify a star/slip pin"
-                elif stage == "record" and not re.search(_CITE_ANCHOR, old):
+                elif stage == "record" and not (re.search(_CITE_ANCHOR, old) or re.search(_CITE_BRIEF, old)):
                     problem = "record deletion identifies no record locator"
+                elif stage == "declared":
+                    match = [c for c in cuts if old == " " + c.get("cite", "")
+                             and current[:start].endswith(c.get("after", "\0"))]
+                    if not match:
+                        problem = "declared cut is not a listed cite at its listed position"
+                    else:
+                        cuts.remove(match[0])
             if problem:
                 findings.append(Finding("invalid-removal", "error", f"{spec['id']}: {stage} at {start}:{end} {old!r}: {problem}"))
             pieces.extend((current[cursor:start], new))

@@ -951,7 +951,7 @@ def test_quote_word_count_ignores_bare_punctuation():
      "the alternatives. (JMOL Order citing PTX 157) (PTX 219). And many"),
     # a "(quoting J.A. ...)" parenthetical after a non-record cite
     ("inadvertently.\u201d Samsung Br. 35-36 (quoting J.A. 20743).",
-     "inadvertently.\u201d Samsung Br. 35-36."),
+     "inadvertently.\u201d"),
     ("commercial success,\u2019\" Maj. Op. 1378 (quoting J.A. 57), and \"by",
      "commercial success,\u2019\" Maj. Op. 1378, and \"by"),
     # a J.A. clause after a closing quotation mark
@@ -1182,3 +1182,104 @@ def test_claim_math_star_is_preserved():
         raw = "::: claim\n" + text + "\n:::"
         assert strip_star_pages(raw)[0] == raw
     assert strip_star_pages("claims 1 and *2 are at issue.\n\n*3\n\nAffirmed.")[0].startswith("claims 1 and *2")
+
+
+# --- party-brief citations (rule 25, Polk 2026-12-19) -------------------------
+
+@pytest.mark.parametrize("before, after", [
+    ("inadvertently.” Samsung Br. 35-36.\nApple counters", "inadvertently.”\nApple counters"),
+    ("pipeline.” Hospira’s En Banc Br. 19, 47. But commercial", "pipeline.” But commercial"),
+    ("design.\" Perfect Web's Br. 57. However, Perfect Web", "design.\" However, Perfect Web"),
+    ("with Neonode.” Samsung Resp. Br. 19-20. Its expert", "with Neonode.” Its expert"),
+    ("during extrusion. Appellant's Br. 3. The higher", "during extrusion. The higher"),
+    ("“what an antibody is.” Winter Brief 10. Antibodies are", "“what an antibody is.” Antibodies are"),
+    ("time of the invention. See, e.g., Appellee's Br. 25-26. Even so", "time of the invention. Even so"),
+    ("window. Intervenor Br. 38. We need not", "window. We need not"),
+    # an alteration note about the brief's own quotation goes with it
+    ("was unsolved.” Samsung Br. 37 (alteration in original). In its", "was unsolved.” In its"),
+    ("no disclosure.\" Appellant Br. 25 (emphasis added). So according", "no disclosure.\" So according"),
+    # a clause, with an oral-argument locator chained to it
+    ("to the present case, Ap-pellee’s Br. 18, see also Oral Argument at 15:40-18:15, the claims here",
+     "to the present case, the claims here"),
+])
+def test_brief_citations_removed(before, after):
+    assert strip_citations(before, ["record"])[0] == after
+
+
+@pytest.mark.parametrize("text", [
+    # a substantive parenthetical is an editorial decision, not a locator
+    'requirement. See Appellee Br. 2 ("Under a plain reading, a specification must contain a description."). Instead',
+    "In its brief, Samsung argued the point. Next",
+    "See Br. Med. J. 5 (1999). Next",
+    "He read the Amicus Brief 10 times. Next",
+])
+def test_brief_strip_leaves_these_alone(text):
+    assert strip_citations(text, ["record"])[0] == text
+
+
+def test_declared_citation_cut_removes_exactly_the_listed_cite():
+    raw = "Chemours argues the polymer is better. Appellant's Br. 19. The Board agreed. Id. at 21. Next.\n"
+    spec = spec_with([{"type": "keep", "start": "Chemours argues", "end": "Next."}])
+    spec["strip_citations"] = ["record"]
+    spec["cut_citations"] = [{"after": "The Board agreed.", "cite": "Id. at 21."}]
+    out = assemble(spec, raw)
+    assert out.markdown.strip() == "Chemours argues the polymer is better. The Board agreed. Next."
+    assert [e["kind"] for e in out.audit["citations_removed"]] == ["record", "declared"]
+
+
+def test_declared_citation_cut_must_be_found_once():
+    raw = "The Board agreed. Id. at 21. Next.\n"
+    spec = spec_with([{"type": "keep", "start": "The Board", "end": "Next."}])
+    spec["cut_citations"] = [{"after": "The Board disagreed.", "cite": "Id. at 21."}]
+    with pytest.raises(AnchorError):
+        assemble(spec, raw)
+
+
+def test_brief_cite_after_a_spaced_closing_mark():
+    text = "the claim .... \u201d Samsung Br. 37. The district court"
+    assert strip_citations(text, ["record"])[0] == "the claim .... \u201d The district court"
+
+
+@pytest.mark.parametrize("before, after", [
+    ("to target PCSK9. See Brief for Respondents 7; Brief for Arnold Ventures et al. as Amici Curiae 17\u201320. More precisely",
+     "to target PCSK9. More precisely"),
+    ("amino acid sequence. See id., at 1371\u20131372; Brief for Respondents 8\u201310. In 2011",
+     "amino acid sequence. See id., at 1371\u20131372. In 2011"),
+    ("set to 20 different positions.\u201d Brief for Intellectual Property Law Professors and Scholars as Amici Curiae 20. \u201cThrough",
+     "set to 20 different positions.\u201d \u201cThrough"),
+    ("defined by their function. Brief for Petitioners 25 (internal quotation marks omitted). This is",
+     "defined by their function. This is"),
+    ("the patent was filed .\" Brief for Respondent 55 (emphasis added). See generally",
+     "the patent was filed .\" See generally"),
+    ("not be felicitous,\" Brief for Respondent 34, Biosig argues", "not be felicitous,\" Biosig argues"),
+    ("intermediated settlement, see Brief for Petitioner 4, but rejects", "intermediated settlement, but rejects"),
+    ("computer technology ...\"); Brief for United States as Amicus Curiae 28-30. Nor do",
+     "computer technology ...\"). Nor do"),
+    ("was warranted. Reply Brief for Petitioner 22-23. That argument", "was warranted. That argument"),
+    ("Chakrabarty is central. Brief for Respondents 14, 23-27. In Chakrabarty", "Chakrabarty is central. In Chakrabarty"),
+    ("make and use them. See Tr. of Oral Arg. 68. But the", "make and use them. But the"),
+    ("candidates\u201d); see also Tr. of Oral Arg. 52\u201353. Much", "candidates\u201d). Much"),
+    ("lower the standard of proof, see Tr. of Oral Arg. 10. Moreover", "lower the standard of proof. Moreover"),
+    ("(CA Fed. 1993); see also Brief for International Business Machines Corp. as Amicus Curiae 31-37. Although",
+     "(CA Fed. 1993). Although"),
+    ("harm to the body. See Brief for Sir Gregory Paul Winter et al. as Amici Curiae 8 (Winter Brief ); M. Lemley & J. Sherkow, The Antibody",
+     "harm to the body. See M. Lemley & J. Sherkow, The Antibody"),
+])
+def test_supreme_court_brief_citations_removed(before, after):
+    assert strip_citations(before, ["record"])[0] == after
+
+
+@pytest.mark.parametrize("text", [
+    "ambiguous. cf. Brief for United States as Amicus Curiae 33 (arguing that the rationale has no force). Next",
+    "into their claims. See Brief for Petitioner 30-32 (citing patent treatises and drafting guides). See also",
+    "a broad claim. See Brief for Petitioners 24\u201329; see also Holland Furniture Co., 277 U.S. 245. Next",
+    "with its method claims. En Banc Response Brief for Defendant-Appellant in No. 11-1301 (CA Fed.) p. 50, n. 3. As to",
+    "the world \" 'that has always existed,' \" Brief for Petitioner 22 (quoting Flook, supra, at 593, n. 15). One",
+])
+def test_supreme_court_brief_left_for_the_editor(text):
+    assert strip_citations(text, ["record"])[0] == text
+
+
+def test_brief_with_description_removed():
+    text = "basic scientific research. Ariad Br. on Rehearing En Banc at 38-39. This question"
+    assert strip_citations(text, ["record"])[0] == "basic scientific research. This question"

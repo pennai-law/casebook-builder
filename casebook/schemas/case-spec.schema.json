@@ -31,7 +31,7 @@
       ]
     },
     "strip_citations": {
-      "description": "Companion rule 25. Citations removed from the assembled case after extraction, for spec-level opt-in. 'parallel': S. Ct., L. Ed. and U.S.P.Q. reporters that follow a first official cite (U.S., F.2d, F.3d, F.4th, Fed. Cl.) in the same citation. 'record': joint-appendix and appendix-page cites (J.A. 123, J.A. 10638:17-19, (A123)). 'pins': Westlaw and LEXIS star pins (', at *14') and slip-opinion page cites (', slip op. at 5'); the case name and WL, LEXIS or docket number stay. verify re-derives the same removals, and the assembly audit lists each one.",
+      "description": "Companion rule 25. Citations removed from the assembled case after extraction, for spec-level opt-in. 'parallel': S. Ct., L. Ed. and U.S.P.Q. reporters that follow a first official cite (U.S., F.2d, F.3d, F.4th, Fed. Cl.) in the same citation. 'record': joint-appendix and appendix-page cites (J.A. 123, J.A. 10638:17-19, (A123)). 'pins': Westlaw and LEXIS star pins (', at *14') and slip-opinion page cites (', slip op. at 5'); the case name and WL, LEXIS or docket number stay. verify re-derives the same removals, and the assembly audit lists each one. 'record' also removes party-brief cites (\"Samsung Br. 35-36\", \"Winter Brief 10\") and oral-argument locators, with an alteration note about the brief's own quotation.",
       "type": "array",
       "uniqueItems": true,
       "items": {
@@ -40,6 +40,30 @@
           "record",
           "pins"
         ]
+      }
+    },
+    "cut_citations": {
+      "description": "Editor-reviewed citations removed silently after rule 25 stripping, each found by the exact text just before it (\"after\", then one space, then \"cite\"; exactly one occurrence). For a citation the automatic patterns cannot classify, such as an \"Id.\" that refers back to a removed party-brief cite. verify checks each removal against the citation grammar, so prose cannot be cut through this channel.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "after",
+          "cite"
+        ],
+        "properties": {
+          "after": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 160
+          },
+          "cite": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 120
+          }
+        }
       }
     },
     "italicize_case_names": {

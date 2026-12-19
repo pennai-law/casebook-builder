@@ -731,6 +731,57 @@ _RECORD_MIXED_HEAD_RE = re.compile(
 _RECORD_MIXED_TAIL_RE = re.compile(rf"; {_SIGNAL}{_chain(_JA_ID)}(?=\.)(?!\.\s*\d)")
 _RECORD_HISTORICAL_RE = re.compile(rf", (?:Supplemental App\.|R\., pp?\.) {_JA_PAGE}(?:, {_JA_PAGE})*(?=\s*[.);,]| \()")
 
+# "Briefs": a party's brief and an oral-argument recording are locators into
+# the appellate record, not authority (Polk, 2026-12-19). One to three
+# capitalized words name the filer -- "Samsung Br. 35-36", "Hospira's En
+# Banc Br. 19, 47", "Samsung Resp. Br. 19-20", "Winter Brief 10" -- and
+# "Oral Argument at 15:40-18:15" may chain with them. A note about the
+# brief's own quotation ("(alteration in original)", "(emphasis added)")
+# goes with the cite: it describes a document the reader no longer sees.
+# A brief cite with any other parenthetical is left for the editor, since
+# the parenthetical may carry the court's substance. An "Id." that refers
+# back to a removed brief cannot be told from text alone; verify warns
+# ("brief-id") and the spec's cut_citations removes it once reviewed.
+_BRIEF_PARTY = r"(?<![\w.\u2019'-])(?:[A-Z][A-Za-z\u2019'\-]*\.? ){1,3}"
+_BRIEF_PAGES = r"(?:at )?\d+(?:[-\u2013]\d+)?(?:, \d+(?:[-\u2013]\d+)?(?= *[,;.]))*"
+# Supreme Court form: "Brief for Respondents 7", "Reply Brief for Petitioner
+# 22-23", "Brief for Arnold Ventures et al. as Amici Curiae 17-20". The filer
+# is capitalized words joined by "of", "and", "the", "for" or "et al.", so a
+# docket ("in No. 11-1301") never passes for a page.
+_BRIEF_FILER = r"(?:(?:[A-Z][\w.&\u2019'-]*|et al\.|of|and|the|for),? )+?"
+_BRIEF_SHORT = r"(?: \((?:[A-Z][\w\u2019'-]* )?Brief ?\))?"
+_BRIEF = (
+    # "Ariad Br. on Rehearing En Banc at 38-39": a capitalized description may follow
+    rf"(?:{_BRIEF_PARTY}(?:Br\.|Brief)(?: on [A-Z][a-z]+(?: [A-Z][a-z]+){{0,3}})? {_BRIEF_PAGES}"
+    rf"|(?<![\w.])(?:Reply )?Brief (?:for|of) {_BRIEF_FILER}(?:as Amic(?:us|i) Curiae )?{_BRIEF_PAGES}{_BRIEF_SHORT}"
+    rf"|Tr\. of Oral Arg\. {_BRIEF_PAGES}"
+    rf"|Oral Arg(?:ument|\.) at \d+:\d+(?:[-\u2013]\d+:\d+)?)"
+)
+_BRIEF_ALTERATION = (
+    r"(?: \((?:(?:alterations?|emphasis) (?:in original|added|deleted)"
+    r"|(?:internal )?quotation marks omitted|citations? omitted)\))?"
+)
+_BRIEF_SIGNAL = r"(?:(?:[Ss]ee also|[Ss]ee|[Cc]f\.)(?:, e\.g\.,)? )?"
+_BRIEF_CHAIN = rf"{_BRIEF_SIGNAL}{_BRIEF}{_BRIEF_ALTERATION}(?:[;,] {_BRIEF_SIGNAL}{_BRIEF}{_BRIEF_ALTERATION})*"
+_BRIEF_SENTENCE_RE = re.compile(
+    # also after a closing mark set off by a space: "claim .... \u201d Samsung Br. 37."
+    rf"(?:{_SENTENCE_END}|(?<=[.?!] [\u201d\"])) {_BRIEF_CHAIN}\.(?=\s|$)"
+    rf"|(?m:^){_BRIEF_CHAIN}\.(?: |(?=\n|$))"
+)
+_BRIEF_CLAUSE_RE = re.compile(
+    rf", {_BRIEF_CHAIN}(?=,(?! \d)|;[ \t]*$|\.(?:\s|$))"
+    # after a comma-quote, inside the sentence: "felicitous,\u201d Brief for Respondent 34, Biosig"
+    rf"|(?<=,[\u201d\"]) {_BRIEF_CHAIN},(?= )", re.MULTILINE
+)
+# After another authority: "...); Brief for United States as Amicus Curiae 28-30."
+_BRIEF_TAIL_RE = re.compile(rf"; {_BRIEF_CHAIN}(?=\.(?:\s|$))")
+# Before another authority, the signal staying: "See Brief for ... 8 (Winter
+# Brief ); M. Lemley" -> "See M. Lemley". Only before a capital, so a
+# following "see also" is never left to open the sentence in lower case.
+_BRIEF_HEAD_RE = re.compile(
+    rf"(?:(?<=[Ss]ee )|(?<=[Cc]f\. )|(?<=[Ss]ee also )){_BRIEF}{_BRIEF_ALTERATION}; (?=[A-Z*])"
+)
+
 
 # "Pins": Westlaw/LEXIS star pins and slip-opinion page cites. The case
 # name and the WL, LEXIS or docket number stay: "2008 WL 123456, at *4" ->
@@ -782,7 +833,7 @@ def _citation_protected(text: str, start: int, end: int) -> bool:
             or any(a < end and start < b for a, b in _claim_fence_spans(text)))
 
 
-def strip_citations(markdown: str, kinds) -> tuple[str, list[dict]]:
+def strip_citations(markdown: str, kinds, cuts=()) -> tuple[str, list[dict]]:
     """Remove parallel, pin and/or record citations (companion rule 25).
 
     `kinds` is the spec's "strip_citations" list. Returns the cleaned text
@@ -857,10 +908,39 @@ def strip_citations(markdown: str, kinds) -> tuple[str, list[dict]]:
         for pattern in (_RECORD_PAREN_RE, _RECORD_BEFORE_SIGNAL_RE, _RECORD_SENTENCE_RE,
                         _RECORD_COMMA_QUOTE_RE, _RECORD_QUOTE_CLAUSE_RE, _RECORD_CLAUSE_RE,
                         _RECORD_BEFORE_PAREN_RE, _RECORD_MIXED_HEAD_RE,
-                        _RECORD_MIXED_TAIL_RE, _RECORD_HISTORICAL_RE):
+                        _RECORD_MIXED_TAIL_RE, _RECORD_HISTORICAL_RE,
+                        _BRIEF_SENTENCE_RE, _BRIEF_CLAUSE_RE, _BRIEF_TAIL_RE,
+                        _BRIEF_HEAD_RE):
             removed.begin("record")
             rewrite = _comma_quote if pattern is _RECORD_COMMA_QUOTE_RE else _record
             markdown = pattern.sub(rewrite, markdown)
+
+    if cuts:
+        # Declared citation cuts (spec "cut_citations"): an editor-reviewed
+        # citation, found by the exact text just before it. verify checks
+        # each against the citation grammar, so prose can never be cut here.
+        removed.begin("declared")
+        found = []
+        for cut in cuts:
+            needle = cut["after"] + " " + cut["cite"]
+            at = markdown.find(needle)
+            if at < 0 or markdown.find(needle, at + 1) >= 0:
+                raise AnchorError(
+                    f"cut_citations: {cut['cite']!r} after {cut['after']!r} "
+                    f"must occur exactly once in the assembled text"
+                )
+            found.append((at + len(cut["after"]), at + len(needle), cut))
+        found.sort(key=lambda item: item[0])
+        out, last = [], 0
+        for start, end, cut in found:
+            if start < last:
+                raise AnchorError(f"cut_citations: {cut['cite']!r} overlaps another cut")
+            removed.edit(markdown, start, end)
+            removed.append({"kind": "declared", "text": cut["cite"], "removed": markdown[start:end]})
+            out.append(markdown[last:start])
+            last = end
+        out.append(markdown[last:])
+        markdown = "".join(out)
 
     return markdown, removed
 
@@ -1244,7 +1324,7 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
     audit["edit_batches"] = list(getattr(audit["star_pages_removed"], "batches", []))
     audit["footnote_markers_removed"] = [entry["text"] for entry in footnote_plan if entry["remove"]]
     markdown, audit["citations_removed"] = strip_citations(
-        markdown, spec.get("strip_citations", [])
+        markdown, spec.get("strip_citations", []), spec.get("cut_citations", [])
     )
     audit["edit_batches"].extend(getattr(audit["citations_removed"], "batches", []))
     # After citation stripping, so a removed cite never leaves a stray pair.

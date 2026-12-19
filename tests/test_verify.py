@@ -1877,3 +1877,61 @@ def test_standalone_star_inside_claim_formula_is_preserved():
     actual = assemble(spec, raw)
     assert "*10" in actual.markdown
     assert not [f for f in verify_case(spec, raw, actual) if f.severity == "error"]
+
+
+# --- party-brief citations and declared citation cuts -------------------------
+
+BRIEF_RAW = ("Chemours argues the polymer is better. Appellant's Br. 19. The Board "
+             "agreed. Id. at 21. Next.\n")
+
+
+def test_brief_and_declared_cut_verify_clean():
+    spec = base_spec([{"type": "keep", "start": "Chemours argues", "end": "Next."}],
+                     strip_citations=["record"],
+                     cut_citations=[{"after": "The Board agreed.", "cite": "Id. at 21."}])
+    findings = verify_case(spec, BRIEF_RAW)
+    assert not [f for f in findings if f.severity == "error"], findings
+
+
+def test_declared_cut_of_prose_is_invalid():
+    raw = "Chemours argues the polymer is better. The Board agreed with it. Next.\n"
+    spec = base_spec([{"type": "keep", "start": "Chemours argues", "end": "Next."}],
+                     cut_citations=[{"after": "is better.", "cite": "The Board agreed with it."}])
+    assert "invalid-removal" in codes(verify_case(spec, raw))
+
+
+def test_remaining_brief_cite_and_dangling_id_warn():
+    spec = base_spec([{"type": "keep", "start": "Chemours argues", "end": "Next."}],
+                     strip_citations=["record"])
+    found = {f.check for f in verify_case(spec, BRIEF_RAW) if f.severity == "warning"}
+    assert "brief-id" in found
+    spec2 = base_spec([{"type": "keep", "start": "Chemours argues", "end": "Next."}])
+    msgs = [f.message for f in verify_case(spec2, BRIEF_RAW) if f.check == "citation-policy"]
+    assert any("Br. 19" in m for m in msgs)
+
+
+def test_see_eg_brief_sentence_verifies():
+    raw = "Prior art had it. See, e.g., Appellee's Br. 25-26. Even so, next.\n"
+    spec = base_spec([{"type": "keep", "start": "Prior art", "end": "next."}], strip_citations=["record"])
+    assert not [f for f in verify_case(spec, raw) if f.severity == "error"]
+
+
+def test_supreme_court_brief_and_ibid_cut_verify_clean():
+    raw = ("The spot matters. See Brief for Petitioners 10\u201311. It is short. "
+           "Id., at 11. Each patent says so. See ibid. Next.\n")
+    spec = base_spec([{"type": "keep", "start": "The spot", "end": "Next."}],
+                     strip_citations=["record"],
+                     cut_citations=[{"after": "It is short.", "cite": "Id., at 11."},
+                                    {"after": "Each patent says so.", "cite": "See ibid."}])
+    assert not [f for f in verify_case(spec, raw) if f.severity == "error"]
+
+
+def test_declared_ibid_with_quotation_note_and_mid_sentence_id_verify_clean():
+    raw = ("It binds. See Brief for Petitioners 10. It is short. See id., at 10-11; "
+           "Amgen, 872 F. 3d, at 1371. A standard \u201cfor all.\u201d Ibid. (internal quotation marks omitted). Next.\n")
+    spec = base_spec([{"type": "keep", "start": "It binds.", "end": "Next."}],
+                     strip_citations=["record"],
+                     cut_citations=[{"after": "It is short. See", "cite": "id., at 10-11;"},
+                                    {"after": "A standard \u201cfor all.\u201d", "cite": "Ibid. (internal quotation marks omitted)."}])
+    found = verify_case(spec, raw)
+    assert not [f for f in found if f.severity == "error"], found
