@@ -315,3 +315,9 @@ def test_exhibit_list_before_a_name_is_not_part_of_it():
     text = ("see also GoPro's Responsive Claim Construction Br. at Exs. J, K, "
             "Contour IP Holding, LLC v. GoPro, Inc., No. 3:17-cv-04738-WHO (N.D. Cal. 2018).")
     assert "Exs. J, K, *Contour IP Holding, LLC v. GoPro, Inc.*, No." in ital(text)
+
+def test_case_name_before_a_slip_placeholder_cite_is_whole():
+    from casebook.italics import italicize_citations
+    text = "the public. Helsinn Healthcare S. A. v. Dr. Reddy's Labs. Ltd., ---F.Supp.3d ----, ----, 2016 WL 832089.\n"
+    out, _ = italicize_citations(text, {"id": "t"})
+    assert "*Helsinn Healthcare S. A. v. Dr. Reddy's Labs. Ltd.*, ---F.Supp.3d" in out

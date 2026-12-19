@@ -529,45 +529,97 @@ def _lint_citation_policy(spec: dict, markdown: str) -> list[Finding]:
 _BRIEF_ID_STOP = (
     r"\b\d{1,4} (?:U\. ?S\.|F\.|S\. ?Ct\.|F\. ?Supp|USPQ|Fed\. ?(?:Cl|Appx))|J\.\s?A\.|\bv\. |\u00a7|\bcol\.|\bFig\.|"
 )
-_ID_Q = "[\u201d\"\u2019')]"
-# A sentence-initial "Id."/"Ibid.": after a sentence end closed by up to two
-# marks, curly or straight, with or without a space between them.
-_BRIEF_ID_RE = re.compile(
-    rf"(?:(?<=[.?!] )|(?<=[.?!]{_ID_Q} )|(?<=[.?!]{_ID_Q} {_ID_Q} )|(?<=[.?!]{_ID_Q}{_ID_Q} )|(?m:^))"
-    r"(?:[Ss]ee,? (?:e\.g\., )?)?(?:[Ii]d|[Ii]bid)\."
-)
+# Any "Id."/"Ibid." short form, sentence-initial or not, emphasis or not.
+# "Id. at col. 5" names a patent, not a brief, and is left alone.
+_ANY_ID_RE = re.compile(r"(?<![A-Za-z])\*?(?:[Ii]d|[Ii]bid)\*? ?\.(?!\*?,? (?:at )?col\.)")
+_FIGURE_MD_RE = re.compile(r"!\[[^\]\n]*\]\([^)\n]*\)(?:\{[^}\n]*\})?")
+_DECLARED_ID_RE = re.compile(r"[;\s]*(?:(?:[Ss]ee|[Cc]f\.),? (?:also )?(?:e\.g\., )?)?(?:[Ii]d|[Ii]bid)\.")
 
 
-def _lint_brief_ids(spec: dict, result: AssembleResult) -> list[Finding]:
-    """Warn on each "Id." that may refer back to a removed party-brief cite.
+def _lint_brief_ids(spec: dict, result: AssembleResult, base: str | None = None) -> list[Finding]:
+    """Warn on each "Id." that may refer back to a removed party-brief cite,
+    and on each declared Id. cut with no removed brief before it.
 
     Text alone cannot tell which authority an "Id." means, so the editor
     reads each one and, where it refers to the brief, lists it in the
     spec's cut_citations; a leftover "Id." would otherwise point at the
-    wrong authority.
+    wrong authority. The search starts where the brief was removed, found
+    through the edit ledger, and stops at the next other authority. A
+    declared Id. cut is checked the other way: some removed locator (a
+    record or brief cite) must come before it with no authority between.
     """
-    plain = result.markdown.replace("*", "")
+    if base is None:
+        return []
     findings, seen = [], set()
-    for batch in result.audit.get("edit_batches", []):
-        if batch.get("stage") != "record":
-            continue
-        for edit in batch.get("edits", []):
-            if not re.search(_CITE_BRIEF, edit.get("old", "")):
+    sites, declared_ids = _replay_sites(result, base)
+    md = result.markdown
+    stop_re = re.compile(_BRIEF_ID_STOP + _CITE_BRIEF)
+    for at in sites:
+        window = md[at:at + 2500]
+        stop = stop_re.search(window.replace("*", " "))
+        limit = stop.start() if stop else len(window)
+        for m in _ANY_ID_RE.finditer(window):
+            if m.start() >= limit:
+                break
+            pos = at + m.start()
+            if pos in seen:
                 continue
-            context = edit.get("after", "").replace("*", "")[:40]
-            at = plain.find(context) if context.strip() else -1
-            if at < 0:
-                continue
-            window = plain[at:at + 2500]
-            stop = re.search(_BRIEF_ID_STOP + _CITE_BRIEF, window)
-            window = window[:stop.start()] if stop else window
-            for m in _BRIEF_ID_RE.finditer(window):
-                pos = at + m.start()
-                if pos in seen:
-                    continue
-                seen.add(pos)
-                findings.append(Finding("brief-id", "warning", f"{spec['id']}: 'Id.' after a removed brief cite may refer to the brief; if so, list it in cut_citations. Context: ...{plain[max(0, pos - 80):pos + 30]}..."))
+            seen.add(pos)
+            findings.append(Finding("brief-id", "warning", f"{spec['id']}: 'Id.' after a removed brief cite may refer to the brief; if so, list it in cut_citations. Context: ...{md[max(0, pos - 80):pos + 30]}..."))
+    for cut_at, brief_at, text in declared_ids:
+        # A figure's credit line ("U.S. Patent No. 5,337,753, Fig. 1") is
+        # not an authority the Id. could mean.
+        between = _FIGURE_MD_RE.sub(lambda m: " " * len(m.group(0)), text[brief_at:cut_at]) if brief_at >= 0 else ""
+        if brief_at < 0 or cut_at - brief_at > 2500 or stop_re.search(between):
+            findings.append(Finding("declared-id", "warning", f"{spec['id']}: declared cut of an Id. with no removed record or brief cite before it; check it does not refer to a court authority. Context: ...{text[max(0, cut_at - 100):cut_at + 30]}..."))
     return findings
+
+
+def _replay_sites(result: AssembleResult, base: str) -> tuple[list[int], list[tuple[int, int, str]]]:
+    """Replay the ledger from `base`, carrying removed-citation positions to
+    the final text (see _lint_brief_ids).
+
+    Returns the final offsets just after each removed brief cite, and for
+    each declared Id./Ibid. cut its offset in the text it was cut from, the
+    offset there of the nearest earlier removed record or brief locator (-1
+    if none) and that text. Assumes a ledger that _verify_edit_batches has
+    accepted; a bad one yields no sites."""
+    briefs: list[int] = []
+    locators: list[int] = []
+    declared_ids: list[tuple[int, int, str]] = []
+    current = base
+    for batch in result.audit.get("edit_batches", []):
+        stage, edits = batch.get("stage"), batch.get("edits", [])
+        if stage == "declared":
+            # An earlier declared cut in the same batch is an antecedent too:
+            # "App. 41 ... Id., at 61 ... Ibid." goes as one chain.
+            chain: list[int] = []
+            for edit in edits:
+                if _DECLARED_ID_RE.match(edit["old"]):
+                    prior = [p for p in locators + chain if p <= edit["start"]]
+                    declared_ids.append((edit["start"], max(prior) if prior else -1, current))
+                chain.append(edit["end"])
+
+        def move(points):
+            return [p + sum(len(e["new"]) - (e["end"] - e["start"]) for e in edits if e["end"] <= p)
+                    for p in points]
+        briefs, locators = move(briefs), move(locators)
+        shift, pieces, cursor = 0, [], 0
+        for edit in edits:
+            if current[edit["start"]:edit["end"]] != edit["old"]:
+                return [], []
+            at = edit["start"] + shift + len(edit["new"])
+            if stage in ("record", "declared"):
+                locators.append(at)
+                if stage == "declared" or re.search(_CITE_BRIEF, edit["old"]):
+                    briefs.append(at)
+            shift += len(edit["new"]) - (edit["end"] - edit["start"])
+            pieces.extend((current[cursor:edit["start"]], edit["new"]))
+            cursor = edit["end"]
+        pieces.append(current[cursor:])
+        current = "".join(pieces)
+        briefs, locators = sorted(set(briefs)), sorted(set(locators))
+    return briefs, declared_ids
 
 
 def verify_case(spec: dict, raw: str, candidate: AssembleResult | None = None) -> list[Finding]:
@@ -689,7 +741,8 @@ def verify_case(spec: dict, raw: str, candidate: AssembleResult | None = None) -
         )
 
     # 2b. Raw trace: independent of every removal helper (Rex Major 1).
-    findings.extend(_verify_edit_batches(spec, _expected_markdown(spec, raw, transform=False), result))
+    base_text = _expected_markdown(spec, raw, transform=False)
+    findings.extend(_verify_edit_batches(spec, base_text, result))
     findings.extend(_lint_unlogged_changes(spec, raw, result.markdown, result.audit))
 
     # Star-page rejoins (rule 20): every one is listed, since a join can
@@ -709,7 +762,7 @@ def verify_case(spec: dict, raw: str, candidate: AssembleResult | None = None) -
     findings.extend(_lint_caption_before_judge(spec, result.markdown))
     findings.extend(_lint_quotations(result.markdown, spec["id"]))
     findings.extend(_lint_citation_policy(spec, result.markdown))
-    findings.extend(_lint_brief_ids(spec, result))
+    findings.extend(_lint_brief_ids(spec, result, base_text))
 
     return findings
 
@@ -792,6 +845,13 @@ _CITE_TOKENS: list[tuple[str, re.Pattern]] = [(kind, re.compile(rx)) for kind, r
     # declared cuts, which assemble never makes on its own).
     ("brief", r"(?:En Banc )?(?:Response |Reply |Opening )?Brief for [A-Z][\w-]*(?: [A-Z][\w-]*)* "
               r"in No\. \d+-\d+ \((?:CA ?[\w.]+|Fed\. Cir\.)\) p\. \d+(?:, n\. \d+)?"),
+    # A district-court brief cited by exhibit, case and ECF number (declared
+    # cuts only): "GoPro's Responsive Claim Construction Br. at Exs. J, K,
+    # Contour IP Holding, LLC v. GoPro, Inc., No. 3:17-cv-04738-WHO (N.D.
+    # Cal. May 18, 2018), ECF No. 235".
+    ("brief", r"(?:[A-Z][A-Za-z\u2019'\-]*\.? ){1,5}(?:Br\.|Brief) at Exs?\. [A-Z](?:, [A-Z])*, "
+              r"[A-Z][^()]{0,120}? v\. [^()]{0,120}?, No\. [\w:-]+ "
+              r"\([A-Z][\w. ]{1,20} [A-Z][a-z]{2}\.? \d{1,2}, \d{4}\), ECF No\. \d+"),
     ("paren-alt", r"\((?:(?:alterations?|emphasis) (?:in original|added|deleted)|(?:internal )?quotation marks omitted|citations? omitted)\)"),
     ("cite", _CITE_REPORTER),
     ("cite", _CITE_ANCHOR),
@@ -828,8 +888,9 @@ def _cite_grammar_problem(text: str, comma_quote: bool, brief_paren: bool = Fals
         text = re.sub(r"; (?:[Ss]ee also|[Ss]ee|[Cc]f\.)$", ";", text)
     pos, kinds = 0, []  # kinds: significant tokens so far
     saw_cite = False
+    last_brief = ""
     while pos < len(text):
-        if brief_paren and kinds and kinds[-1] == "brief":
+        if brief_paren and kinds and kinds[-1] == "brief" and re.match(r"(?:Oral Arg|Tr\. of Oral)", last_brief):
             # The recording link an oral-argument cite gives, even one the
             # source breaks with a space; each later piece must look like URL.
             m = _BRIEF_URL_RE.match(text, pos)
@@ -855,7 +916,9 @@ def _cite_grammar_problem(text: str, comma_quote: bool, brief_paren: bool = Fals
             return f"has an alteration note that follows no brief cite at {text[pos:pos + 40]!r}"
         if kind == "number" and kinds[-2:] not in (["cite", "sep"], ["number", "sep"],
                                                    ["brief", "sep"], ["pin", "sep"],
-                                                   ["idref", "sep"]):
+                                                   ["idref", "sep"]) and not (
+                brief_paren and kinds[-1:] == ["idref"]):
+            # (A declared "Id. 1909." names a record page by number alone.)
             # A bare number only continues a cite: "J.A. 40872, 40874".
             return f"has a number that continues no cite at {text[pos:pos + 40]!r}"
         if kind != "space":
@@ -863,6 +926,8 @@ def _cite_grammar_problem(text: str, comma_quote: bool, brief_paren: bool = Fals
             if kinds and kinds[-1] == "end" and kind not in ("cite", "signal", "brief", "idref"):
                 return f"runs past a sentence end at {text[pos:pos + 40]!r}"
             kinds.append(kind)
+            if kind == "brief":
+                last_brief = m.group(0)
             saw_cite = saw_cite or kind in ("cite", "paren-cite", "brief", "idref")
         pos = m.end()
     if not saw_cite:
@@ -880,11 +945,13 @@ def _invalid_citation(entry: dict) -> str | None:
     if entry.get("kind") == "declared" and replacement:
         # A declared cut that keeps the authority its cite quotes: the
         # replacement is exactly that authority, and what goes is citation.
-        lead = removed[:len(removed) - len(removed.lstrip())]
+        lead = removed[:len(removed) - len(removed.lstrip())] or ("; " if removed[:1] == ";" else "")
         inner = replacement[len(lead):]
         tail = "(quoting " + inner + ")"
         if not (replacement.startswith(lead) and inner and removed.endswith(tail)):
             return f"kept text {replacement!r} is not the '(quoting ...)' authority of the removed cite"
+        if not re.match(r"[A-Z][^,()]{0,80}, (?:\d{1,4} [A-Z]|supra\b)", inner):
+            return f"kept text {inner!r} names no authority (a name and a reporter or supra cite)"
         head = removed[:len(removed) - len(tail)].rstrip()
         return _cite_grammar_problem(head, False) if head.strip() else "nothing but the quoted authority"
     problem = _cite_grammar_problem(removed, bool(replacement), entry.get("kind") == "declared")
@@ -940,6 +1007,9 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> li
     current = base
     previous = 0
     seen_stages = []
+    # Declared cuts are authorized once per case: one list for the whole
+    # replay, each entry consumed by exactly one edit.
+    cuts = list(spec.get("cut_citations", []))
     if candidate.audit.get("base_sha256") != text_hash(base):
         findings.append(Finding("provenance-ledger", "error", "independently reconstructed base text does not match assembly base"))
     for batch in candidate.audit.get("edit_batches", []):
@@ -950,7 +1020,8 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> li
         if stage in ("parallel", "pins", "record") and stage not in spec.get("strip_citations", []):
             return findings + [Finding("provenance-ledger", "error", f"undeclared citation transformation {stage!r}")]
         if stage == "declared":
-            cuts = list(spec.get("cut_citations", []))
+            if "declared" in seen_stages:
+                return findings + [Finding("provenance-ledger", "error", "declared citation cuts applied in more than one batch")]
             if len(batch.get("edits", [])) != len(cuts):
                 return findings + [Finding("provenance-ledger", "error", "declared citation cuts do not match the spec's cut_citations")]
         previous = ranks[stage]
@@ -980,18 +1051,25 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> li
                     if re.search(r"\bclaims?\s+\d+(?:\s*[,–-]\s*\d+)*\s*(?:,?\s*(?:and|or))?$", left, re.I):
                         problem = "claim enumeration, not reporter pagination"
             elif stage == "spacing":
-                # One stray space before punctuation, never in an ellipsis
-                # or in claim text.
-                left, right = current[start - 1:start], current[end:end + 3]
+                # One stray space before punctuation, judged on the whole
+                # text after it: never in an ellipsis (spaced dots, however
+                # spaced), claim text or a code span, and never after a lone
+                # lower-case letter, which is a variable ("x . y").
+                left, right = current[start - 1:start], current[end:]
+                word = re.search(r"(?:^|[^A-Za-z0-9])([A-Za-z0-9]+)$", current[:start])
                 ok = old == " " and new == "" and (
-                    (re.match(r"[A-Za-z0-9)\]]", left) and re.match(r"[,;](?:\s|$)", right + " "))
-                    or (re.match(r"[A-Za-z0-9)\]]", left) and re.match(r"\.(?:[,;]|\s(?! ?\.)|$)", right + "  ") and not right.startswith(". ."))
+                    (re.match(r"[A-Za-z0-9)\]]", left) and re.match(r"[,;](?:\s|$)", right))
+                    or (re.match(r"[A-Za-z0-9)\]]", left) and re.match(r"\.(?:[,;]|\n|\Z|[ \t](?![ \t]*\.))", right))
                     or (left == "(" and right[:1] in "\"\u201c'\u2018" and right[:1] != "")
                     or (left == ")" and right[:1] == ")"))
+                if ok and right[:1] in ",;." and word and len(word.group(1)) == 1 and word.group(1).islower():
+                    ok = False
                 if not ok:
                     problem = "spacing edit is not a stray space before punctuation"
                 elif any(m.start() <= start < m.end() for m in re.finditer(r"(?ms)^::: claim\s*\n.*?^:::[ \t]*$", current)):
                     problem = "spacing edit intersects protected claim text"
+                elif any(m.start() <= start < m.end() for m in re.finditer(r"`[^`\n]*`", current)):
+                    problem = "spacing edit intersects a code span"
             elif stage == "italic":
                 if old or new != "*":
                     problem = "emphasis may only insert an asterisk"
@@ -1010,14 +1088,27 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> li
                 elif stage == "declared":
                     def _join(c):
                         return "" if c.get("cite", "")[:1] == ";" else " "
+                    def _kept(c):
+                        if not c.get("keep"):
+                            return ""
+                        return ("; " if _join(c) == "" else " ") + c["keep"]
                     match = [c for c in cuts
                              if old == _join(c) + c.get("cite", "")
-                             and new == (_join(c) + c["keep"] if c.get("keep") else "")
-                             and current[:start].endswith(c.get("after", "\0"))]
+                             and new == _kept(c)
+                             and current[:start].endswith(c.get("after", "\0"))
+                             and current.count(c.get("after", "") + old) == 1]
                     if not match:
                         problem = "declared cut is not a listed cite at its listed position"
                     else:
                         cuts.remove(match[0])
+            if not problem and stage in ("record", "declared"):
+                # The text the removal closes up must not read "See See also"
+                # or "Id..": a joined signal or period.
+                before, after = current[:start], new + current[end:]
+                if ((re.search(r"\b(?:[Ss]ee|[Cc]f\.)(?: also)? $", before)
+                        and re.match(r"(?:[Ss]ee|[Cc]f\.)\b", after))
+                        or (before.endswith(".") and after.startswith("."))):
+                    problem = f"removal joins a doubled signal or period: {before[-20:] + after[:20]!r}"
             if problem:
                 findings.append(Finding("invalid-removal", "error", f"{spec['id']}: {stage} at {start}:{end} {old!r}: {problem}"))
             pieces.extend((current[cursor:start], new))
@@ -1031,6 +1122,8 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> li
         current = "".join(pieces)
     if not seen_stages or seen_stages[0] != "star" or seen_stages[-1] != "italic":
         findings.append(Finding("provenance-ledger", "error", "missing required source transformation stages"))
+    if cuts:
+        findings.append(Finding("provenance-ledger", "error", f"declared citation cuts never applied: {[c.get('cite') for c in cuts]!r}"))
     if current != candidate.markdown:
         mismatch = _first_mismatch(current, candidate.markdown)
         findings.append(Finding("provenance-ledger", "error", f"exact edit replay disagrees with assembled candidate: {mismatch!r}"))

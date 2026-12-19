@@ -774,12 +774,20 @@ _BRIEF_CLAUSE_RE = re.compile(
     rf"|(?<=,[\u201d\"]) {_BRIEF_CHAIN},(?= )", re.MULTILINE
 )
 # After another authority: "...); Brief for United States as Amicus Curiae 28-30."
-_BRIEF_TAIL_RE = re.compile(rf"; {_BRIEF_CHAIN}(?=\.(?:\s|$))")
+# After an abbreviation's period ("Id.; Brief ... 7.") the cite's own period
+# goes with it, so the sentence keeps one.
+_BRIEF_TAIL_RE = re.compile(rf"(?<=\.); {_BRIEF_CHAIN}\.(?=\s|$)|; {_BRIEF_CHAIN}(?=\.(?:\s|$))")
 # Before another authority, the signal staying: "See Brief for ... 8 (Winter
-# Brief ); M. Lemley" -> "See M. Lemley". Only before a capital, so a
-# following "see also" is never left to open the sentence in lower case.
+# Brief ); M. Lemley" -> "See M. Lemley". Only when what follows is plainly
+# a citation (a reporter, a "v." or a year in parentheses before the next
+# semicolon) and opens with no signal of its own; anything else ("See See
+# also ...", "See We hold ...") is left for the editor to cut.
+_BRIEF_HEAD_AUTHORITY = (
+    r"(?=(?!(?:[Ss]ee|[Cc]f\.|[Aa]ccord|[Bb]ut)\b)[A-Z*][^;\n]{0,300}?"
+    r"(?:\b\d{1,4} (?:U\. ?S\.|F\.|S\. ?Ct\.|USPQ|Fed\.|L\. ?Ed\.)|\bv\. |\(\d{4}\)))"
+)
 _BRIEF_HEAD_RE = re.compile(
-    rf"(?:(?<=[Ss]ee )|(?<=[Cc]f\. )|(?<=[Ss]ee also )){_BRIEF}{_BRIEF_ALTERATION}; (?=[A-Z*])"
+    rf"(?:(?<=[Ss]ee )|(?<=[Cc]f\. )|(?<=[Ss]ee also )){_BRIEF}{_BRIEF_ALTERATION}; {_BRIEF_HEAD_AUTHORITY}"
 )
 
 
@@ -835,16 +843,32 @@ def _citation_protected(text: str, start: int, end: int) -> bool:
 
 # Stray spaces some source texts leave around citations: "891 , 898",
 # "Inc . v.", "Ltd .,", "( \"[A]", "2005) )". Each match is one space to
-# delete. An ellipsis (". . .") is never touched: a period followed by
-# another spaced period is left alone.
+# delete. An ellipsis (". . .", however spaced) is never touched: a period
+# followed on its line by another spaced period is left alone.
 _STRAY_SPACE_RE = re.compile(
     r"(?<=[A-Za-z0-9)\]]) (?=[,;](?:\s|$))"
-    r"|(?<=[A-Za-z0-9)\]]) (?=\.(?:[,;]|\s(?! ?\.)|$))"
+    r"|(?<=[A-Za-z0-9)\]]) (?=\.(?:[,;]|\n|\Z|[ \t](?![ \t]*\.)))"
     r"|(?<=\() (?=[\"\u201c'\u2018])"
     r"|(?<=\)) (?=\))",
     re.M,
 )
 _FENCED_CLAIM_RE = re.compile(r"(?ms)^::: claim\s*\n.*?^:::[ \t]*$")
+_CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
+
+
+def _spacing_exempt(text: str, at: int, protected) -> bool:
+    """A stray-space candidate the spacing stage must leave: inside claim
+    text or a code span, or after a lone lower-case letter, which is a
+    variable ("x . y", "x , y"), not a citation."""
+    if any(a <= at < b for a, b in protected):
+        return True
+    return (text[at + 1:at + 2] in ",;." and text[at - 1:at].islower()
+            and not text[at - 2:at - 1].isalnum())
+
+# An authority a declared cut may keep from its cite's "(quoting ...)":
+# a name and a reporter or supra cite ("Mayo, 566 U.S., at ----",
+# "Flook, supra, at 593").
+_KEEP_AUTHORITY_RE = re.compile(r"[A-Z][^,()]{0,80}, (?:\d{1,4} [A-Z]|supra\b)")
 
 
 def strip_citations(markdown: str, kinds, cuts=()) -> tuple[str, list[dict]]:
@@ -932,7 +956,8 @@ def strip_citations(markdown: str, kinds, cuts=()) -> tuple[str, list[dict]]:
     if cuts:
         # Declared citation cuts (spec "cut_citations"): an editor-reviewed
         # citation, found by the exact text just before it. verify checks
-        # each against the citation grammar, so prose can never be cut here.
+        # each against the citation grammar. A brief cite's parenthetical is
+        # the editor's own call: its words are not checked, only its place.
         removed.begin("declared")
         found = []
         for cut in cuts:
@@ -955,7 +980,13 @@ def strip_citations(markdown: str, kinds, cuts=()) -> tuple[str, list[dict]]:
                         f"cut_citations: keep {cut['keep']!r} must be the whole "
                         f"'(quoting ...)' parenthetical that ends {cut['cite']!r}"
                     )
-                kept = joiner + cut["keep"]
+                if not _KEEP_AUTHORITY_RE.match(cut["keep"]):
+                    raise AnchorError(
+                        f"cut_citations: keep {cut['keep']!r} names no authority "
+                        f"(a name and a reporter or supra cite)"
+                    )
+                # A cut after another authority keeps its semicolon: "(2003); Mayo".
+                kept = ("; " if joiner == "" else " ") + cut["keep"]
             found.append((at + len(cut["after"]), at + len(needle), cut, kept))
         found.sort(key=lambda item: item[0])
         out, last = [], 0
@@ -972,10 +1003,10 @@ def strip_citations(markdown: str, kinds, cuts=()) -> tuple[str, list[dict]]:
         out.append(markdown[last:])
         markdown = "".join(out)
 
-    # Stray spaces before punctuation, outside claim text (always on).
-    claims = [m.span() for m in _FENCED_CLAIM_RE.finditer(markdown)]
+    # Stray spaces before punctuation, outside claim text and code (always on).
+    protected = [m.span() for r in (_FENCED_CLAIM_RE, _CODE_SPAN_RE) for m in r.finditer(markdown)]
     spots = [m.start() for m in _STRAY_SPACE_RE.finditer(markdown)
-             if not any(a <= m.start() < b for a, b in claims)]
+             if not _spacing_exempt(markdown, m.start(), protected)]
     if spots:
         removed.begin("spacing")
         out, last = [], 0

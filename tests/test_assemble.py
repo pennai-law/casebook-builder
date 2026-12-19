@@ -1262,8 +1262,8 @@ def test_brief_cite_after_a_spaced_closing_mark():
     ("lower the standard of proof, see Tr. of Oral Arg. 10. Moreover", "lower the standard of proof. Moreover"),
     ("(CA Fed. 1993); see also Brief for International Business Machines Corp. as Amicus Curiae 31-37. Although",
      "(CA Fed. 1993). Although"),
-    ("harm to the body. See Brief for Sir Gregory Paul Winter et al. as Amici Curiae 8 (Winter Brief ); M. Lemley & J. Sherkow, The Antibody",
-     "harm to the body. See M. Lemley & J. Sherkow, The Antibody"),
+    ("harm to the body. See Brief for Sir Gregory Paul Winter et al. as Amici Curiae 8 (Winter Brief ); M. Lemley & J. Sherkow, The Antibody Patent Paradox, 132 Yale L. J. 994, 1003 (2023).",
+     "harm to the body. See M. Lemley & J. Sherkow, The Antibody Patent Paradox, 132 Yale L. J. 994, 1003 (2023)."),
 ])
 def test_supreme_court_brief_citations_removed(before, after):
     assert strip_citations(before, ["record"])[0] == after
