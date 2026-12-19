@@ -48,6 +48,9 @@ Typst built-ins it can style with set and show rules:
     #noindent(body)  (the plain paragraph right after a #blockquote)
     built-ins: #table, #list, #enum, #footnote, #raw, #smallcaps, #strong,
                #emph, #super, #line, #pagebreak
+
+A legacy `:::claim label` fence becomes #claim with the label as its first
+line; claims never get the statute callout.
 """
 from __future__ import annotations
 
@@ -57,7 +60,7 @@ from pathlib import Path
 
 from casebook.assemble import ELLIPSIS, ROLE_FENCE_RE
 from casebook.figures import IMAGE_RE, AltTextMissing, figure_caption, parse_image_attrs
-from casebook.inline import paired_emphasis_positions
+from casebook.inline import _is_emphasis_delimiter, paired_emphasis_positions
 
 # --- escaping -----------------------------------------------------------------
 
@@ -99,16 +102,42 @@ def tstr(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-# A "(" or "." right after the end of an inline call would extend the call
-# (`#emph[f](x)` calls the result, `#emph[x].com` is a field access). The
-# guard runs before placeholder tokens are substituted, when every bare "]"
-# closes one of our emphasis calls (literal brackets are already "\]") and
-# a closing NUL ends a token that will become a call.
-_AFTER_CALL_RE = re.compile(r"(?<!\\)(\]|\x00)([(.])")
+# A character right after the end of an inline call can extend or end the
+# call instead of printing: "(" calls the result (`#emph[f](x)`), "." is a
+# field access (`#emph[x].com`), and ";" terminates the expression and is
+# consumed (`#emph[Amgen]; Part 2` printed "Amgen Part 2"). After a token
+# (a footnote, raw or superscript call) a quote is also escaped: Typst would
+# set it as a prime after a footnote number, a glyph Baskervville lacks.
+# The guard runs before placeholder tokens are substituted, when every bare
+# "]" closes one of our emphasis or small-caps calls (literal brackets are
+# already "\]") and a closing NUL ends a token that will become a call.
+_AFTER_CALL_RE = re.compile(r"(?<!\\)(\]|\x00)([(.;])|(\x00)(['\"])")
 
 
 def _guard_calls(markup: str) -> str:
-    return _AFTER_CALL_RE.sub(lambda m: m.group(1) + "\\" + m.group(2), markup)
+    return _AFTER_CALL_RE.sub(
+        lambda m: (m.group(1) or m.group(3)) + "\\" + (m.group(2) or m.group(4)), markup)
+
+
+def _bold_positions(text: str) -> list[int]:
+    """Bold delimiter positions, as the engine pairs them, except that a
+    bold span closed by "***" with an italic still open inside it closes on
+    the last two stars, so the italic closes first and the calls nest:
+    `**After *Medicines Co.***`, `***both***`. Which stars vanish is
+    unchanged, so verify's view of the text is unaffected."""
+    bold = paired_emphasis_positions(text, "**")
+    for k in range(1, len(bold), 2):
+        q = bold[k]
+        if text[q:q + 3] != "***" or text[q + 3:q + 4] == "*":
+            continue
+        start = bold[k - 1] + 2
+        inner = text[start:q]
+        singles = [j for j in range(len(inner))
+                   if inner[j] == "*" and inner[j - 1:j] != "*" and inner[j + 1:j + 2] != "*"
+                   and _is_emphasis_delimiter(inner, j, "*")]
+        if len(singles) % 2 == 1:
+            bold[k] = q + 1
+    return bold
 
 
 # --- inline markdown ------------------------------------------------------------
@@ -201,7 +230,7 @@ class _Inline:
         text = _MD_FN_REF_RE.sub(md_ref, text)
         text = _quotes_and_code(text, keep)
 
-        bold = paired_emphasis_positions(text, "**")
+        bold = _bold_positions(text)
         marks: dict[int, tuple[int, str]] = {}
         for k, p in enumerate(bold):
             marks[p] = (2, "#strong[" if k % 2 == 0 else "]")
@@ -364,7 +393,7 @@ class _Converter:
     def _split_lead(raw: str) -> tuple[str, str] | None:
         """("Label.", "rest") for a line that opens with a bold label that is
         punctuated as one, as render.lead_in decides."""
-        bold = paired_emphasis_positions(raw, "**")
+        bold = _bold_positions(raw)
         if not bold or bold[0] != 0:
             return None
         label = raw[2:bold[1]]
@@ -455,8 +484,17 @@ class _Converter:
                     raise ValueError(f'unterminated :::{kind} fence opened at line '
                                      f'{start + 1} ("{label}")')
                 i += 1
+                blocks = [self._inline(b, start) for b in _fence_blocks(body)]
+                if kind == "claim":
+                    # Claims get no "STATUTE:" callout (ruling 15): an
+                    # indented block in the body face, the label (text the
+                    # author wrote) as its first line.
+                    if label:
+                        blocks.insert(0, self._inline(label, start))
+                    out.append("#claim([" + "\n\n".join(blocks) + "])")
+                    continue
                 lab = f"[{self._inline(label, start)}]" if label else "none"
-                paras = "\n\n".join(self._inline(b, start) for b in _fence_blocks(body))
+                paras = "\n\n".join(blocks)
                 out.append(f"#statute({lab}, [\n{paras}\n])" if paras
                            else f"#statute({lab}, [])")
                 continue

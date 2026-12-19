@@ -472,3 +472,62 @@ def test_paragraph_after_block_quote_is_noindent():
 def test_noindent_only_after_block_quote():
     out = conv("::: claim\n1. A claim.\n:::\n\nThe claim is long.")
     assert "#noindent" not in out
+
+
+# --- fix round 2: characters after inline calls, nested emphasis, claims ---
+
+AFTER_CALL = [";", ",", ".", ":", ")", "]", "'"]
+
+
+@pytest.mark.parametrize("ch", AFTER_CALL)
+def test_char_after_emphasis_and_footnote_prints(tmp_path, ch):
+    """Typst consumes a ";" that ends an embedded expression; every
+    character after an inline call must print literally. Found in Part 0:
+    "(*Ariad*, *Amgen*; Part 2)" printed "Amgen Part 2"."""
+    md = (f"(*Ariad*{ch} x) **bold**{ch} y[5]{ch} z\n\n[5] Note.")
+    got = _flat(_compile_text(tmp_path, conv(md)))
+    got = got.replace("\u2019", "'")
+    assert got.startswith(f"(Ariad{ch} x) bold{ch} y5{ch} z"), got
+
+
+@pytest.mark.parametrize("ch", AFTER_CALL)
+def test_char_after_smallcaps_prints(tmp_path, ch):
+    out = conv(f"Justice KENNEDY{ch} delivered the opinion.")
+    inner = re.search(r"#judge\(\[(.*)\]\)", out, re.S).group(1)
+    got = _flat(_compile_text(tmp_path, inner)).replace("\u2019", "'")
+    assert got == f"Justice KENNEDY{ch} delivered the opinion."
+
+
+def test_semicolon_after_italic_in_table(tmp_path):
+    out = conv("| Case |\n|---|\n| *Metallizing*; *Celanese* |")
+    cells = out[out.index("table.header"):]
+    assert "#emph[Metallizing]\\;" in cells
+
+
+def test_bold_lead_with_nested_italic_closed_by_triple_star():
+    out = conv("**4. After *Medicines Co.*** The on-sale bar.")
+    assert '#note("4", [After #emph[Medicines Co.]], [The on\\-sale bar.])' in out
+
+
+def test_nested_italic_in_bold_compiles(tmp_path):
+    md = ("**After *Medicines Co.*** Body one.\n"
+          "Text **bold *ital*** more and ***both*** end.")
+    out = conv(md)
+    got = _flat(_compile_text(tmp_path, out))
+    assert "*" not in got
+    assert got == "After Medicines Co. Body one. Text bold ital more and both end."
+
+
+def test_claim_fence_has_no_statute_label(tmp_path):
+    from casebook.typst.render import render_typst_pdf
+    md = (":::claim Claim 1 of the '798 patent\n"
+          "1. A clamp for vibrating shank plows, comprising:\n"
+          "a spring.\n:::")
+    out = conv(md)
+    assert "#statute" not in out and out.strip().startswith("#claim(")
+    pdf = render_typst_pdf("# Part 9 — Test\n\n" + md, tmp_path / "c.pdf",
+                           "Part 9 — Test", "v1", base_dir=tmp_path)
+    with pymupdf.open(pdf) as doc:
+        text = "".join(p.get_text() for p in doc)
+    assert "STATUTE" not in text
+    assert "Claim 1 of the" in text and "A clamp for vibrating" in text
