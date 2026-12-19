@@ -35,74 +35,20 @@ from reportlab.platypus import (
 )
 
 
-class AltTextMissing(ValueError):
-    """Raised when a figure has no alt text. Accessibility is not optional."""
-
+from casebook.figures import (  # noqa: F401  (re-exported)
+    IMAGE_ATTRS,
+    IMAGE_RE,
+    AltTextMissing,
+    figure_caption,
+    parse_image_attrs,
+)
+from casebook.inline import (  # noqa: F401  (re-exported)
+    _is_emphasis_delimiter,
+    paired_emphasis_positions,
+    pair_emphasis,
+)
 
 FENCE_RE = re.compile(r"^:::(statute|claim)\s*(.*)$")
-# A figure line: ``![alt](src)``, optionally with a title that is printed as
-# the caption, and an attribute block for the source credit and width:
-#
-#     ![alt text](../figures/x.png "Printed caption"){width=0.6 credit="U.S. Patent No. 1, Fig. 1"}
-#
-# Without a title the alt text is printed as the caption (the original
-# behaviour, kept for existing apparatus). An empty title (``""``) prints no
-# caption at all -- the form a case-spec figure insert without a caption
-# assembles to, matching a commercial casebook's uncaptioned patent drawings.
-IMAGE_RE = re.compile(
-    r'^!\[(?P<alt>[^\]]*)\]'
-    r'\((?P<src>[^)"]+?)(?:\s+"(?P<title>[^"]*)")?\s*\)'
-    r'(?:\{(?P<attrs>[^}]*)\})?\s*$'
-)
-_IMAGE_ATTR_RE = re.compile(r'(\w+)=(?:"([^"]*)"|(\S+))')
-IMAGE_ATTRS = ("width", "credit")
-
-
-def parse_image_attrs(attrs: str | None) -> dict:
-    """Parse a figure line's ``{key=value key="quoted value"}`` block.
-
-    Only ``width`` (a fraction of the text width, 0 < w <= 1) and ``credit``
-    are recognised. Anything else -- an unknown key, a malformed pair, a bad
-    width -- raises ValueError rather than being silently ignored, so a typo
-    cannot quietly drop a credit line.
-    """
-    result: dict = {}
-    if not attrs or not attrs.strip():
-        return result
-    rest = _IMAGE_ATTR_RE.sub("", attrs).strip()
-    if rest:
-        raise ValueError(f"figure attributes {attrs!r}: cannot parse {rest!r}")
-    for key, quoted, bare in _IMAGE_ATTR_RE.findall(attrs):
-        value = quoted if quoted or bare == "" else bare
-        if key not in IMAGE_ATTRS:
-            raise ValueError(
-                f"figure attributes {attrs!r}: unknown key {key!r} "
-                f"(expected one of {', '.join(IMAGE_ATTRS)})"
-            )
-        if key == "width":
-            try:
-                width = float(value)
-            except ValueError:
-                raise ValueError(f"figure width {value!r} is not a number") from None
-            if not 0 < width <= 1:
-                raise ValueError(
-                    f"figure width {value!r} must be a fraction of the text "
-                    f"width, greater than 0 and at most 1"
-                )
-            result["width"] = width
-        else:
-            if not value.strip():
-                raise ValueError(f"figure attributes {attrs!r}: empty {key}")
-            result[key] = value
-    return result
-
-
-def figure_caption(image: re.Match) -> str:
-    """The caption render.py prints under a figure: the title if the line
-    has one (possibly empty, meaning no caption), else the alt text."""
-    title = image.group("title")
-    return image.group("alt").strip() if title is None else title.strip()
-
 
 
 # --- Page design ------------------------------------------------------------
@@ -746,85 +692,6 @@ def protect_links_and_notes(text: str) -> tuple[str, list[str]]:
 
     text = re.sub(r"\[\^([^\]]+)\]", footnote_repl, text)
     return text, placeholders
-
-
-def _is_emphasis_delimiter(text: str, pos: int, marker: str) -> bool:
-    """Decide whether an occurrence of `marker` can plausibly be an
-    emphasis delimiter, as opposed to a character that happens to be a
-    literal asterisk.
-
-    Excluded:
-      - a single `*` immediately followed by a digit (star pagination:
-        `*4`, `*12`) -- star pagination is always a single asterisk, so
-        this does not apply to `**`, which routinely opens on a digit in
-        bold citations (e.g. `**520 U.S. 17 (1997)**`)
-      - a single `*` enclosed in brackets (`[*]`)
-      - flanked by whitespace (or string start/end) on both sides, which
-        markdown itself would not treat as an opening or closing delimiter
-    """
-    end = pos + len(marker)
-    before = text[pos - 1] if pos > 0 else ""
-    after = text[end] if end < len(text) else ""
-
-    if len(marker) == 1:
-        if after.isdigit():
-            return False
-        if before == "[" and after == "]":
-            return False
-
-    def _flanking_space(ch: str) -> bool:
-        return ch == "" or ch.isspace()
-
-    if _flanking_space(before) and _flanking_space(after):
-        return False
-
-    return True
-
-
-def paired_emphasis_positions(text: str, marker: str) -> list[int]:
-    """Positions of `marker` in `text` that `pair_emphasis` will actually
-    consume as opening/closing delimiters -- i.e. after excluding
-    non-delimiter occurrences (`_is_emphasis_delimiter`) and, if what's left
-    is odd, dropping the trailing unpaired one. Empty when fewer than two
-    delimiter occurrences remain, since `pair_emphasis` leaves a lone
-    occurrence untouched.
-
-    Shared with `verify.py`, which needs the same set to know which `*`
-    characters actually vanish from the rendered page (everything else --
-    star pagination, `[*]`, a genuinely stray unbalanced `*` -- stays
-    literal, and verify's markdown-vs-PDF comparison has to expect that).
-    """
-    positions: list[int] = []
-    start = 0
-    while True:
-        pos = text.find(marker, start)
-        if pos < 0:
-            break
-        if _is_emphasis_delimiter(text, pos, marker):
-            positions.append(pos)
-        start = pos + len(marker)
-    if len(positions) < 2:
-        return []
-    if len(positions) % 2:
-        positions = positions[:-1]
-    return positions
-
-
-def pair_emphasis(text: str, marker: str, tag: str) -> str:
-    positions = paired_emphasis_positions(text, marker)
-    if not positions:
-        return text
-    replacements: dict[int, str] = {}
-    for index, pos in enumerate(positions):
-        replacements[pos] = f"<{tag}>" if index % 2 == 0 else f"</{tag}>"
-    output: list[str] = []
-    cursor = 0
-    for pos in positions:
-        output.append(text[cursor:pos])
-        output.append(replacements[pos])
-        cursor = pos + len(marker)
-    output.append(text[cursor:])
-    return "".join(output)
 
 
 def inline_markdown(raw: str) -> str:

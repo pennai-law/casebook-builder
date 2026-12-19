@@ -1,0 +1,599 @@
+"""Convert assembled casebook markdown to Typst markup.
+
+The converter maps structure and escapes characters. It never changes the
+words: every edit to printed text belongs in the source or in `assemble`.
+The only character substitutions are the ones Typst's own markup would get
+wrong or that the brief fixes by rule: an apostrophe before a digit is set as
+U+2019 (Typst's smart quotes would open a quote), a quote after a digit as
+U+2019 or U+201D (Typst would set a prime), a TeX-style opening
+backtick is set as U+2018, and the space after "§" becomes Typst's
+non-breaking `~`.
+
+Escaping approach
+-----------------
+Body text is emitted as Typst *markup* inside content blocks (`[...]`), and
+every character that markup could read as syntax is backslash-escaped
+(`escape`):
+
+- always: ``\\ # $ * _ ` < > @ [ ] ~ / = - +``. That covers functions,
+  math, emphasis, raw, labels, references, links (an escaped "/" breaks the
+  `https://` autolink), comments (`//`, `/*`), headings, the `--`/`---`
+  dashes, `-?` soft hyphens, `~` spaces, minus signs and list and term
+  markers;
+- a "." that follows a digit (`1.` would start an enum) or touches another
+  "." (`...` would become an ellipsis character);
+- a "(" or "." directly after the closing bracket of an inline call
+  (`#emph[f](x)` would call the result; `#emph[x].com` a field access).
+
+Straight quotes are left to Typst's smart quotes; verify tolerates curly
+quotes. Strings that are not printed text (image paths, alt text, part
+numbers, footnote labels) go out as Typst string literals with `\\` and `"`
+escaped.
+
+Each markdown line is one paragraph, as in `render.build_story`; the
+converter emits one paragraph per line, separated by blank lines, so no
+escaped text ever starts a Typst source line inside a paragraph.
+
+Output calls
+------------
+The output calls only functions the book template (Task 5) defines, plus
+Typst built-ins it can style with set and show rules:
+
+    #part-opener(num, title)  #section(num, title)  #subhead(level, title)
+    #case-caption(name, cite) #judge(markup)        #statute(label, body)
+    #blockquote(body)         #claim(body)          #subdivision(text)
+    #disposition(text)        #notes-head()         #note(num, lead, body)
+    #fig(src, width, caption, credit, alt)          #ellipsis()
+    built-ins: #table, #list, #enum, #footnote, #raw, #smallcaps, #strong,
+               #emph, #super, #line, #pagebreak
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from casebook.assemble import ELLIPSIS, ROLE_FENCE_RE
+from casebook.figures import IMAGE_RE, AltTextMissing, figure_caption, parse_image_attrs
+from casebook.inline import paired_emphasis_positions
+
+# --- escaping -----------------------------------------------------------------
+
+_ALWAYS = set("\\#$*_`<>@[]~/=-+")
+_APOS_DIGIT_RE = re.compile(r"(^|[\s(\[\u201c\"\u2014\u2013])'(?=\d)")
+_SECTION_RE = re.compile(r"(§§?) ")
+# After a digit Typst's smart quotes set ' and " as primes (U+2032, U+2033),
+# which Baskervville lacks; a quote there is always an apostrophe or a
+# closing quote ("the 1970's", '"Sample 11"').
+_QUOTE_AFTER_DIGIT = {"'": "\u2019", '"': "\u201d"}
+
+
+def escape(text: str) -> str:
+    """Typst markup that prints `text` literally (see the module docstring)."""
+    text = _APOS_DIGIT_RE.sub("\\1\u2019", text)
+    text = re.sub(r"(?<=\d)['\"]", lambda m: _QUOTE_AFTER_DIGIT[m.group(0)], text)
+    out: list[str] = []
+    n = len(text)
+    for i, ch in enumerate(text):
+        if ch in _ALWAYS:
+            out.append("\\" + ch)
+        elif ch == "." and (
+            (i > 0 and (text[i - 1].isdigit() or text[i - 1] == "."))
+            or (i + 1 < n and text[i + 1] == ".")
+        ):
+            out.append("\\.")
+        else:
+            out.append(ch)
+    return _SECTION_RE.sub(r"\1~", "".join(out))
+
+
+def tstr(s: str) -> str:
+    """A Typst string literal."""
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+# A "(" or "." right after the end of an inline call would extend the call
+# (`#emph[f](x)` calls the result, `#emph[x].com` is a field access). The
+# guard runs before placeholder tokens are substituted, when every bare "]"
+# closes one of our emphasis calls (literal brackets are already "\]") and
+# a closing NUL ends a token that will become a call.
+_AFTER_CALL_RE = re.compile(r"(?<!\\)(\]|\x00)([(.])")
+
+
+def _guard_calls(markup: str) -> str:
+    return _AFTER_CALL_RE.sub(lambda m: m.group(1) + "\\" + m.group(2), markup)
+
+
+# --- inline markdown ------------------------------------------------------------
+
+_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)]+)\)")
+_MD_FN_REF_RE = re.compile(r"\[\^([^\]]+)\]")
+_CAPS_WORD_RE = re.compile(r"(?<![\w&;#])([A-Z])([A-Z\u2019'\-]+)(?![\w])")
+_TOKEN = "\x00{}\x00"
+_TOKEN_RE = re.compile(r"\x00(\d+)\x00")
+
+
+def _quotes_and_code(raw: str, keep) -> str:
+    """Backticks: a TeX-style opening quote (`x') becomes U+2018 and its
+    closing apostrophe U+2019; a `code span` becomes #raw; a lone backtick
+    becomes U+2018."""
+    out: list[str] = []
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if ch != "`":
+            out.append(ch)
+            i += 1
+            continue
+        nxt_tick = raw.find("`", i + 1)
+        nxt_apos = raw.find("'", i + 1)
+        if nxt_apos >= 0 and (nxt_tick < 0 or nxt_apos < nxt_tick):
+            out.append("\u2018" + raw[i + 1:nxt_apos] + "\u2019")
+            i = nxt_apos + 1
+        elif nxt_tick >= 0:
+            out.append(keep(f"#raw({tstr(raw[i + 1:nxt_tick])})"))
+            i = nxt_tick + 1
+        else:
+            out.append("\u2018")
+            i += 1
+    return "".join(out)
+
+
+def _smallcaps(text: str, offset: int, limit: int | None) -> str:
+    """Escape `text`, setting all-capital words as small capitals with the
+    first letter at full size. The letters stay capitals, so the PDF text
+    layer still reads "KENNEDY"."""
+    parts: list[str] = []
+    last = 0
+    for m in _CAPS_WORD_RE.finditer(text):
+        if limit is not None and offset + m.start() >= limit:
+            break
+        parts.append(escape(text[last:m.start()]))
+        parts.append(escape(m.group(1)) + "#smallcaps(all: true)["
+                     + escape(m.group(2)) + "]")
+        last = m.end()
+    parts.append(escape(text[last:]))
+    return "".join(parts)
+
+
+class _Inline:
+    """Inline markdown -> Typst markup, with footnote references resolved
+    through `footnotes` (marker text -> footnote call)."""
+
+    def __init__(self, footnotes: dict[str, str] | None = None):
+        self.footnotes = footnotes if footnotes is not None else {}
+
+    def __call__(self, raw: str, smallcaps_limit: int | None | bool = False) -> str:
+        stash: list[str] = []
+
+        def keep(fragment: str) -> str:
+            stash.append(fragment)
+            return _TOKEN.format(len(stash) - 1)
+
+        text = _LINK_RE.sub(lambda m: keep(self(m.group(1))), raw)
+        for marker, call in self.footnotes.items():
+            if marker in text:
+                text = text.replace(marker, keep(call), 1)
+
+        def md_ref(m: re.Match) -> str:
+            label = m.group(1).rsplit("-", 1)[-1]
+            return keep(f"#super[{escape(label)}]")
+
+        text = _MD_FN_REF_RE.sub(md_ref, text)
+        text = _quotes_and_code(text, keep)
+
+        bold = paired_emphasis_positions(text, "**")
+        marks: dict[int, tuple[int, str]] = {}
+        for k, p in enumerate(bold):
+            marks[p] = (2, "#strong[" if k % 2 == 0 else "]")
+        masked = list(text)
+        for p in bold:
+            masked[p] = masked[p + 1] = "\x02"
+        for k, p in enumerate(paired_emphasis_positions("".join(masked), "*")):
+            marks[p] = (1, "#emph[" if k % 2 == 0 else "]")
+
+        out: list[str] = []
+        buf_start = 0
+        i = 0
+
+        def flush(end: int) -> None:
+            chunk = text[buf_start:end]
+            if smallcaps_limit is False:
+                out.append(escape(chunk))
+            else:
+                limit = None if smallcaps_limit is True else smallcaps_limit
+                out.append(_smallcaps(chunk, buf_start, limit))
+
+        while i < len(text):
+            if i in marks:
+                flush(i)
+                width, rep = marks[i]
+                out.append(rep)
+                i += width
+                buf_start = i
+            else:
+                i += 1
+        flush(len(text))
+        # Tokens hold only NULs and digits, which escape() leaves alone.
+        res = _guard_calls("".join(out))
+        return _TOKEN_RE.sub(lambda m: stash[int(m.group(1))], res)
+
+
+# --- block recognisers -------------------------------------------------------------
+
+STATUTE_FENCE_RE = re.compile(r"^:::(statute|claim)\s*(.*)$")
+CASE_HEADING_RE = re.compile(
+    r"^(?P<name>.+?),\s+"
+    r"(?P<cite>\d+\s+[A-Z].*?\(\s*[^()]*\d{4}\s*\)(?:\s*\([^()]*\))*)\s*$"
+)
+PART_HEADING_RE = re.compile(r"^Part\s+(?P<number>[\w.]+)\s*[\u2014\u2013-]+\s*(?P<title>.+)$")
+SECTION_NUM_RE = re.compile(r"^(?P<num>\d+(?:\.\d+)+)\s+(?P<title>.+)$")
+NOTES_HEAD_RE = re.compile(r"^notes\.?$", re.I)
+JUDGE_LINE_RE = re.compile(
+    r"^(?:\*\d+\s+)?(?:"
+    r"(?:(?:MR|Mr)\.\s+)?(?:(?:CHIEF|Chief)\s+)?(?:JUSTICE|Justice)\s+[A-Z][A-Z\u2019'\-]+"
+    r"|[A-Z][A-Z\u2019'\-. ]*[A-Z],\s+(?:(?:Chief|Circuit|District|Senior)\s+)*(?:Judge|Justice|J\.)"
+    r"|(?:[A-Z][a-z]+\s+)?Opinion\s.{0,60}?filed\s+by\s"
+    r")"
+)
+TABLE_ROW_RE = re.compile(r"^\|.*\|$")
+TABLE_SEP_RE = re.compile(r"^\|(\s*:?-{3,}:?\s*\|)+$")
+BULLET_RE = re.compile(r"^[-*]\s+(.*)$")
+NUMBERED_RE = re.compile(r"^(\d+)\.\s+(.*)$")
+OPINION_FN_DEF_RE = re.compile(r"^\[(\d+|\*)\]\s+(.*)$")
+MD_FN_DEF_RE = re.compile(r"^\[\^([^\]]+)\]:\s*(.*)$")
+_NOTE_LABEL_RE = re.compile(r"^(\d+)\.\s+(.*)$", re.S)
+
+
+def _is_bullet(s: str) -> bool:
+    return bool(BULLET_RE.match(s)) and not s.startswith("**") and not s.startswith("* *")
+
+
+def _fence_blocks(body: list[str]) -> list[str]:
+    """Paragraphs of a statute fence: blank lines split, wrapped lines join."""
+    blocks: list[str] = []
+    cur: list[str] = []
+    for line in body:
+        if line.strip():
+            cur.append(line.strip())
+        elif cur:
+            blocks.append(" ".join(cur))
+            cur = []
+    if cur:
+        blocks.append(" ".join(cur))
+    return blocks
+
+
+def _split_row(line: str) -> list[str]:
+    return [c.strip() for c in line.strip()[1:-1].split("|")]
+
+
+@dataclass
+class Conversion:
+    typst: str
+    # (line number, construct, text) for lines that fell through to a plain
+    # paragraph although they look like structure the template may want.
+    fallthrough: list[tuple[int, str, str]] = field(default_factory=list)
+
+
+class _Converter:
+    def __init__(self, markdown: str, base_dir: Path, root: Path | None):
+        self.lines = markdown.splitlines()
+        self.base_dir = Path(base_dir)
+        self.root = Path(root).resolve() if root is not None else None
+        self.fallthrough: list[tuple[int, str, str]] = []
+        self.footnote_lines: set[int] = set()
+        self.inline = _Inline()
+        self.scope_notes: dict[int, dict[str, str]] = {}
+        self._plan_footnotes()
+
+    # -- footnotes ------------------------------------------------------------
+    def _plan_footnotes(self) -> None:
+        """Opinion footnotes are scoped to the text between level-1/level-2
+        headings (one case). A definition line ("[n] text", "[*] text" or
+        "[^id]: text") becomes a #footnote at the first occurrence of its
+        marker in the same scope; a definition whose marker is absent stays
+        a paragraph."""
+        scopes: list[tuple[int, int]] = []
+        start = 0
+        for i, ln in enumerate(self.lines):
+            s = ln.strip()
+            if s.startswith("# ") or s.startswith("## "):
+                scopes.append((start, i))
+                start = i
+        scopes.append((start, len(self.lines)))
+        for a, b in scopes:
+            defs: list[tuple[int, str, str, str]] = []  # line, marker, label, text
+            for i in range(a, b):
+                s = self.lines[i].strip()
+                m = MD_FN_DEF_RE.match(s)
+                if m:
+                    defs.append((i, f"[^{m.group(1)}]", m.group(1).rsplit("-", 1)[-1], m.group(2)))
+                    continue
+                m = OPINION_FN_DEF_RE.match(s)
+                if m:
+                    defs.append((i, f"[{m.group(1)}]", m.group(1), m.group(2)))
+            if not defs:
+                continue
+            def_lines = {d[0] for d in defs}
+            body = "\n".join(self.lines[i] for i in range(a, b) if i not in def_lines)
+            notes: dict[str, str] = {}
+            for line_no, marker, label, text in defs:
+                if marker not in body:
+                    continue
+                self.footnote_lines.add(line_no)
+                notes[marker] = f"#footnote(numbering: n => {tstr(label)})[" \
+                                f"{_Inline()(text)}]"
+            for i in range(a, b):
+                self.scope_notes[i] = notes
+
+    def _inline(self, raw: str, line_no: int, **kw) -> str:
+        self.inline.footnotes = self.scope_notes.get(line_no, {})
+        return self.inline(raw, **kw)
+
+    # -- helpers --------------------------------------------------------------
+    def _lead_in(self, raw: str, line_no: int) -> str:
+        split = self._split_lead(raw)
+        if split is None:
+            return self._inline(raw, line_no)
+        label, rest = split
+        body = self._inline(rest, line_no)
+        return f"#strong[#emph[{self._inline(label, line_no)}]]" + (
+            " " + body if body else "")
+
+    @staticmethod
+    def _split_lead(raw: str) -> tuple[str, str] | None:
+        """("Label.", "rest") for a line that opens with a bold label that is
+        punctuated as one, as render.lead_in decides."""
+        bold = paired_emphasis_positions(raw, "**")
+        if not bold or bold[0] != 0:
+            return None
+        label = raw[2:bold[1]]
+        if not re.search(r"[.:?!\u2014]\W*$", label.replace("*", "")):
+            return None
+        return label, raw[bold[1] + 2:].strip()
+
+    def _figure(self, image: re.Match, line_no: int) -> str:
+        alt = image.group("alt").strip()
+        if not alt:
+            raise AltTextMissing(f"figure {image.group('src')!r} has no alt text; "
+                                 f"every figure must carry a description")
+        attrs = parse_image_attrs(image.group("attrs"))
+        path = (self.base_dir / image.group("src")).resolve()
+        if not path.is_file():
+            raise ValueError(f"could not read image {str(path)!r} (line {line_no + 1})")
+        if self.root is not None:
+            try:
+                src = "/" + path.relative_to(self.root).as_posix()
+            except ValueError:
+                raise ValueError(f"image {str(path)!r} lies outside the Typst root "
+                                 f"{str(self.root)!r}") from None
+        else:
+            src = path.as_posix()
+        width = f"{attrs['width'] * 100:g}%" if "width" in attrs else "none"
+        caption = figure_caption(image)
+        cap = f"[{self._inline(caption, line_no)}]" if caption else "none"
+        credit = f"[{self._inline(attrs['credit'], line_no)}]" if "credit" in attrs else "none"
+        return f"#fig({tstr(src)}, {width}, {cap}, {credit}, {tstr(alt)})"
+
+    def _note_fallthrough(self, i: int, kind: str, s: str) -> None:
+        self.fallthrough.append((i + 1, kind, s[:100]))
+
+    # -- role fences ----------------------------------------------------------
+    def _role(self, start: int) -> tuple[str, int]:
+        role = self.lines[start].strip()[3:].strip()
+        i = start + 1
+        parts: list[str] = []
+        while i < len(self.lines):
+            s = self.lines[i].strip()
+            if ROLE_FENCE_RE.match(s) and s == ":::":
+                break
+            if ROLE_FENCE_RE.match(s) and s != ":::":
+                raise ValueError(f"role fence opened at line {start + 1} ({role}) "
+                                 f"contains another role fence at line {i + 1}")
+            if s:
+                image = IMAGE_RE.match(s)
+                if image:
+                    parts.append(self._figure(image, i))
+                else:
+                    # Inside a role span every line is text: "1." starts a
+                    # claim, not a list.
+                    parts.append(self._inline(s, i))
+            i += 1
+        else:
+            raise ValueError(f"unterminated ::: {role} role fence opened at "
+                             f"line {start + 1}")
+        return f"#{role}([" + "\n\n".join(parts) + "])", i + 1
+
+    # -- main loop ------------------------------------------------------------
+    def convert(self) -> Conversion:
+        out: list[str] = []
+        lines = self.lines
+        i = 0
+        case_scope = False
+        while i < len(lines):
+            s = lines[i].strip()
+            if not s or i in self.footnote_lines:
+                i += 1
+                continue
+
+            if ROLE_FENCE_RE.match(s) and s != ":::":
+                block, i = self._role(i)
+                out.append(block)
+                continue
+
+            fence = STATUTE_FENCE_RE.match(s)
+            if fence:
+                kind, label = fence.group(1), fence.group(2).strip()
+                start = i
+                body: list[str] = []
+                i += 1
+                while i < len(lines) and lines[i].strip() != ":::":
+                    body.append(lines[i])
+                    i += 1
+                if i >= len(lines):
+                    raise ValueError(f'unterminated :::{kind} fence opened at line '
+                                     f'{start + 1} ("{label}")')
+                i += 1
+                lab = f"[{self._inline(label, start)}]" if label else "none"
+                paras = "\n\n".join(self._inline(b, start) for b in _fence_blocks(body))
+                out.append(f"#statute({lab}, [\n{paras}\n])" if paras
+                           else f"#statute({lab}, [])")
+                continue
+
+            image = IMAGE_RE.match(s)
+            if image:
+                out.append(self._figure(image, i))
+                i += 1
+                continue
+
+            if s == r"\newpage":
+                out.append("#pagebreak()")
+                i += 1
+                continue
+            if s == "---":
+                out.append("#line(length: 100%, stroke: 0.4pt)")
+                i += 1
+                continue
+            if s == ELLIPSIS:
+                out.append("#ellipsis()")
+                i += 1
+                continue
+
+            if s.startswith("# "):
+                text = s[2:].strip()
+                part = PART_HEADING_RE.match(text)
+                sec = SECTION_NUM_RE.match(text)
+                if part:
+                    out.append(f"#part-opener({tstr(part.group('number'))}, "
+                               f"[{self._inline(part.group('title').strip(), i)}])")
+                elif sec:
+                    out.append(f"#section({tstr(sec.group('num'))}, "
+                               f"[{self._inline(sec.group('title'), i)}])")
+                else:
+                    out.append(f"#section(none, [{self._inline(text, i)}])")
+                case_scope = False
+                i += 1
+                continue
+
+            if s.startswith("## "):
+                text = s[3:].strip()
+                case = CASE_HEADING_RE.match(text)
+                if case:
+                    out.append(f"#case-caption([{self._inline(case.group('name').strip(), i)}], "
+                               f"[{self._inline(case.group('cite').strip(), i)}])")
+                    case_scope = True
+                else:
+                    out.append(f"#subhead(2, [{self._inline(text, i)}])")
+                    case_scope = False
+                i += 1
+                continue
+
+            if s.startswith("### ") or s.startswith("#### "):
+                level = 3 if s.startswith("### ") else 4
+                text = s[level + 1:].strip()
+                if level == 3 and NOTES_HEAD_RE.match(text):
+                    out.append("#notes-head()")
+                else:
+                    out.append(f"#subhead({level}, [{self._inline(text, i)}])")
+                case_scope = False
+                i += 1
+                continue
+
+            if TABLE_ROW_RE.match(s):
+                start = i
+                rows: list[list[str]] = []
+                while i < len(lines) and TABLE_ROW_RE.match(lines[i].strip()):
+                    if not TABLE_SEP_RE.match(lines[i].strip()):
+                        rows.append(_split_row(lines[i]))
+                    i += 1
+                if rows:
+                    ncols = max(len(r) for r in rows)
+                    rows = [r + [""] * (ncols - len(r)) for r in rows]
+                    cell = lambda c: f"[{self._inline(c, start)}]"  # noqa: E731
+                    head = ", ".join(cell(c) for c in rows[0])
+                    body_cells = ", ".join(cell(c) for r in rows[1:] for c in r)
+                    out.append(f"#table(columns: {ncols}, table.header({head})"
+                               + (f", {body_cells})" if body_cells else ")"))
+                continue
+
+            if _is_bullet(s):
+                items: list[str] = []
+                while i < len(lines) and _is_bullet(lines[i].strip()):
+                    item = BULLET_RE.match(lines[i].strip()).group(1)
+                    items.append(f"[{self._lead_in(item, i)}]")
+                    i += 1
+                out.append(f"#list({', '.join(items)})")
+                continue
+
+            if s.startswith(">"):
+                start = i
+                quote: list[str] = []
+                while i < len(lines) and lines[i].strip().startswith(">"):
+                    quote.append(lines[i].strip()[1:].lstrip())
+                    i += 1
+                out.append(f"#blockquote([{self._inline(' '.join(quote), start)}])")
+                continue
+
+            if NUMBERED_RE.match(s):
+                items = []
+                while i < len(lines) and NUMBERED_RE.match(lines[i].strip()):
+                    num, item = NUMBERED_RE.match(lines[i].strip()).groups()
+                    if case_scope:
+                        self._note_fallthrough(i, "numbered line in a case (role?)",
+                                               lines[i].strip())
+                    items.append(f"enum.item({int(num)})[{self._lead_in(item, i)}]")
+                    i += 1
+                out.append(f"#enum({', '.join(items)})")
+                continue
+
+            if JUDGE_LINE_RE.match(s):
+                limit = True if len(s) <= 240 else 100
+                out.append(f"#judge([{self._inline(s, i, smallcaps_limit=limit)}])")
+                i += 1
+                continue
+
+            lead = self._split_lead(s)
+            if lead:
+                note = _NOTE_LABEL_RE.match(lead[0])
+                if note:
+                    out.append(f"#note({tstr(note.group(1))}, "
+                               f"[{self._inline(note.group(2), i)}], "
+                               f"[{self._inline(lead[1], i)}])")
+                    i += 1
+                    continue
+
+            self._classify_fallthrough(i, s, case_scope)
+            out.append(self._lead_in(s, i))
+            i += 1
+
+        return Conversion("\n\n".join(out) + "\n", self.fallthrough)
+
+    def _classify_fallthrough(self, i: int, s: str, case_scope: bool) -> None:
+        if s.lower().lstrip("*").startswith("source:"):
+            self._note_fallthrough(i, "source line", s)
+        elif re.fullmatch(r"\*\*.+\*\*", s):
+            self._note_fallthrough(i, "all-bold line", s)
+        elif OPINION_FN_DEF_RE.match(s) or MD_FN_DEF_RE.match(s):
+            self._note_fallthrough(i, "footnote definition without a marker", s)
+        elif s in ("* * *", "***"):
+            self._note_fallthrough(i, "section-break line", s)
+        elif case_scope and re.fullmatch(r"[A-Z0-9 ,.'\u2019\-]{2,60}", s):
+            self._note_fallthrough(i, "all-caps line in a case (role?)", s)
+
+
+def convert(markdown: str, base_dir: Path, root: Path | None = None) -> Conversion:
+    """Like markdown_to_typst, also returning the lines that fell through
+    to a plain paragraph although they look like structure."""
+    return _Converter(markdown, base_dir, root).convert()
+
+
+def markdown_to_typst(markdown: str, base_dir: Path, root: Path | None = None) -> str:
+    """Typst markup for assembled casebook markdown.
+
+    `base_dir` resolves figure paths, as in render.build_story. Figure paths
+    are emitted absolute; pass `root` (the directory given to
+    `typst compile --root`) to emit them root-relative ("/figures/x.png")
+    instead. Without `root`, compile with root "/".
+    """
+    return convert(markdown, base_dir, root).typst

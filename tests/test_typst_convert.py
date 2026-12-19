@@ -1,0 +1,389 @@
+"""Markdown -> Typst converter (casebook/typst/convert.py).
+
+Construct tests assert the emitted template call; the template that defines
+those calls arrives in Task 5. Escaping tests compile a tiny stand-alone
+document with Task 1's compile_typst and read the text back with PyMuPDF.
+"""
+import re
+
+import pymupdf
+import pytest
+
+from casebook.figures import AltTextMissing
+from casebook.typst.convert import escape, markdown_to_typst
+from casebook.typst.toolchain import compile_typst
+
+
+def conv(md, tmp_path=None, **kw):
+    from pathlib import Path
+    return markdown_to_typst(md, Path(tmp_path) if tmp_path else Path("."), **kw)
+
+
+def _png(path):
+    from PIL import Image
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (40, 20), color=(0, 0, 0)).save(path)
+
+
+def _compile_text(tmp_path, markup, name="doc"):
+    """Set `markup` in Baskervville and return the PDF's extracted text."""
+    src = tmp_path / f"{name}.typ"
+    src.write_text('#set text(font: "Baskervville", fallback: false)\n'
+                   '#set page(width: 8in, height: 11in)\n' + markup + "\n",
+                   encoding="utf-8")
+    out = tmp_path / f"{name}.pdf"
+    compile_typst(src, out, tmp_path)
+    with pymupdf.open(out) as doc:
+        return "".join(p.get_text() for p in doc)
+
+
+def _flat(s):
+    return re.sub(r"\s+", " ", s).strip()
+
+
+# --- constructs -------------------------------------------------------------
+
+def test_case_heading():
+    out = conv("## Hotchkiss v. Greenwood, 52 U.S. (11 How.) 248 (1851)")
+    assert "#case-caption([Hotchkiss v. Greenwood], [52 U.S. (11 How.) 248 (1851)])" in out
+
+
+def test_part_heading():
+    out = conv("# Part 4 — Nonobviousness")
+    assert '#part-opener("4", [Nonobviousness])' in out
+
+
+def test_section_hanging_number():
+    out = conv("# 4.1 Origins and the Framework")
+    assert '#section("4.1", [Origins and the Framework])' in out
+
+
+def test_unnumbered_section():
+    out = conv("# Introduction")
+    assert "#section(none, [Introduction])" in out
+
+
+def test_subheads_by_level():
+    out = conv("## The *Graham* framework\n\n### A note on versions\n\n#### Deeper")
+    assert "#subhead(2, [The #emph[Graham] framework])" in out
+    assert "#subhead(3, [A note on versions])" in out
+    assert "#subhead(4, [Deeper])" in out
+
+
+def test_judge_line_smallcaps():
+    out = conv("Justice KENNEDY delivered the opinion of the Court.")
+    assert out.strip().startswith("#judge([")
+    assert "K#smallcaps(all: true)[ENNEDY]" in out
+    assert "Justice" in out  # mixed-case words untouched
+
+
+def test_judge_line_smallcaps_keeps_letters(tmp_path):
+    body = conv("MR. JUSTICE CLARK delivered the opinion of the Court.")
+    inner = re.search(r"#judge\(\[(.*)\]\)", body, re.S).group(1)
+    assert _flat(_compile_text(tmp_path, inner)) == \
+        "MR. JUSTICE CLARK delivered the opinion of the Court."
+
+
+def test_statute_fence():
+    md = (":::statute 35 U.S.C. § 103 — Conditions for patentability\n"
+          "A patent for a claimed invention may not be obtained\n"
+          "though the claimed invention is not identically disclosed.\n"
+          "\n"
+          "Patentability shall not be negated.\n"
+          ":::")
+    out = conv(md)
+    assert out.strip().startswith("#statute([35 U.S.C. §~103 — Conditions for patentability], [")
+    # wrapped lines join; a blank line is a paragraph break
+    assert "obtained though the claimed" in out
+    assert "disclosed.\n\nPatentability" in out
+
+
+def test_unterminated_statute_fence_raises():
+    with pytest.raises(ValueError, match="line 1"):
+        conv(":::statute 35 U.S.C. § 103\nbody never closed")
+
+
+def test_blockquote():
+    out = conv("> The question is\n> what the art contained.")
+    assert "#blockquote([The question is what the art contained.])" in out
+
+
+def test_role_claim():
+    md = "::: claim\n1. A method comprising:\n(a) sending e-mail;\n:::"
+    out = conv(md)
+    assert out.strip().startswith("#claim([")
+    # inside a role fence, "1." is claim text, never a Typst enum
+    assert "1\\. A method comprising:" in out
+    assert "#enum" not in out
+    assert "(a) sending e\\-mail;" in out
+
+
+def test_role_subdivision():
+    out = conv("::: subdivision\nII.\n:::")
+    assert "#subdivision([II.])" in out
+
+
+def test_role_disposition():
+    out = conv("::: disposition\nAFFIRMED\n:::")
+    assert "#disposition([AFFIRMED])" in out
+
+
+def test_figure_inside_role_fence(tmp_path):
+    _png(tmp_path / "figures" / "f.png")
+    md = ("::: claim\n7. A device comprising:\n\n"
+          "![a sketch](figures/f.png \"\")\n\n"
+          "a touch-sensitive display;\n:::")
+    out = conv(md, tmp_path)
+    head, _, rest = out.partition("#claim([")
+    assert "#fig(" in rest and "#fig(" not in head
+    assert rest.index("#fig(") < rest.index("display;")
+    assert out.rstrip().endswith("])")
+
+
+def test_unterminated_role_fence_raises():
+    with pytest.raises(ValueError, match="role"):
+        conv("::: claim\n1. A method.")
+
+
+def test_notes_head_and_numbered_note():
+    md = ("### Notes\n\n"
+          "**1. The reasoning must be explicit.** *In re NuVasive, Inc.*, 842 F.3d 1376.")
+    out = conv(md)
+    assert "#notes-head()" in out
+    # a "." after a digit is escaped ("1." would start an enum)
+    assert ('#note("1", [The reasoning must be explicit.], '
+            '[#emph[In re NuVasive, Inc.], 842 F.3d 1376\\.])') in out
+
+
+def test_note_lead_with_italics():
+    out = conv("**3. *KSR* reaches design patents.** Body.")
+    assert out.strip().startswith('#note("3", [#emph[KSR] reaches design patents')
+
+
+def test_unnumbered_lead_in():
+    out = conv("**Inducement.** The second form of liability.")
+    assert out.strip() == "#strong[#emph[Inducement.]] The second form of liability."
+
+
+def test_figure_attrs(tmp_path):
+    _png(tmp_path / "figures" / "fig1.png")
+    md = ('![The knob, four views](figures/fig1.png "Hotchkiss knob")'
+          '{width=0.6 credit="U.S. Patent No. 2,197"}')
+    out = conv(md, tmp_path)
+    m = re.search(r'#fig\("([^"]+)", 60%, \[(.*?)\], \[(.*?)\], "(.*?)"\)', out)
+    assert m, out
+    assert m.group(1) == str((tmp_path / "figures" / "fig1.png").resolve())
+    assert m.group(2) == "Hotchkiss knob"
+    assert "Patent No" in m.group(3)
+    assert m.group(4) == "The knob, four views"
+
+
+def test_figure_root_relative(tmp_path):
+    _png(tmp_path / "content" / "figures" / "fig1.png")
+    out = conv("![alt](../figures/fig1.png)", tmp_path / "content" / "units",
+               root=tmp_path)
+    assert '#fig("/content/figures/fig1.png", none, [alt], none, "alt")' in out
+
+
+def test_figure_empty_title_has_no_caption(tmp_path):
+    _png(tmp_path / "f.png")
+    out = conv('![alt text](f.png "")', tmp_path)
+    assert re.search(r'#fig\("[^"]+", none, none, none, "alt text"\)', out)
+
+
+def test_figure_without_alt_raises(tmp_path):
+    _png(tmp_path / "f.png")
+    with pytest.raises(AltTextMissing):
+        conv("![](f.png)", tmp_path)
+
+
+def test_figure_missing_file_raises(tmp_path):
+    with pytest.raises(ValueError, match="nope.png"):
+        conv("![alt](nope.png)", tmp_path)
+
+
+def test_footnote_definition_becomes_footnote():
+    md = ("## Adams v. Us, 383 U.S. 39 (1966)\n\n"
+          "Such cells cannot be used.[5] For these reasons we hold.\n\n"
+          "NOTES\n\n"
+          "[5] The standard text in the art states it.")
+    out = conv(md)
+    assert 'used.#footnote(numbering: n => "5")[The standard text in the art states it.] For' in out
+    # the definition paragraph leaves the flow
+    assert "\n[5]" not in out and "\\[5\\] The standard" not in out
+
+
+def test_markdown_footnote_definition_becomes_footnote():
+    out = conv("Text here.[^n-2]\n\n[^n-2]: A markdown footnote.")
+    assert '#footnote(numbering: n => "2")[A markdown footnote' in out
+    assert "\\[\\^" not in out
+
+
+def test_footnote_scoped_per_case():
+    md = ("## A v. B, 1 U.S. 1 (1900)\n\nFirst.[4]\n\n[4] Note of A.\n\n"
+          "## C v. D, 2 U.S. 2 (1901)\n\nSecond.[4]\n\n[4] Note of C.")
+    out = conv(md)
+    assert out.index("Note of A") < out.index("Second")
+    assert out.count("#footnote(") == 2
+
+
+def test_unanchored_footnote_definition_stays_a_paragraph():
+    out = conv("## A v. B, 1 U.S. 1 (1900)\n\nNo marker here.\n\n[6] Orphan definition.")
+    assert "#footnote" not in out
+    assert "\\[6\\] Orphan definition" in out
+
+
+def test_table():
+    md = "| Case | Year |\n|---|---|\n| *Graham* | 1966 |\n| KSR | 2007 |"
+    out = conv(md)
+    assert out.strip().startswith("#table(columns: 2,")
+    assert "table.header([Case], [Year])" in out
+    assert "[#emph[Graham]], [1966]" in out
+
+
+def test_bullet_list():
+    md = "- **(A) Combining known elements.** Each element.\n- Plain second item."
+    out = conv(md)
+    assert out.strip().startswith("#list(")
+    assert "[#strong[#emph[(A) Combining known elements" in out
+    assert "[Plain second item" in out
+    assert out.count("#list(") == 1
+
+
+def test_numbered_list_keeps_its_numbers():
+    out = conv("1. it is from the same field; or\n2. it is reasonably pertinent.")
+    assert out.strip().startswith("#enum(")
+    assert "enum.item(1)[it is from the same field; or]" in out
+    assert "enum.item(2)[it is reasonably pertinent" in out
+
+
+def test_ellipsis_line():
+    out = conv("First paragraph.\n\n. . .\n\nSecond paragraph.")
+    assert "\n#ellipsis()\n" in out
+
+
+def test_rule_and_pagebreak():
+    out = conv("A.\n\n---\n\n\\newpage\n\nB.")
+    assert "#line(" in out and "#pagebreak()" in out
+
+
+def test_paragraphs_one_per_line():
+    out = conv("First line.\nSecond line.")
+    assert "First line.\n\nSecond line." in out
+
+
+# --- escaping ---------------------------------------------------------------
+
+SPECIALS = ["#", "$", "@", "<", ">", "~", "_", "\\", "[", "]", "=", "/", "--",
+            "*", "`", "+", "-", "'", '"']
+
+
+@pytest.mark.parametrize("ch", SPECIALS)
+def test_escape_specials(tmp_path, ch):
+    text = f"a {ch} b{ch}c {ch}{ch} d"
+    got = _flat(_compile_text(tmp_path, escape(text)))
+    expect = text
+    if ch in ("'", '"'):  # Typst sets straight quotes curly; verify tolerates it
+        got = got.replace("\u2019", "'").replace("\u2018", "'") \
+                 .replace("\u201c", '"').replace("\u201d", '"')
+    assert got == expect
+
+
+LEGAL = [
+    "35 U.S.C. § 102(a)(1)",
+    "J.A. 10638:17-19",
+    "[*]",
+    "<https://example.com>",
+    "https://example.com/a//b",
+    "user@example.com",
+    "Claim 1 -- the 'means' clause",
+    "obvious. . . to provide... the device",
+    "x = y + z; a ~ b; #1; $5; a_b; *x*; //c; /*d*/",
+    "1. The court held",
+    "- item in prose",
+    "+ plus at start",
+    "= heading at start",
+    "/ term: at start",
+    "-?soft and ---em",
+]
+
+
+@pytest.mark.parametrize("text", LEGAL)
+def test_escape_legal_strings_round_trip(tmp_path, text):
+    got = _flat(_compile_text(tmp_path, escape(text)))
+    got = got.replace("\u00a0", " ").replace("\u2019", "'").replace("\u2018", "'")
+    assert got == text
+
+
+def test_converted_document_round_trips(tmp_path):
+    """Whole-converter round trip: plain paragraphs, emphasis and a
+    footnote compile and print their text unchanged."""
+    md = ("Section 102(a)(1) of 35 U.S.C. bars it; see *Graham*, 383 U.S. at 17-18.\n"
+          "1. The court held a line may start with a number.\n"
+          "Visit <https://example.com> or user@example.com; [*] stays.\n"
+          "*Amazon*.com and *f*(x) and **bold**.")
+    typ = conv(md)
+    got = _flat(_compile_text(tmp_path, typ)).replace("\u00a0", " ")
+    assert "Section 102(a)(1) of 35 U.S.C. bars it; see Graham, 383 U.S. at 17-18." in got
+    assert "1. The court held a line may start with a number." in got
+    assert "Visit <https://example.com> or user@example.com; [*] stays." in got
+    assert "Amazon.com and f(x) and bold." in got
+
+
+def test_line_start_enum_markers_literal(tmp_path):
+    md = (":::statute Label\n1. The court\n\n- item\n:::\n\n"
+          "::: claim\n1. The court\n- item\n:::")
+    typ = conv(md)
+    assert "#enum" not in typ and "#list" not in typ
+    # compile the fence bodies by stripping the template calls
+    inner = re.findall(r"\[(1\\\. The court.*?)\]\)", typ, re.S)
+    assert inner
+    for i, chunk in enumerate(inner):
+        got = _flat(_compile_text(tmp_path, chunk, name=f"c{i}"))
+        assert got == "1. The court - item"
+
+
+def test_section_sign_nbsp():
+    assert escape("§ 103") == "§~103"
+    assert escape("§§ 102 and 103") == "§§~102 and 103"
+    assert "§~103" in conv("Under § 103 the claim fails.")
+
+
+def test_apostrophe_before_digit():
+    assert "\u2019798" in escape("the '798 patent")
+    assert "\u2019798" in conv("The '798 patent.")
+
+
+def test_tex_quotes():
+    out = conv("He asked `x' and left.")
+    assert "\u2018x\u2019" in out
+    assert "`" not in out.replace("\\`", "")
+
+
+def test_code_span_is_raw():
+    out = conv("See `law.cornell.edu/uscode` for text.")
+    assert '#raw("law.cornell.edu/uscode")' in out
+
+
+def test_converter_changes_no_text(tmp_path):
+    """The printed words equal the markdown words (modulo markup)."""
+    md = "Justice CLARK said the '798 clamp at 17-19 was old. . . . *Id.* at 5."
+    got = _flat(_compile_text(tmp_path, re.sub(r"^#judge\(\[|\]\)\s*$", "", conv(md).strip())))
+    got = got.replace("\u2019", "'")
+    assert got == "Justice CLARK said the '798 clamp at 17-19 was old. . . . Id. at 5."
+
+
+def test_footnote_call_compiles_with_original_number(tmp_path):
+    md = "Such cells cannot be used.[5] We hold.\n\n[5] The standard text."
+    got = _flat(_compile_text(tmp_path, conv(md)))
+    assert got.startswith("Such cells cannot be used.5 We hold.")
+    assert got.endswith("5The standard text.") or got.endswith("5 The standard text.")
+
+
+def test_quote_after_digit_is_not_a_prime(tmp_path):
+    """Typst's smart quotes set a quote after a digit as a prime (U+2032,
+    U+2033), which Baskervville lacks; found in Part 4 ("1970's")."""
+    assert escape("the 1970's and A11's") == "the 1970\u2019s and A11\u2019s"
+    assert escape('called "1966"') == 'called "1966\u201d'
+    got = _compile_text(tmp_path, escape("in the 1970's, \"Sample 11\" said"))
+    assert "\u2032" not in got and "\u2033" not in got
