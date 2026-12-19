@@ -130,8 +130,9 @@ def test_build_unit_defaults_output_and_timing_log_to_content_dir_not_cwd(tmp_pa
     exit_code, findings, pdf_path = build_unit(unit_path)  # no out_dir, no timing_log
 
     assert exit_code == 0
-    assert pdf_path == content_dir / "build" / "part00.pdf"
+    assert pdf_path.parent.parent == content_dir / "build" / "runs" / "part00"
     assert pdf_path.exists()
+    assert (content_dir / "build" / "part00.pdf").read_bytes() == pdf_path.read_bytes()
     assert (content_dir / "build" / "timings.jsonl").exists()
     # nothing was written beside the process's cwd
     assert not (elsewhere / "build").exists()
@@ -175,9 +176,9 @@ def test_build_persists_the_assembly_audit_beside_the_pdf(tmp_path):
         unit_path, out_dir, timing_log=tmp_path / "timings.jsonl"
     )
 
-    audit_path = out_dir / "part00.audit.json"
+    audit_path = pdf_path.parent / "part00.audit.json"
     assert audit_path.exists()
-    assert audit_path.parent == pdf_path.parent
+    assert audit_path.read_bytes() == (out_dir / "part00.audit.json").read_bytes()
     audit = json.loads(audit_path.read_text())
     assert audit["unit"] == "part00"
     assert len(audit["cases"]) == 1
@@ -241,3 +242,74 @@ def test_timing_log_records_the_renderer(tmp_path):
     rows = [json.loads(l) for l in log.read_text().splitlines()]
     assert {r["renderer"] for r in rows[:5]} == {"reportlab"}
     assert {r["renderer"] for r in rows[5:]} == {"typst"}
+
+
+def test_verifies_the_actual_assembly_candidate(tmp_path, monkeypatch):
+    from casebook import build
+
+    raw = "Justice NELSON held that the claim was not obvious. We affirm."
+    spec = dict(SPEC, blocks=[{"type": "keep", "start": "Justice NELSON",
+                              "end": "We affirm."}])
+    (tmp_path / "spec.json").write_text(json.dumps(spec))
+    (tmp_path / "raw.txt").write_text(raw)
+    unit = _write_unit(tmp_path, [{"kind": "case", "path": "spec.json", "raw": "raw.txt",
+                                  "rights": "judicial-opinion"}])
+    assemble = build.assemble
+
+    def corrupt_candidate(spec, raw):
+        result = assemble(spec, raw)
+        return result._replace(markdown=result.markdown.replace("not obvious", "obvious"))
+
+    monkeypatch.setattr(build, "assemble", corrupt_candidate)
+    code, findings, path = build_unit(unit, tmp_path / "out")
+    assert code == 1 and path is None
+    assert any(f.severity == "error" for f in findings)
+    assert not (tmp_path / "out" / "part00.current.json").exists()
+
+
+def test_failed_attempt_cannot_replace_verified_bundle(tmp_path):
+    import hashlib
+
+    reading = tmp_path / "intro.md"
+    reading.write_text("A verified reading.")
+    unit = _write_unit(tmp_path, [{"kind": "apparatus", "path": "intro.md",
+                                  "rights": "original-authored"}])
+    out = tmp_path / "out"
+    code, _, pdf = build_unit(unit, out, run_id="successful")
+    assert code == 0
+    published = json.loads((out / "part00.current.json").read_text())
+    assert published["status"] == "verified"
+    record = json.loads((out / published["run"]).read_text())
+    assert record["artifacts"][pdf.name]["sha256"] == hashlib.sha256(pdf.read_bytes()).hexdigest()
+    canonical = (out / "part00.pdf").read_bytes()
+    audit = (out / "part00.audit.json").read_bytes()
+
+    reading.write_text("TODO: rewrite")
+    code, _, path = build_unit(unit, out, run_id="failed")
+    assert code == 1 and path is None
+    last = json.loads((out / "part00.last-attempt.json").read_text())
+    assert last["status"] == "failed" and last["run_id"] == "failed"
+    assert (out / last["run"]).exists()
+    assert published == json.loads((out / "part00.current.json").read_text())
+    assert canonical == (out / "part00.pdf").read_bytes() == pdf.read_bytes()
+    assert audit == (out / "part00.audit.json").read_bytes()
+
+
+def test_changed_input_prevents_publication(tmp_path, monkeypatch):
+    from casebook.typst import render
+
+    reading = tmp_path / "intro.md"
+    reading.write_text("An initial reading.")
+    unit = _write_unit(tmp_path, [{"kind": "apparatus", "path": "intro.md",
+                                  "rights": "original-authored"}])
+    render_pdf = render.render_typst_pdf
+
+    def edit_during_render(*args, **kwargs):
+        reading.write_text("A revised reading.")
+        return render_pdf(*args, **kwargs)
+
+    monkeypatch.setattr(render, "render_typst_pdf", edit_during_render)
+    code, findings, pdf = build_unit(unit, tmp_path / "out")
+    assert code == 1 and pdf is None
+    assert any(f.check == "source-changed" for f in findings)
+    assert not (tmp_path / "out" / "part00.current.json").exists()

@@ -16,16 +16,24 @@ Owns the sequencing decisions `casebook build` depends on:
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import shutil
+import subprocess
+import tempfile
 import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 import jsonschema
 import yaml
 
-from casebook.assemble import assemble
+from casebook.assemble import AssembleResult, assemble
 from casebook.render import render_pdf
-from casebook.specs import load_spec
+from casebook.figures import IMAGE_RE
+from casebook.specs import validate_spec
 from casebook.timing import stage as _stage
 from casebook.verify import Finding, verify_case, verify_figures, verify_pdf, verify_unit
 
@@ -51,7 +59,11 @@ def default_out_dir(unit_path: Path) -> Path:
 
 
 def load_unit(path: Path) -> dict:
-    unit = yaml.safe_load(Path(path).read_text())
+    return _parse_unit(Path(path).read_bytes())
+
+
+def _parse_unit(source: bytes) -> dict:
+    unit = yaml.safe_load(source)
     validator = jsonschema.Draft202012Validator(_unit_schema())
     errors = sorted(validator.iter_errors(unit), key=lambda e: list(e.path))
     if errors:
@@ -61,6 +73,128 @@ def load_unit(path: Path) -> dict:
         ]
         raise UnitError("Unit manifest failed validation:\n" + "\n".join(lines))
     return unit
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _file_hash(path: Path) -> str:
+    return _sha256(path.read_bytes())
+
+
+def _atomic_json(path: Path, value: dict) -> None:
+    data = json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                     prefix=".publish-", delete=False) as stream:
+        temporary = Path(stream.name)
+        stream.write(data)
+    try:
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _atomic_copy(source: Path, target: Path) -> None:
+    fd, name = tempfile.mkstemp(dir=target.parent, prefix=".publish-")
+    os.close(fd)
+    temporary = Path(name)
+    try:
+        shutil.copyfile(source, temporary)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+@contextmanager
+def _publication_lock(path: Path):
+    # The teaching repository runs on macOS and Linux. Use an OS-held lock
+    # so interruption cannot leave a stale, permanently locked release.
+    with path.open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+            handle.write(b"0")
+            handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _engine_identity(renderer: str) -> dict:
+    # Also works from a wheel (there may be no Git checkout). Include fonts,
+    # schemas and templates, which affect the candidate and its rendering.
+    package = Path(__file__).parent
+    files = sorted(p for p in package.rglob("*") if p.is_file()
+                   and "__pycache__" not in p.parts and p.suffix != ".pyc")
+    digest = hashlib.sha256()
+    for path in files:
+        digest.update(path.relative_to(package).as_posix().encode("utf-8"))
+        digest.update(bytes.fromhex(_file_hash(path)))
+    identity = {"renderer": renderer, "engine_sha256": digest.hexdigest()}
+    if renderer == "typst":
+        executable = shutil.which("typst")
+        if executable:
+            result = subprocess.run([executable, "--version"], capture_output=True,
+                                    text=True, check=False)
+            identity["renderer_version"] = result.stdout.strip()
+    return identity
+
+
+def _asset_snapshot(markdown: str, base_dir: Path) -> dict[Path, bytes]:
+    assets = {}
+    for line in markdown.splitlines():
+        image = IMAGE_RE.match(line.strip())
+        if image:
+            path = (base_dir / image.group("src")).resolve()
+            if path not in assets:
+                assets[path] = path.read_bytes()
+    return assets
+
+
+def _changed_inputs(inputs: list[dict], content_dir: Path) -> list[Finding]:
+    findings = []
+    for entry in inputs:
+        path = content_dir / entry["path"]
+        try:
+            current = _file_hash(path)
+        except OSError:
+            current = None
+        if current != entry["sha256"]:
+            findings.append(Finding("source-changed", "error",
+                                    f"input {entry['path']!r} changed during the build; rebuild from a stable snapshot"))
+    return findings
+
+
+def _complete_run(run_dir: Path, out_dir: Path, unit_id: str, record: dict) -> None:
+    """Publish the immutable run manifest, and keep the old friendly names.
+
+    `current.json` is the authoritative pointer: readers can open either
+    the previous or new immutable bundle throughout a publication. No
+    failed run changes that pointer or the friendly names.
+    """
+    _atomic_json(run_dir / "run.json", record)
+    pointer = {"run_id": record["run_id"], "status": record["status"],
+               "run": (run_dir / "run.json").relative_to(out_dir).as_posix()}
+    with _publication_lock(out_dir / f".{unit_id}.publish.lock"):
+        if record["status"] == "verified":
+            for name in (f"{unit_id}.pdf", f"{unit_id}.audit.json", f"{unit_id}.typ"):
+                source = run_dir / name
+                if source.is_file():
+                    _atomic_copy(source, out_dir / name)
+                elif name.endswith(".typ"):
+                    (out_dir / name).unlink(missing_ok=True)
+            _atomic_json(out_dir / f"{unit_id}.current.json", pointer)
+        _atomic_json(out_dir / f"{unit_id}.last-attempt.json", pointer)
 
 
 def build_unit(
@@ -93,9 +227,10 @@ def build_unit(
     reports both as clean one-line failures.
 
     Returns (exit_code, findings, pdf_path). `pdf_path` is None when the
-    build stopped before rendering (an error-severity finding surfaced by
-    the pre-render verification). `exit_code` is 0 unless at least one
-    finding is `error` severity -- warnings never fail a build.
+    build fails verification. For a successful build it points to the
+    immutable run bundle; `<unit>.pdf` remains a convenience copy, and
+    `<unit>.current.json` identifies the authoritative bundle. A failed
+    build retains its diagnostic bundle without replacing a successful one.
     """
     if renderer not in RENDERERS:
         raise ValueError(f"unknown renderer {renderer!r}; choose from {', '.join(RENDERERS)}")
@@ -116,90 +251,129 @@ def build_unit(
     # instead. Restructuring to learn the id earlier would mean parsing the
     # manifest ahead of validating it, which defeats the point of validating.
     with stage("load", unit_path.stem, log_path=timing_log, run_id=run_id):
-        unit = load_unit(unit_path)
+        unit_source = unit_path.read_bytes()
+        unit = _parse_unit(unit_source)
     unit_id = unit["id"]
 
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # run_id is caller metadata; generate our own safe, collision-resistant
+    # directory name even when two invocations deliberately reuse run_id.
+    run_dir = out_dir / "runs" / unit_id / uuid.uuid4().hex
+    run_dir.mkdir(parents=True)
+    record = {
+        "unit": unit_id, "run_id": run_id, "status": "started",
+        "started": datetime.now(timezone.utc).isoformat(), "kdp": kdp,
+        "engine": _engine_identity(renderer),
+        "inputs": [{"path": unit_path.name, "kind": "manifest",
+                    "sha256": _sha256(unit_source)}],
+    }
+    _atomic_json(run_dir / "run.json", record)
     findings: list[Finding] = []
     components: dict[str, str] = {}
     pieces: list[str] = []
-    cases: list[tuple[dict, str]] = []  # (spec, raw) pairs, verified separately below
+    cases: list[tuple[dict, str, AssembleResult]] = []
     audits: list[dict] = []
+    assets: dict[Path, bytes] = {}
+    markdown_path = run_dir / f"{unit_id}.md"
+    audit_path = run_dir / f"{unit_id}.audit.json"
+    out_path = run_dir / f"{unit_id}.pdf"
 
-    with stage("assemble", unit_id, log_path=timing_log, run_id=run_id):
-        for component in unit["components"]:
-            path = component["path"]
-            try:
-                if component["kind"] == "case":
-                    spec = load_spec(content_dir / path)
-                    raw = (content_dir / component["raw"]).read_text()
-                    result = assemble(spec, raw)
-                    text = result.markdown
-                    cases.append((spec, raw))
-                    audits.append(
-                        {"component": path, "case_id": spec.get("id"), **result.audit}
-                    )
-                else:
-                    text = (content_dir / path).read_text()
-            except OSError as exc:
-                # Missing or unreadable component files are the most likely
-                # real-world failure (content not yet written) and must not
-                # abort the whole build on the first one -- every component
-                # is attempted, and each unreadable one becomes a Finding
-                # like any other defect. Anything else (a malformed spec, a
-                # bad anchor) is still a genuinely unexpected error and
-                # propagates.
-                findings.append(
-                    Finding(
-                        "component-read", "error",
-                        f"component {path!r} could not be read: {exc}",
-                    )
-                )
-                continue
-            components[path] = text
-            pieces.append(text)
+    def finish(status: str) -> None:
+        record["status"] = status
+        record["finished"] = datetime.now(timezone.utc).isoformat()
+        record["findings"] = [f._asdict() for f in findings]
+        record["artifacts"] = {
+            path.name: {"sha256": _file_hash(path), "bytes": path.stat().st_size}
+            for path in run_dir.iterdir() if path.is_file() and path.name != "run.json"
+        }
+        _complete_run(run_dir, out_dir, unit_id, record)
 
-        markdown = "\n\n".join(p.strip() for p in pieces if p.strip())
+    def read_source(name: str, kind: str) -> bytes:
+        data = (content_dir / name).read_bytes()
+        record["inputs"].append({"path": name, "kind": kind,
+                                 "sha256": _sha256(data)})
+        return data
 
-    # Persist the assembly audit beside the PDF. It records what each case
-    # kept, omitted, inserted -- and, critically, every `fixes` rewrite
-    # applied to the raw text. That record used to be computed and thrown
-    # away, which made the one unbounded rewrite channel in a spec leave no
-    # trace after the run. Written before the error gate below, so an
-    # aborted build still leaves the record an operator needs to debug it.
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    audit_path = out_dir / f"{unit_id}.audit.json"
-    audit_path.write_text(
-        json.dumps(
-            {"unit": unit_id, "run_id": run_id, "cases": audits}, indent=2
-        )
-    )
+    try:
+        with stage("assemble", unit_id, log_path=timing_log, run_id=run_id):
+            for component in unit["components"]:
+                path = component["path"]
+                try:
+                    if component["kind"] == "case":
+                        spec_source = read_source(path, "spec")
+                        spec = json.loads(spec_source)
+                        validate_spec(spec)
+                        raw_source = read_source(component["raw"], "raw")
+                        raw = raw_source.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+                        result = assemble(spec, raw)
+                        text = result.markdown
+                        cases.append((spec, raw, result))
+                        audits.append({"component": path, "case_id": spec.get("id"),
+                                       **result.audit,
+                                       "raw_file_sha256": _sha256(raw_source),
+                                       "spec_file_sha256": _sha256(spec_source),
+                                       "candidate_sha256": _sha256(text.encode("utf-8"))})
+                    else:
+                        text = read_source(path, component["kind"]).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+                except OSError as exc:
+                    findings.append(Finding("component-read", "error",
+                                            f"component {path!r} could not be read: {exc}"))
+                    continue
+                components[path] = text
+                pieces.append(text)
+            markdown = "\n\n".join(p.strip() for p in pieces if p.strip())
+            markdown_path.write_text(markdown, encoding="utf-8")
+            record["candidate_sha256"] = _sha256(markdown.encode("utf-8"))
+            _atomic_json(audit_path, {"unit": unit_id, "run_id": run_id,
+                                      "candidate_sha256": record["candidate_sha256"],
+                                      "cases": audits})
 
-    with stage("verify", unit_id, log_path=timing_log, run_id=run_id):
-        for spec, raw in cases:
-            findings.extend(verify_case(spec, raw))
-        findings.extend(verify_unit(unit, components))
-        findings.extend(verify_figures(components, content_dir))
+        with stage("verify", unit_id, log_path=timing_log, run_id=run_id):
+            for spec, raw, result in cases:
+                findings.extend(verify_case(spec, raw, candidate=result))
+            findings.extend(verify_unit(unit, components))
+            findings.extend(verify_figures(components, content_dir))
+            if not any(f.severity == "error" for f in findings):
+                assets = _asset_snapshot(markdown, content_dir)
+                for path, data in assets.items():
+                    record["inputs"].append({"path": os.path.relpath(path, content_dir),
+                                             "kind": "figure", "sha256": _sha256(data)})
 
-    if any(f.severity == "error" for f in findings):
-        return 1, findings, None
+        if any(f.severity == "error" for f in findings):
+            finish("failed")
+            return 1, findings, None
 
-    out_path = Path(out_dir) / f"{unit_id}.pdf"
-    with stage("render", unit_id, log_path=timing_log, run_id=run_id):
-        if renderer == "typst":
-            from casebook.typst.render import render_typst_pdf
-            typst_warnings: list[str] = []
-            render_typst_pdf(markdown, out_path, unit["title"], unit["version"],
-                             base_dir=content_dir, kdp=kdp, warnings=typst_warnings)
-            findings.extend(
-                Finding("typst-warning", "warning", w) for w in typst_warnings
-            )
-        else:
-            render_pdf(markdown, out_path, unit["title"], unit["version"],
-                       base_dir=content_dir)
+        with stage("render", unit_id, log_path=timing_log, run_id=run_id):
+            if renderer == "typst":
+                from casebook.typst.render import render_typst_pdf
+                typst_warnings: list[str] = []
+                render_typst_pdf(markdown, out_path, unit["title"], unit["version"],
+                                 base_dir=content_dir, kdp=kdp, warnings=typst_warnings,
+                                 asset_bytes=assets, strip_kdp=False)
+                findings.extend(Finding("typst-warning", "warning", warning)
+                                for warning in typst_warnings)
+            else:
+                render_pdf(markdown, out_path, unit["title"], unit["version"],
+                           base_dir=content_dir)
 
-    with stage("verify_pdf", unit_id, log_path=timing_log, run_id=run_id):
-        findings.extend(verify_pdf(out_path, markdown, renderer=renderer))
+        with stage("verify_pdf", unit_id, log_path=timing_log, run_id=run_id):
+            findings.extend(verify_pdf(out_path, markdown, renderer=renderer,
+                                       base_dir=content_dir, asset_bytes=assets))
+            if kdp and not any(f.severity == "error" for f in findings):
+                # Verify live note links before removing them for print, then
+                # recheck the actual stripped artifact that will be delivered.
+                from casebook.typst.render import strip_for_kdp
+                strip_for_kdp(out_path)
+                findings.extend(verify_pdf(out_path, markdown, renderer=renderer,
+                                           base_dir=content_dir, asset_bytes=assets))
 
-    exit_code = 1 if any(f.severity == "error" for f in findings) else 0
-    return exit_code, findings, out_path
+        findings.extend(_changed_inputs(record["inputs"], content_dir))
+        if any(f.severity == "error" for f in findings):
+            finish("failed")
+            return 1, findings, None
+        finish("verified")
+        return 0, findings, out_path
+    except Exception as exc:
+        record["exception"] = f"{type(exc).__name__}: {exc}"
+        finish("failed")
+        raise

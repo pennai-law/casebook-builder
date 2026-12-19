@@ -98,6 +98,7 @@ def test_wheel_contains_the_schemas_and_the_fonts_and_their_licence(wheel):
     names = set(zipfile.ZipFile(wheel).namelist())
     assert "casebook/schemas/case-spec.schema.json" in names
     assert "casebook/schemas/unit.schema.json" in names
+    assert "casebook/typst/book.typ" in names
     for face in ("regular", "bold", "italic", "bolditalic"):
         for ext in ("afm", "pfb"):
             assert f"casebook/fonts/texgyretermes-{face}.{ext}" in names
@@ -137,3 +138,4 @@ def test_a_build_runs_from_an_installed_wheel(wheel, tmp_path):
     pdf = content / "build" / "part00.pdf"
     assert pdf.exists() and pdf.stat().st_size > 1000
     assert (content / "build" / "part00.audit.json").exists()
+    assert (content / "build" / "part00.current.json").exists()

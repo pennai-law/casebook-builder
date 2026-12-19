@@ -46,12 +46,7 @@ def _print_stage_table(summary: dict, note: bool = False) -> None:
             f"{stats['seconds']}s total, {stats['mean_seconds']}s mean{failure_note}"
         )
     if note and "verify" in summary:
-        # verify_case re-runs assemble() internally (independent provenance
-        # check, per spec) -- the 'verify' row above bills that second
-        # assembly pass to verify, not to 'assemble'. Noted so Phase B's
-        # rates are read correctly rather than over-attributing cost to
-        # verification.
-        print("  note: 'verify' includes a second internal assemble pass per case (for provenance independence)")
+        print("  note: 'verify' checks the assembly candidate before rendering")
 
 
 def _print_timing_summary(timing_log: Path, run_id: str) -> None:
@@ -111,7 +106,7 @@ def _run_build(args: list[str]) -> int:
     if pdf_path is not None:
         print(f"built {pdf_path.resolve()}")
     else:
-        print("build stopped before rendering (see errors above)")
+        print("build failed verification (see errors and the last-attempt manifest)")
 
     _print_timing_summary(timing_log, run_id)
 

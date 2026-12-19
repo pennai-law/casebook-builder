@@ -308,7 +308,7 @@ def test_out_dir_outside_content_gets_no_template(unit_pdf):
     assert sorted(p.name for p in out_dir.iterdir()) == ["part04.pdf", "part04.typ"]
 
 
-def test_build_dir_under_content_root(tmp_path):
+def test_private_build_does_not_write_to_content_root(tmp_path):
     content = tmp_path / "casebook"
     _png(content / "figures" / "knob.png")
     (content / "units").mkdir()
@@ -316,8 +316,8 @@ def test_build_dir_under_content_root(tmp_path):
     render_typst_pdf(unit_markdown(), out_dir / "part04.pdf",
                      title="Part 4 — Nonobviousness", version="v9",
                      base_dir=content / "units")
-    build = content / ".typst-build" / "part04"
-    assert (build / "book.typ").is_file() and (build / "part04.typ").is_file()
+    assert not (content / ".typst-build").exists()
+    assert (out_dir / "part04.typ").is_file()
     assert not (out_dir / "book.typ").exists()
 
 
@@ -710,3 +710,42 @@ def test_subdivision_heads_styled_by_kind(tmp_path):
         assert i_line[1] - prev[3] >= 8, (prev[4][:20], prev[3], i_line[1])
         # each head stays with the paragraph after it
         assert lines.index(a_line) + 1 < len(lines)
+
+
+def test_same_stem_concurrent_render_has_private_source(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from casebook.typst import render
+
+    entered = Event()
+    release = Event()
+    sources = []
+    compile_pdf = render.compile_typst
+
+    def controlled_compile(source, out_pdf, root):
+        sources.append(source)
+        if "VERSION-A" in source.read_text():
+            entered.set()
+            assert release.wait(20)
+        return compile_pdf(source, out_pdf, root)
+
+    monkeypatch.setattr(render, "compile_typst", controlled_compile)
+    body = "The court affirmed the judgment."
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(render.render_typst_pdf, body, tmp_path / "a" / "unit.pdf",
+                        "Unit", "VERSION-A", base_dir=tmp_path)
+        try:
+            assert entered.wait(20)
+            b = pool.submit(render.render_typst_pdf, body, tmp_path / "b" / "unit.pdf",
+                            "Unit", "VERSION-B", base_dir=tmp_path)
+            b_pdf = b.result(timeout=20)
+        finally:
+            release.set()
+        a_pdf = a.result(timeout=20)
+    assert len(set(sources)) == 2
+    with pymupdf.open(a_pdf) as doc:
+        assert "VERSION-A" in doc[0].get_text()
+        assert "VERSION-B" not in doc[0].get_text()
+    with pymupdf.open(b_pdf) as doc:
+        assert "VERSION-B" in doc[0].get_text()
+        assert "VERSION-A" not in doc[0].get_text()

@@ -33,10 +33,19 @@ Two subcommands are implemented:
 
 - `casebook build <manifest.yaml>` runs a unit end to end — load and
   validate the manifest, assemble each case from its spec and raw text,
-  verify, render the PDF, then verify the rendered PDF for content loss.
-  It writes the PDF, an assembly audit (`<unit>.audit.json`) and a timing
-  log beside the manifest (override with `--out`), prints every finding,
-  and exits non-zero if any finding is error severity.
+  verify the exact assembly candidate, render it, then verify the PDF.
+  It writes a run bundle under `build/runs/<unit>/<run>/` beside the
+  manifest (override the output directory with `--out`). Each bundle
+  records its input and candidate hashes, assembled Markdown, assembly
+  audit, findings and produced artifacts. After successful verification,
+  `<unit>.current.json` atomically selects the verified bundle and
+  `<unit>.pdf` / `<unit>.audit.json` are updated as convenience copies.
+  `<unit>.last-attempt.json` identifies the most recent completed attempt,
+  including failures. A failed build leaves the previous verified bundle
+  and convenience copies intact. The timing log remains in the output
+  directory. The command prints its findings and exits non-zero if any
+  finding is error severity. Typst compiles with a private temporary root
+  and immutable copies of the referenced figure assets.
   The page-setting back end is Typst by default (the KDP-ready book; needs
   `typst` 0.15.1 or newer on PATH, `brew install typst`). `--renderer
   reportlab` selects the legacy ReportLab back end, kept for one release.

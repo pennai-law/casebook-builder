@@ -3,9 +3,9 @@
 The markdown goes through `convert.markdown_to_typst`, is wrapped in the
 a commercial casebook-style book template (`book.typ`) and is compiled with
 `toolchain.compile_typst` against the content root (`compile_root`). The
-generated source and a copy of the template are written to
-`<root>/.typst-build/<stem>/`; the PDF goes to the requested path, with a
-read-only debug copy of the source beside it as `<out>.typ`.
+source and template are written in a private temporary root containing
+only the image assets used by this build. The PDF and a debug copy of the
+source go to the requested path.
 """
 from __future__ import annotations
 
@@ -93,6 +93,9 @@ def render_typst_pdf(
     base_dir: Path | None = None,
     kdp: bool = False,
     warnings: list[str] | None = None,
+    *,
+    asset_bytes: dict[Path, bytes] | None = None,
+    strip_kdp: bool = True,
 ) -> Path:
     """Render assembled markdown to a part PDF; same contract as
     `render.render_pdf`, plus `kdp`.
@@ -107,29 +110,36 @@ def render_typst_pdf(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     base_dir = Path(base_dir).resolve() if base_dir is not None else Path.cwd()
 
-    # The generated source and the template copy live in a build directory
-    # under the content root, which is what Typst compiles against; the PDF
-    # goes wherever it was asked for.
+    # Generate root-relative references from the original content paths,
+    # then compile against a private root containing their immutable copies.
+    # Even simultaneous builds of the same unit never share generated files.
     root = compile_root(markdown, base_dir)
     body = markdown_to_typst(markdown, base_dir, root=root)
-    build = root / BUILD_DIR / out_path.stem
-    build.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(BOOK_TEMPLATE, build / BOOK_TEMPLATE.name)
+    figures = _figure_paths(markdown, base_dir)
     draft = "none" if kdp else tstr(f"Draft \u00b7 {title} \u00b7 {version}")
-    source = build / f"{out_path.stem}.typ"
-    source.write_text(
-        f'#import "{BOOK_TEMPLATE.name}": *\n'
-        f"#show: book.with(part-title: {tstr(running_part_title(title))}, "
-        f"draft: {draft})\n\n" + body,
-        encoding="utf-8",
-    )
-    typst_warnings = compile_typst(source, out_path, root)
-    if warnings is not None:
-        warnings.extend(typst_warnings)
-    # A debug copy beside the PDF (it imports the template from the build
-    # directory, so it is for reading, not compiling).
-    if source.resolve() != out_path.with_suffix(".typ"):
+    with tempfile.TemporaryDirectory(prefix="casebook-typst-") as temporary:
+        private_root = Path(temporary)
+        build = private_root / BUILD_DIR
+        build.mkdir()
+        for figure in dict.fromkeys(figures):
+            target = private_root / figure.relative_to(root)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(asset_bytes[figure] if asset_bytes is not None
+                               else figure.read_bytes())
+        shutil.copyfile(BOOK_TEMPLATE, build / BOOK_TEMPLATE.name)
+        source = build / f"{out_path.stem}.typ"
+        source.write_text(
+            f'#import "{BOOK_TEMPLATE.name}": *\n'
+            f"#show: book.with(part-title: {tstr(running_part_title(title))}, "
+            f"draft: {draft})\n\n" + body,
+            encoding="utf-8",
+        )
+        typst_warnings = compile_typst(source, out_path, private_root)
+        if warnings is not None:
+            warnings.extend(typst_warnings)
+        # The debug source records the exact generated text. Its template
+        # lives in the installed engine and its assets belong to this run.
         shutil.copyfile(source, out_path.with_suffix(".typ"))
-    if kdp:
+    if kdp and strip_kdp:
         strip_for_kdp(out_path)
     return out_path

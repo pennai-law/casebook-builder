@@ -17,6 +17,7 @@ packages = ["casebook", "casebook.typst"]
 # on disk -- tests/test_packaging.py builds a real wheel to close that.
 [tool.setuptools.package-data]
 casebook = ["schemas/*.json", "fonts/*"]
+"casebook.typst" = ["book.typ"]
 
 [build-system]
 requires = ["setuptools>=68"]
