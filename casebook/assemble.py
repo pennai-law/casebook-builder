@@ -181,25 +181,41 @@ _FN_DEFINITION_RE = re.compile(r"(?m)^\[\^?(\d+|\*)\]:?[ \t]")
 _FN_MARKER_RE = re.compile(r"\[\^?(\d+|\*)\](?!\()")
 
 
-def starts_footnote_block(text: str) -> bool:
-    """True if a kept piece opens with a footnote definition -- the start of
-    the case's footnote block (or a later note within it). No omission
-    marker is printed before one: notes are cut silently (rule 20)."""
-    return bool(_FN_DEFINITION_RE.match(text))
+def source_footnote_labels(text: str) -> set[str]:
+    """Labels of the footnotes a source text defines: every line that
+    starts with "[n] ", "[^n]: " or "[*] ". Run on the (fixed) raw opinion,
+    this is the set of real footnotes; a bracketed number the source never
+    defines -- a court's alteration ("the [26] working examples"), a
+    treatise subsection ("\u00a7 7.03[1]"), a claim-element label -- is
+    opinion text, not a footnote marker."""
+    return {m.group(1) for m in _FN_DEFINITION_RE.finditer(text)}
 
 
-def strip_orphan_footnote_markers(markdown: str) -> tuple[str, list[str]]:
-    """Remove footnote markers whose definition the case did not keep.
+def starts_footnote_block(text: str, source_labels: set[str]) -> bool:
+    """True if a kept piece opens with the definition of a footnote the
+    source defines -- the start of the case's footnote block (or a later
+    note within it). No omission marker is printed before one: notes are
+    cut silently (rule 20)."""
+    match = _FN_DEFINITION_RE.match(text)
+    return bool(match) and match.group(1) in source_labels
 
-    A marker `[n]`, `[^n]` or `[*]` survives only if the same case's
-    markdown retains a definition for its label: a line beginning `[n] `,
-    `[^n]: ` or `[*] `,
-    which is how a kept footnote stands after assembly (keep blocks copy
-    the raw definition paragraph; `_renumber_footnotes` has already applied
-    any renumbering to definitions and references alike). The two forms
-    share a label space -- a case uses one or the other. Definitions are
-    never touched. The marker is removed silently, with a space only where
-    it stood between two spaces or before punctuation.
+
+def strip_orphan_footnote_markers(
+    markdown: str, source_labels: set[str]
+) -> tuple[str, list[str]]:
+    """Remove the markers of footnotes the case cut (rule 20).
+
+    A marker `[n]`, `[^n]` or `[*]` is a cut footnote's marker only if its
+    label is in `source_labels` -- the footnotes the raw source defines
+    (`source_footnote_labels`, mapped through any renumbering) -- and the
+    case's markdown keeps no definition for it: a line beginning `[n] `,
+    `[^n]: ` or `[*] `, which is how a kept footnote stands after assembly
+    (keep blocks copy the raw definition paragraph; `_renumber_footnotes`
+    has already renamed definitions and references alike). Any other
+    bracketed number is opinion text and is never touched (rule 24), and
+    neither are definitions. The two forms share a label space -- a case
+    uses one or the other. The marker is removed silently, with a space
+    only where it stood between two spaces or before punctuation.
     """
     defined = {m.group(1) for m in _FN_DEFINITION_RE.finditer(markdown)}
     definition_starts = {m.start() for m in _FN_DEFINITION_RE.finditer(markdown)}
@@ -208,7 +224,8 @@ def strip_orphan_footnote_markers(markdown: str) -> tuple[str, list[str]]:
     last = 0
     for match in _FN_MARKER_RE.finditer(markdown):
         start, end = match.span()
-        if start in definition_starts or match.group(1) in defined:
+        label = match.group(1)
+        if start in definition_starts or label in defined or label not in source_labels:
             continue
         before = markdown[start - 1] if start > 0 else "\n"
         after = markdown[end] if end < len(markdown) else "\n"
@@ -469,6 +486,7 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
     validate_spec(spec)
     raw_chars = len(raw)
     working, fixes_applied = _apply_fixes(raw, spec.get("fixes", {}))
+    source_labels = source_footnote_labels(working)
 
     pieces: list[str] = []
     joins: list[str] = []  # joins[i] is the join before pieces[i + 1]: "para" or "inline"
@@ -530,7 +548,7 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
             end = _find(working, block["end"], start, "keep end") + len(block["end"])
             join = _join_for(start)
             text = working[start:end]
-            if starts_footnote_block(text):
+            if starts_footnote_block(text, source_labels):
                 drop_ellipsis()
             flush_ellipsis(join)
             _append(text, join)
@@ -615,7 +633,9 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
     # Last: anchors, fixes and figures above all resolve against raw text,
     # star markers included.
     markdown, audit["star_pages_removed"] = strip_star_pages(markdown)
-    markdown, audit["footnote_markers_removed"] = strip_orphan_footnote_markers(markdown)
+    markdown, audit["footnote_markers_removed"] = strip_orphan_footnote_markers(
+        markdown, {renamed_footnotes.get(label, label) for label in source_labels}
+    )
     markdown, audit["citations_removed"] = strip_citations(
         markdown, spec.get("strip_citations", [])
     )

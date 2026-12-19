@@ -15,6 +15,7 @@ from casebook.assemble import (
     _renumber_footnotes,
     assemble,
     figure_markdown,
+    source_footnote_labels,
     starts_footnote_block,
     strip_citations,
     strip_orphan_footnote_markers,
@@ -58,6 +59,7 @@ def _expected_markdown(spec: dict, raw: str) -> str:
     renumbering -- is re-derived here rather than delegated to assemble().
     """
     working, _ = _apply_fixes(raw, spec.get("fixes", {}))
+    source_labels = source_footnote_labels(working)
     pieces: list[str] = []
     joins: list[str] = []  # joins[i] is the join before pieces[i + 1]: "para" or "inline"
     renamed_footnotes: dict[str, str] = {}
@@ -100,7 +102,7 @@ def _expected_markdown(spec: dict, raw: str) -> str:
             start = _find(working, block["start"], cursor, "keep start")
             end = _find(working, block["end"], start, "keep end") + len(block["end"])
             join = _join_for(start)
-            if starts_footnote_block(working[start:end]):
+            if starts_footnote_block(working[start:end], source_labels):
                 pending_ellipsis = False  # no ellipsis before the notes
             flush_ellipsis(join)
             _append(working[start:end], join)
@@ -159,7 +161,9 @@ def _expected_markdown(spec: dict, raw: str) -> str:
     # Companion rule 20, in assemble()'s order: last, after every anchor and
     # figure has resolved against the raw text.
     markdown, _ = strip_star_pages(markdown)
-    markdown, _ = strip_orphan_footnote_markers(markdown)
+    markdown, _ = strip_orphan_footnote_markers(
+        markdown, {renamed_footnotes.get(label, label) for label in source_labels}
+    )
     markdown, _ = strip_citations(markdown, spec.get("strip_citations", []))
     return markdown
 

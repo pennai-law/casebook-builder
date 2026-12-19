@@ -776,3 +776,15 @@ def test_no_caption_warning_when_the_excerpt_starts_at_the_judge_line():
 def test_no_caption_warning_without_a_judge_line():
     spec = base_spec([{"type": "keep", "start": "No. 11.", "end": "United States."}])
     assert _lint(verify_case(spec, CAPTION_RAW), "caption-before-judge") == []
+
+
+# --- fix round 1: verify mirrors the source-defined-label rule --------------
+
+
+def test_verify_keeps_a_treatise_subsection_in_its_expectation():
+    import casebook.verify as v
+
+    raw = "Justice X delivered it. See 3 Chisum on Patents \u00a77.03[1], pp. 7-18.\n"
+    spec = base_spec([{"type": "keep", "start": "Justice X", "end": "pp. 7-18."}])
+    assert "\u00a77.03[1]" in v._expected_markdown(spec, raw)
+    assert verify_case(spec, raw) == []

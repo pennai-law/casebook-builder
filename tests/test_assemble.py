@@ -365,18 +365,18 @@ def test_orphan_marker_removed_kept_footnote_stays():
 
 def test_caret_form_orphan_marker_removed():
     text = "Held.[^1] More.[^2]\n\n[^1]: Kept."
-    assert strip_orphan_footnote_markers(text) == ("Held.[^1] More.\n\n[^1]: Kept.", ["[^2]"])
+    assert strip_orphan_footnote_markers(text, {"1", "2"}) == ("Held.[^1] More.\n\n[^1]: Kept.", ["[^2]"])
 
 
 def test_orphan_marker_spacing():
-    assert strip_orphan_footnote_markers("patent[14] involved")[0] == "patent involved"
-    assert strip_orphan_footnote_markers("a word [3] and")[0] == "a word and"
-    assert strip_orphan_footnote_markers("a word [3].")[0] == "a word."
+    assert strip_orphan_footnote_markers("patent[14] involved", {"14"})[0] == "patent involved"
+    assert strip_orphan_footnote_markers("a word [3] and", {"3"})[0] == "a word and"
+    assert strip_orphan_footnote_markers("a word [3].", {"3"})[0] == "a word."
 
 
 def test_markdown_link_label_is_not_a_footnote_marker():
     text = "see [1](https://example.com)"
-    assert strip_orphan_footnote_markers(text) == (text, [])
+    assert strip_orphan_footnote_markers(text, {"1"}) == (text, [])
 
 
 def test_audit_lists_removals():
@@ -394,19 +394,19 @@ def test_audit_lists_removals():
 
 def test_orphan_star_symbol_marker_removed():
     text = "Decided February 21, 1966.[*] The opinion follows."
-    assert strip_orphan_footnote_markers(text) == (
+    assert strip_orphan_footnote_markers(text, {"*"}) == (
         "Decided February 21, 1966. The opinion follows.", ["[*]"]
     )
 
 
 def test_star_symbol_marker_with_kept_definition_stays():
     text = "Decided 1966.[*] The opinion.\n\n[*] Together with No. 37."
-    assert strip_orphan_footnote_markers(text) == (text, [])
+    assert strip_orphan_footnote_markers(text, {"*"}) == (text, [])
 
 
 def test_star_symbol_definition_does_not_keep_numbered_markers():
     text = "Held.[*] More.[1]\n\n[*] Kept."
-    assert strip_orphan_footnote_markers(text)[0] == "Held.[*] More.\n\n[*] Kept."
+    assert strip_orphan_footnote_markers(text, {"*", "1"})[0] == "Held.[*] More.\n\n[*] Kept."
 
 
 # --- addendum: no ellipsis at the end, before a heading, or before notes ---
@@ -617,3 +617,58 @@ def test_record_sentence_at_line_start_takes_its_space_and_nothing_else():
     assert strip_citations(text, ["record"])[0] == (
         "The court agreed.\n\n    an indented claim line, J.A. 5."
     )
+
+
+# --- fix round 1: only a footnote the source defines is a cut footnote ------
+
+from casebook.assemble import source_footnote_labels
+
+
+def test_source_footnote_labels_reads_definition_lines_only():
+    raw = "Held.[1] See Chisum \u00a7 7.03[2].\n\n[1] A note.\n\n[^3]: Another.\n\n[*] Star note.\n"
+    assert source_footnote_labels(raw) == {"1", "3", "*"}
+
+
+@pytest.mark.parametrize("kept", [
+    # The Court's bracketed alteration inside a quotation (Amgen).
+    "beyond the narrow scope of the [26] working examples",
+    # Treatise subsections (Amgen, Griffith).
+    "3 Chisum on Patents \u00a77.03[1], pp. 7\u201318",
+    "D. Chisum, Patents \u00a7 10.07[2] at 10-122",
+    # A claim-element label.
+    "a method comprising: [1] heating the mixture",
+])
+def test_bracketed_numbers_in_a_case_without_footnotes_survive(kept):
+    raw = f"Justice X delivered it. {kept} and more.\n"
+    spec = spec_with([{"type": "keep", "start": "Justice X", "end": "and more."}])
+    out = assemble(spec, raw)
+    assert kept in out.markdown
+    assert out.audit["footnote_markers_removed"] == []
+
+
+def test_bracketed_number_without_a_source_definition_survives_beside_cut_footnotes():
+    raw = (
+        "Held.[4] See Chisum \u00a7 7.03[1] and more.[5]\n\n"
+        "[4] Kept note.\n\n[5] Cut note.\n"
+    )
+    spec = spec_with([
+        {"type": "keep", "start": "Held.", "end": "more.[5]"},
+        {"type": "keep", "start": "[4] Kept", "end": "note."},
+    ])
+    out = assemble(spec, raw)
+    assert out.markdown == "Held.[4] See Chisum \u00a7 7.03[1] and more.\n\n[4] Kept note."
+    assert out.audit["footnote_markers_removed"] == ["[5]"]
+
+
+def test_ellipsis_survives_before_a_keep_that_only_looks_like_a_note():
+    # The keep opens with "[1] " but the source never defines a footnote 1
+    # (the "[1]" sits mid-line, as a claim-element label), so this is not
+    # the footnote block and the omission keeps its ellipsis.
+    raw = "First.\n\nOmitted.\n\nThe claim reads: [1] heating the mixture.\n"
+    spec = spec_with([
+        {"type": "keep", "start": "First.", "end": "First."},
+        {"type": "omit", "start": "Omitted.", "end": "Omitted.", "notice": "ellipsis"},
+        {"type": "keep", "start": "[1] heating", "end": "mixture."},
+    ])
+    out = assemble(spec, raw)
+    assert out.markdown == "First.\n\n. . .\n\n[1] heating the mixture."
