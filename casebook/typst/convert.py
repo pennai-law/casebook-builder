@@ -4,10 +4,11 @@ The converter maps structure and escapes characters. It never changes the
 words: every edit to printed text belongs in the source or in `assemble`.
 The only character substitutions are the ones Typst's own markup would get
 wrong or that the brief fixes by rule: an apostrophe before a digit is set as
-U+2019 (Typst's smart quotes would open a quote), a quote after a digit as
-U+2019 or U+201D (Typst would set a prime), a TeX-style opening
-backtick is set as U+2018, and the space after "§" becomes Typst's
-non-breaking `~`.
+U+2019 (Typst's smart quotes would open a quote), an apostrophe between a
+digit and a letter as U+2019 (Typst would set a prime; any other quote after
+a digit is escaped and prints straight), TeX double quotes as U+201C/U+201D,
+a TeX-style opening backtick as U+2018, and the space after "§" becomes
+Typst's non-breaking `~`.
 
 Escaping approach
 -----------------
@@ -63,20 +64,25 @@ _ALWAYS = set("\\#$*_`<>@[]~/=-+")
 _APOS_DIGIT_RE = re.compile(r"(^|[\s(\[\u201c\"\u2014\u2013])'(?=\d)")
 _SECTION_RE = re.compile(r"(§§?) ")
 # After a digit Typst's smart quotes set ' and " as primes (U+2032, U+2033),
-# which Baskervville lacks; a quote there is always an apostrophe or a
-# closing quote ("the 1970's", '"Sample 11"').
-_QUOTE_AFTER_DIGIT = {"'": "\u2019", '"': "\u201d"}
+# which Baskervville lacks. Digit + apostrophe + letter ("the 1970's") is an
+# apostrophe and is set as U+2019. Any other quote after a digit (an inch or
+# foot mark, 5" or 10'; a closing quote) is escaped so it prints straight,
+# exactly as the source has it.
 
 
 def escape(text: str) -> str:
     """Typst markup that prints `text` literally (see the module docstring)."""
     text = _APOS_DIGIT_RE.sub("\\1\u2019", text)
-    text = re.sub(r"(?<=\d)['\"]", lambda m: _QUOTE_AFTER_DIGIT[m.group(0)], text)
     out: list[str] = []
     n = len(text)
     for i, ch in enumerate(text):
         if ch in _ALWAYS:
             out.append("\\" + ch)
+        elif ch in "'\"" and i > 0 and text[i - 1].isdigit():
+            if ch == "'" and i + 1 < n and text[i + 1].isalpha():
+                out.append("\u2019")
+            else:
+                out.append("\\" + ch)
         elif ch == "." and (
             (i > 0 and (text[i - 1].isdigit() or text[i - 1] == "."))
             or (i + 1 < n and text[i + 1] == ".")
@@ -114,7 +120,8 @@ _TOKEN_RE = re.compile(r"\x00(\d+)\x00")
 
 
 def _quotes_and_code(raw: str, keep) -> str:
-    """Backticks: a TeX-style opening quote (`x') becomes U+2018 and its
+    """Backticks: TeX double quotes (``x'') become U+201C/U+201D; a
+    TeX-style opening quote (`x') becomes U+2018 and its
     closing apostrophe U+2019; a `code span` becomes #raw; a lone backtick
     becomes U+2018."""
     out: list[str] = []
@@ -124,6 +131,15 @@ def _quotes_and_code(raw: str, keep) -> str:
         if ch != "`":
             out.append(ch)
             i += 1
+            continue
+        if raw.startswith("``", i):
+            close = raw.find("''", i + 2)
+            if close >= 0:
+                out.append("\u201c" + raw[i + 2:close] + "\u201d")
+                i = close + 2
+            else:
+                out.append("\u201c")
+                i += 2
             continue
         nxt_tick = raw.find("`", i + 1)
         nxt_apos = raw.find("'", i + 1)
@@ -171,9 +187,11 @@ class _Inline:
             return _TOKEN.format(len(stash) - 1)
 
         text = _LINK_RE.sub(lambda m: keep(self(m.group(1))), raw)
-        for marker, call in self.footnotes.items():
-            if marker in text:
-                text = text.replace(marker, keep(call), 1)
+        # A footnote is consumed at its marker's first occurrence in the
+        # scope (the dict is shared by every line of the scope); later
+        # occurrences of the same bracket stay literal text.
+        for marker in [m for m in self.footnotes if m in text]:
+            text = text.replace(marker, keep(self.footnotes.pop(marker)), 1)
 
         def md_ref(m: re.Match) -> str:
             label = m.group(1).rsplit("-", 1)[-1]
@@ -496,7 +514,8 @@ class _Converter:
                     out.append("#notes-head()")
                 else:
                     out.append(f"#subhead({level}, [{self._inline(text, i)}])")
-                case_scope = False
+                # An opinion subhead does not end the case: case scope ends
+                # only at the next level-1 or level-2 heading.
                 i += 1
                 continue
 
@@ -515,6 +534,15 @@ class _Converter:
                     body_cells = ", ".join(cell(c) for r in rows[1:] for c in r)
                     out.append(f"#table(columns: {ncols}, table.header({head})"
                                + (f", {body_cells})" if body_cells else ")"))
+                continue
+
+            if case_scope and (_is_bullet(s) or NUMBERED_RE.match(s)):
+                # Inside an opinion a line opening "1." or "- " is prose (a
+                # claim, a numbered subdivision, a quoted list) and prints
+                # literally; a role fence gives it structure.
+                self._note_fallthrough(i, "numbered or bulleted line in a case (role?)", s)
+                out.append(self._inline(s, i))
+                i += 1
                 continue
 
             if _is_bullet(s):
@@ -539,9 +567,6 @@ class _Converter:
                 items = []
                 while i < len(lines) and NUMBERED_RE.match(lines[i].strip()):
                     num, item = NUMBERED_RE.match(lines[i].strip()).groups()
-                    if case_scope:
-                        self._note_fallthrough(i, "numbered line in a case (role?)",
-                                               lines[i].strip())
                     items.append(f"enum.item({int(num)})[{self._lead_in(item, i)}]")
                     i += 1
                 out.append(f"#enum({', '.join(items)})")

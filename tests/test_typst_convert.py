@@ -331,16 +331,58 @@ def test_converted_document_round_trips(tmp_path):
 
 
 def test_line_start_enum_markers_literal(tmp_path):
+    """Inside an opinion (case scope), a line starting "1." or "- " is
+    prose and prints literally, also under an opinion subhead."""
+    md = ("## A v. B, 1 U.S. 1 (1900)\n\n"
+          "JUSTICE CLARK delivered the opinion of the Court.\n\n"
+          "1. The court below erred.\n"
+          "- item in the opinion\n\n"
+          "### Discussion\n\n"
+          "2. The court again.\n"
+          "- another item")
+    typ = conv(md)
+    assert "#enum" not in typ and "#list" not in typ
+    body = typ[typ.index("1\\. The court"):]
+    body = body.replace("#subhead(3, [Discussion])", "Discussion")
+    got = _flat(_compile_text(tmp_path, body))
+    assert got == ("1. The court below erred. - item in the opinion Discussion "
+                   "2. The court again. - another item")
+
+
+def test_case_scope_ends_at_non_case_heading():
+    md = ("## A v. B, 1 U.S. 1 (1900)\n\nOpinion.\n\n"
+          "## Notes on the case\n\n1. A question.\n- A point.")
+    typ = conv(md)
+    assert "#enum(enum.item(1)[A question.])" in typ
+    assert "#list([A point.])" in typ
+
+
+def test_fence_bodies_keep_line_start_markers_literal(tmp_path):
     md = (":::statute Label\n1. The court\n\n- item\n:::\n\n"
           "::: claim\n1. The court\n- item\n:::")
     typ = conv(md)
     assert "#enum" not in typ and "#list" not in typ
-    # compile the fence bodies by stripping the template calls
-    inner = re.findall(r"\[(1\\\. The court.*?)\]\)", typ, re.S)
-    assert inner
+    inner = re.findall(r"\[\n?(1\\\. The court.*?)\n?\]\)", typ, re.S)
+    assert len(inner) == 2
     for i, chunk in enumerate(inner):
         got = _flat(_compile_text(tmp_path, chunk, name=f"c{i}"))
         assert got == "1. The court - item"
+
+
+def test_footnote_marker_consumed_once():
+    """A recurring [4] gets one footnote; later occurrences stay literal."""
+    md = ("## A v. B, 1 U.S. 1 (1900)\n\nFirst.[4] Again [4] here.\n\n"
+          "Later see [4].\n\n[4] The note.")
+    typ = conv(md)
+    assert typ.count("#footnote(") == 1
+    assert "Again \\[4\\] here" in typ
+    assert "Later see \\[4\\]." in typ
+
+
+def test_tex_double_quotes():
+    out = conv("He said ``plainly'' and left.")
+    assert "\u201cplainly\u201d" in out
+    assert "#raw" not in out
 
 
 def test_section_sign_nbsp():
@@ -382,8 +424,15 @@ def test_footnote_call_compiles_with_original_number(tmp_path):
 
 def test_quote_after_digit_is_not_a_prime(tmp_path):
     """Typst's smart quotes set a quote after a digit as a prime (U+2032,
-    U+2033), which Baskervville lacks; found in Part 4 ("1970's")."""
+    U+2033), which Baskervville lacks; found in Part 4 ("1970's").
+    Digit + apostrophe + letter is an apostrophe (U+2019). Any other quote
+    after a digit (an inch or foot mark, a closing quote) is escaped and
+    prints straight, as the source has it."""
     assert escape("the 1970's and A11's") == "the 1970\u2019s and A11\u2019s"
-    assert escape('called "1966"') == 'called "1966\u201d'
-    got = _compile_text(tmp_path, escape("in the 1970's, \"Sample 11\" said"))
+    assert escape("a 5\" pipe, a 10' pole") == "a 5\\\" pipe, a 10\\' pole"
+    assert escape('called "1966".') == 'called "1966\\".'
+    got = _flat(_compile_text(
+        tmp_path, escape("in the 1970's, a 5\" pipe and a 10' pole; \"Sample 11\"")))
     assert "\u2032" not in got and "\u2033" not in got
+    assert got.startswith("in the 1970\u2019s, a 5\" pipe and a 10' pole;")
+    assert got.endswith("Sample 11\"")
