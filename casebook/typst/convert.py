@@ -45,7 +45,7 @@ Typst built-ins it can style with set and show rules:
 
     #part-opener(num, title)  #section(num, title)  #subhead(level, title)
     #case-caption(name, cite) #judge(markup)        #statute(label, body)
-    #blockquote(body)         #claim(..items)       #subdivision(text)
+    #blockquote(body)         #claim(..items)       #subdivision(kind, text)
     #disposition(text)        #notes-head()         #note(num, lead, body)
     #fig(src, width, caption, credit, alt)          #ellipsis()
     #figs((src, width, caption, credit, alt), ...)  (consecutive figures)
@@ -53,7 +53,8 @@ Typst built-ins it can style with set and show rules:
     built-ins: #table, #list, #enum, #footnote, #raw, #smallcaps, #strong,
                #emph, #super, #line, #pagebreak
 
-A claim becomes #claim((num, preamble), (label, element), ...): the
+A claim becomes #claim((num: n, pre: preamble), (label, element), ...),
+with a new preamble for each further numbered claim in the span: the
 preamble's leading number and each element's leading label ("(A)", "a.",
 "[ii]") are split off, unchanged, so the template can hang them; `none`
 where there is none. A legacy `:::claim label` fence puts the label first as
@@ -394,10 +395,38 @@ def _fence_blocks(body: list[str]) -> list[str]:
 # labels are split off only so the template can hang them; they print as
 # written.
 _CLAIM_NUM_RE = re.compile(r"^(\d{1,3}\.)\s+(\S.*)$")
+# After the preamble, a numbered paragraph whose text starts with a capital
+# ("8. The device of claim 7 ...") is the next claim, not an element.
+_CLAIM_NEXT_RE = re.compile(r"^(\d{1,3}\.)\s+([A-Z].*)$")
+_ROMAN_LO = r"(?=[ivx])x{0,3}(?:ix|iv|v?i{0,3})"
+_ROMAN_UP = r"(?=[IVX])X{0,3}(?:IX|IV|V?I{0,3})"
 _CLAIM_LABEL_RE = re.compile(
-    r"^(\((?:[A-Za-z]{1,2}|\d{1,3}|[ivxlcIVXLC]{1,6})\)"
-    r"|\[(?:[A-Za-z]{1,2}|\d{1,3}|[ivxlcIVXLC]{1,6})\]"
-    r"|(?:[A-Za-z]|\d{1,3}|[ivxlc]{2,6})\.)\s+(\S.*)$")
+    r"^(\((?:[A-Za-z]|\d{1,3}|" + _ROMAN_LO + "|" + _ROMAN_UP + r")\)"
+    r"|\[(?:[A-Za-z]|\d{1,3}|" + _ROMAN_LO + r")\]"
+    # a bare "a." / "A." only before a lower-case word or the end, so
+    # "A. B. Dick device" is text, not a label
+    r"|[A-Za-z]\.(?=\s+[a-z(\[\"\u201c]|\s*$)"
+    r"|(?:\d{1,3}|" + _ROMAN_LO + r")\.)\s+(\S.*)$")
+
+
+# Opinion subdivision heads, as a commercial casebook sets them (see book.typ `subdivision`):
+# an all-capital word head, a roman numeral alone, a letter alone, or a
+# head with words (a label and words, or words alone).
+_SUB_ROMAN_RE = re.compile(r"^(?=[IVX])X{0,3}(?:IX|IV|V?I{0,3})\.?$")
+_SUB_LETTER_RE = re.compile(r"^[A-Za-z]\.?$")
+_SUB_CAPS_RE = re.compile(r"^[A-Z][A-Z\u2019'&\- ]*[A-Z]\.?$")
+
+
+def subdivision_kind(text: str) -> str:
+    """"roman", "letter", "caps" or "head" for a subdivision's text."""
+    t = text.strip()
+    if _SUB_ROMAN_RE.match(t):
+        return "roman"
+    if _SUB_LETTER_RE.match(t):
+        return "letter"
+    if _SUB_CAPS_RE.match(t):
+        return "caps"
+    return "head"
 
 
 def _split_row(line: str) -> list[str]:
@@ -532,11 +561,14 @@ class _Converter:
 
     def _claim(self, paras: list[str | tuple[str]], line_no: int,
                plain: int = 0) -> str:
-        """#claim((num, preamble), (label, element), ...). `paras` are raw
-        paragraphs; a 1-tuple holds markup to pass through untouched (a
-        figure). The first `plain` paragraphs (a fence label) and any
-        markup go out as plain content items; the first other paragraph
-        is the preamble, the rest are elements."""
+        """#claim(item, ...). A preamble is `(num: [1.] or none, pre: [..])`,
+        an element `([label] or none, [text])`. `paras` are raw paragraphs;
+        a 1-tuple holds markup to pass through untouched (a figure). The
+        first `plain` paragraphs (a fence label) and any markup go out as
+        plain content items. The first other paragraph is a preamble, and
+        so is every later one that opens with a number and a capital (the
+        next claim, as in "8. The device of claim 7"); the rest are
+        elements."""
         items: list[str] = []
         seen_preamble = False
         for k, para in enumerate(paras):
@@ -546,8 +578,14 @@ class _Converter:
             if k < plain:
                 items.append(f"[{self._inline(para, line_no)}]")
                 continue
-            m = (_CLAIM_NUM_RE if not seen_preamble else _CLAIM_LABEL_RE).match(para)
-            seen_preamble = True
+            m = _CLAIM_NUM_RE.match(para) if not seen_preamble else _CLAIM_NEXT_RE.match(para)
+            if not seen_preamble or m:
+                seen_preamble = True
+                num = f"[{self._inline(m.group(1), line_no)}]" if m else "none"
+                pre = self._inline(m.group(2) if m else para, line_no)
+                items.append(f"(num: {num}, pre: [{pre}])")
+                continue
+            m = _CLAIM_LABEL_RE.match(para)
             if m:
                 lab, rest = m.group(1), m.group(2)
                 items.append(f"([{self._inline(lab, line_no)}], "
@@ -588,6 +626,12 @@ class _Converter:
                              f"line {start + 1}")
         if role == "claim":
             return self._claim(raw, start), i + 1
+        if role == "subdivision" and raw and all(isinstance(r, str) for r in raw):
+            text = " ".join(raw)
+            kind = subdivision_kind(text)
+            body = self._inline(text, start, smallcaps_limit=True) if kind == "caps" \
+                else self._inline(text, start)
+            return f'#subdivision("{kind}", [{body}])', i + 1
         call = "blockquote" if role == "quote" else role
         return f"#{call}([" + "\n\n".join(parts) + "])", i + 1
 

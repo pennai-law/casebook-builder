@@ -22,6 +22,16 @@
 #let indent = 1.5em
 #let gap = lead - body-size          // leading between lines, no par spacing
 
+// ---- page geometry (trim and mirrored margins) -----------------------------
+#let trim-width = 504pt
+#let trim-height = 720pt
+#let margin-inside = 76pt
+#let margin-outside = 70pt
+#let margin-top = 66pt
+#let margin-bottom = 66pt
+#let text-measure = trim-width - margin-inside - margin-outside
+#let text-height = trim-height - margin-top - margin-bottom
+
 // ---- running-head state ----------------------------------------------------
 #let part-title-state = state("cb-part-title", none)
 
@@ -73,8 +83,9 @@
 #let book(part-title: none, draft: none, body) = {
   set document(title: none)
   set page(
-    width: 504pt, height: 720pt,
-    margin: (inside: 76pt, outside: 70pt, top: 66pt, bottom: 66pt),
+    width: trim-width, height: trim-height,
+    margin: (inside: margin-inside, outside: margin-outside,
+             top: margin-top, bottom: margin-bottom),
     header: running-head(), header-ascent: 22pt,
     footer: running-foot(draft), footer-descent: 22pt,
   )
@@ -238,53 +249,86 @@
 })
 
 // A claim, as in a commercial casebook: a block indented 1.5 em on both sides, body size,
-// ragged right, no quotation marks. Items come from the converter: the
-// first (label, text) pair is the preamble, whose number ("1.") hangs so
-// wrapped lines align after it; each later pair is an element, set one
-// step in (under the preamble's text when it is numbered), its label
-// ("(A)", "a.", "[ii]") hanging so wrapped lines align with the text after
-// the label. All labels in a claim share one hang, the widest label's. An
-// element with no label starts at that step and its wrapped lines hang a
-// further 1.5 em. Plain content items (a fence label, a figure) print as
-// they come.
-#let claim(..items) = block(above: 8pt, below: 8pt, width: 100%,
-                            inset: (left: indent, right: indent), context {
-  set par(first-line-indent: (amount: 0pt, all: true), justify: false,
-          spacing: 3pt)
-  set block(spacing: 3pt)
-  let space = 0.5em.to-absolute()
+// ragged right, no quotation marks. Items come from the converter. A
+// preamble, `(num: [1.] or none, pre: [...])`, hangs its number so wrapped
+// lines align after it; a span can hold several claims, each with its own
+// preamble. An element, `(label or none, text)`, is set one step in (under
+// its preamble's text when that is numbered), its label ("(A)", "a.",
+// "[ii]") hanging so wrapped lines align with the text after the label;
+// the labels of one claim share one hang, the widest label's. An element
+// with no label starts at that step and its wrapped lines hang a further
+// 1.5 em. Plain content items (a fence label, a figure) print as they come.
+// A preamble stays with its first element, and a claim span shorter than
+// about eight lines never breaks across pages.
+#let claim-short = 8 * lead
+
+#let claim(..items) = context {
   let items = items.pos()
-  let pairs = items.filter(it => type(it) == array)
-  let num = if pairs.len() > 0 { pairs.first().first() } else { none }
-  let num-w = if num == none { 0pt } else { measure(num).width + space }
-  let base = if num == none { indent } else { num-w }
-  let labels = pairs.slice(calc.min(1, pairs.len())).map(p => p.first())
-                    .filter(l => l != none)
-  let lab-w = calc.max(0pt, ..labels.map(l => measure(l).width)) + space
+  let space = 0.5em.to-absolute()
   // The label, a real space (so the text layer reads "1. A method") and
   // the rest of the hang as fixed space.
   let hang(lab, w) = lab + " " + h(w - measure(lab + " ").width)
-  let first = true
-  for it in items {
-    if type(it) != array { it; continue }
-    let (lab, body) = it
-    if first {
-      first = false
-      if lab == none { par(body) }
-      else { par(hanging-indent: num-w, hang(lab, num-w) + body) }
-    } else if lab == none {
-      pad(left: base, par(hanging-indent: indent, body))
-    } else {
-      pad(left: base, par(hanging-indent: lab-w, hang(lab, lab-w) + body))
+  let is-pre(it) = type(it) == dictionary
+  let is-el(it) = type(it) == array
+  let body = {
+    set par(first-line-indent: (amount: 0pt, all: true), justify: false,
+            spacing: 3pt)
+    set block(spacing: 3pt)
+    let num-w = 0pt
+    let base = indent
+    let lab-w = 0pt
+    for (i, it) in items.enumerate() {
+      if is-pre(it) {
+        num-w = if it.num == none { 0pt } else { measure(it.num).width + space }
+        base = if it.num == none { indent } else { num-w }
+        // this claim's elements: up to the next preamble
+        let labels = ()
+        for later in items.slice(i + 1) {
+          if is-pre(later) { break }
+          if is-el(later) and later.first() != none { labels.push(later.first()) }
+        }
+        lab-w = calc.max(0pt, ..labels.map(l => measure(l).width)) + space
+        let line = if it.num == none { par(it.pre) }
+                   else { par(hanging-indent: num-w, hang(it.num, num-w) + it.pre) }
+        block(sticky: true, line)
+      } else if is-el(it) {
+        let (lab, words) = it
+        if lab == none {
+          pad(left: base, par(hanging-indent: indent, words))
+        } else {
+          pad(left: base, par(hanging-indent: lab-w, hang(lab, lab-w) + words))
+        }
+      } else {
+        it
+      }
     }
   }
-})
+  let inner-width = text-measure - 2 * indent
+  let short = measure(block(width: inner-width, body)).height <= claim-short
+  block(above: 8pt, below: 8pt, width: 100%, breakable: not short,
+        inset: (left: indent, right: indent), body)
+}
 
 #let noindent(body) = par(first-line-indent: (amount: 0pt, all: true), body)
 
 // ---- opinion structure ------------------------------------------------------------------------
-#let subdivision(body) = block(above: 9pt, below: 5pt, sticky: true, width: 100%,
-                               par(justify: false, body))
+// Subdivision heads, as a commercial casebook sets them; `kind` comes from the converter
+// (convert.subdivision_kind), which reads the head's text:
+//   "caps"   an all-capital word head (BACKGROUND, DISCUSSION): bold small
+//            capitals (the converter sets them), flush left;
+//   "roman"  a roman numeral alone (I, II.): bold, indented one step;
+//   "letter" a letter alone (A, B.): roman, indented one step;
+//   "head"   a head with words (A. Common Sense, 1. The Objective Indicia,
+//            Obviousness): bold, flush left.
+// About 0.8 line above, and kept with the paragraph that follows.
+#let subdivision(kind, body) = block(above: 0.8 * lead + gap, below: gap + 2pt,
+                                     sticky: true, width: 100%, {
+  set par(first-line-indent: (amount: 0pt, all: true), justify: false)
+  set text(hyphenate: false)
+  let indented = kind in ("roman", "letter")
+  let words = if kind == "letter" { body } else { strong(body) }
+  pad(left: if indented { indent } else { 0pt }, par(words))
+})
 
 #let disposition(body) = block(above: 9pt, below: 9pt, width: 100%, {
   set par(first-line-indent: 0pt, justify: false)
@@ -311,26 +355,36 @@
 // as one float, at full size; the rest share one float at the top of the
 // next page, stacked in order. A group taller than the text block is
 // shrunk to fit it, every image by the same factor and never below 85% of
-// its width; captions and credits keep their size. A group that would not
-// fit even at 85% is set as separate floats at full size.
-#let fig-measure = 504pt - 76pt - 70pt      // the text measure
-#let fig-body-bottom = 720pt - 66pt         // the foot of the text block
-#let fig-body-height = 720pt - 66pt - 66pt  // the text block height
+// its width; captions and credits keep their size. Figures that would not
+// all fit on one page even at 85% are packed greedily, in order: each float
+// takes as many as fit at 85% or more, the next float the rest, so three
+// large figures land two on one page and one on the next. Only a single
+// figure taller than the page at 85% is set alone at full size.
+#let fig-measure = text-measure
+#let fig-body-bottom = trim-height - margin-bottom  // the foot of the text block
+#let fig-body-height = text-height
 #let fig-clearance = 14pt                   // between a float and the text
 #let fig-gap = 14pt                         // between figures in a group
 #let fig-min-scale = 0.85
 
 // The height the footnotes on the current page take at its foot (needs
-// context): entries at 8.5/10.5 plus the separator's clearance.
+// context), measured with the entry rule of `book` (number, space, body at
+// 8.5/10.5 with the first-line indent), plus the separator's clearance and
+// rule, the gap between entries, and one line of margin for what the
+// estimate cannot see (a note that lands here later, a reflow).
 #let footnotes-height() = {
   let pg = here().page()
   let notes = query(footnote).filter(n => n.location().page() == pg)
   if notes.len() == 0 { return 0pt }
-  8pt + notes.map(n => measure(block(width: fig-measure, {
-    set text(size: 8.5pt)
-    set par(leading: 10.5pt - 8.5pt)
-    n.body
-  })).height + 2pt).sum()
+  let entry(n) = {
+    let num = numbering(n.numbering, ..counter(footnote).at(n.location()))
+    measure(block(width: fig-measure, {
+      set text(size: 8.5pt)
+      set par(leading: 10.5pt - 8.5pt, first-line-indent: (amount: indent, all: true))
+      par[#num #n.body]
+    })).height
+  }
+  8pt + 0.4pt + lead + notes.map(n => entry(n) + 2pt).sum()
 }
 
 #let fig-block(src, width, caption, credit, alt) = block(breakable: false, width: 100%, {
@@ -342,21 +396,38 @@
 
 #let fig-float(body) = place(auto, float: true, clearance: fig-clearance, body)
 
-// One float holding `items` (each (src, absolute width, caption, credit,
-// alt, full height, image height)), shrunk to the text block if need be.
-#let fig-group(items) = {
+// The scale at which `items` (each (src, absolute width, caption, credit,
+// alt, full height, image height)) fill no more than the text block: 1 if
+// they fit as they are.
+#let fig-scale(items) = {
   let total = items.map(it => it.at(5)).sum() + fig-gap * (items.len() - 1)
   let img-total = items.map(it => it.at(6)).sum()
-  let scale = if total <= fig-body-height { 1.0 }
-              else { (fig-body-height - (total - img-total)) / img-total }
-  if scale < fig-min-scale {
-    for (src, w, caption, credit, alt, ..) in items {
-      fig-float(fig-block(src, w, caption, credit, alt))
+  if total <= fig-body-height { 1.0 }
+  else { (fig-body-height - (total - img-total)) / img-total }
+}
+
+// One float holding `items`, stacked in order, shrunk to the text block if
+// need be. Only ever called with items that fit at fig-min-scale, or with
+// a single figure, which is set at full size if even 85% overfills.
+#let fig-float-of(items) = {
+  let scale = fig-scale(items)
+  if scale < fig-min-scale { scale = 1.0 }
+  fig-float(stack(dir: ttb, spacing: fig-gap,
+    ..items.map(((src, w, caption, credit, alt, ..)) =>
+      fig-block(src, w * scale, caption, credit, alt))))
+}
+
+// Greedy packing: each float takes as many of the remaining figures, in
+// order, as fit on one page at 85% or more.
+#let fig-group(items) = {
+  let rest = items
+  while rest.len() > 0 {
+    let k = 1
+    while k < rest.len() and fig-scale(rest.slice(0, k + 1)) >= fig-min-scale {
+      k += 1
     }
-  } else {
-    fig-float(stack(dir: ttb, spacing: fig-gap,
-      ..items.map(((src, w, caption, credit, alt, ..)) =>
-        fig-block(src, w * scale, caption, credit, alt))))
+    fig-float-of(rest.slice(0, k))
+    rest = rest.slice(k)
   }
 }
 

@@ -549,3 +549,164 @@ def test_claim_hangs_number_and_labels(tmp_path):
 def _flat_text(page):
     import re
     return re.sub(r"\s+", " ", page.get_text())
+
+
+def test_three_large_figures_pack_two_then_one(tmp_path):
+    # Three 179 x 300 figures after one paragraph cannot share one page even
+    # at 85%; they must pack greedily (two, then one), never one per page.
+    parts = ["# Part 4 — Nonobviousness", "", "# 4.1 Figures", "",
+             "\\newpage", "", _filler(400, 12) + " AnchorEnd here.", ""]
+    for k in (1, 2, 3):
+        _png(tmp_path / "figures" / f"tri{k}.png", size=(179, 300))
+        parts += [f'![Tri figure {k}](../figures/tri{k}.png "Figure {k}. Tri {k}.")'
+                  f'{{width=0.5 credit="Tri credit {k} end"}}', ""]
+    parts += ["\n\n".join(_filler(500 + j) for j in range(14)), ""]
+    (tmp_path / "units").mkdir()
+    out = render_typst_pdf("\n".join(parts), tmp_path / "out" / "t.pdf",
+                           title="Part 4 — Nonobviousness", version="v1",
+                           base_dir=tmp_path / "units")
+    with pymupdf.open(out) as doc:
+        anchor, (p1, p2, p3) = _anchor_and_figure_pages(
+            doc, "AnchorEnd", [f"Tri credit {k} end" for k in (1, 2, 3)])
+        assert p1 - anchor <= 1 and p2 - anchor <= 1, (anchor, p1, p2, p3)
+        assert p1 == p2 and p3 == p2 + 1, (anchor, p1, p2, p3)
+        images = [(p.number, i["bbox"]) for p in doc for i in p.get_image_info()]
+        assert [n for n, _ in images] == [p1, p2, p3]
+        for _, bbox in images:
+            assert bbox[2] - bbox[0] >= 0.85 * 179 - 0.5
+            assert bbox[3] < H - BOTTOM + 1
+
+
+def test_second_claim_in_span_gets_its_own_preamble(tmp_path):
+    md = "\n".join([
+        "# Part 4 — Nonobviousness", "", "# 4.1 Claims", "", _filler(610, 2), "",
+        "::: claim",
+        "7. A portable electronic device, comprising:",
+        "a touch-sensitive display;",
+        "memory; and",
+        "8. The device of claim 7, further comprising a sensor that detects "
+        "contact with the display at a predefined location on its surface.",
+        ":::", "", _filler(611, 2), ""])
+    (tmp_path / "units").mkdir()
+    out = render_typst_pdf(md, tmp_path / "out" / "c8.pdf",
+                           title="Part 4 — Nonobviousness", version="v1",
+                           base_dir=tmp_path / "units")
+    with pymupdf.open(out) as doc:
+        page = next(p for p in doc if "7. A portable" in p.get_text())
+        lines = sorted(_body(page), key=lambda l: (l[1], l[0]))
+        c7 = _line_starting(lines, "7. A portable")
+        el = _line_starting(lines, "a touch-sensitive")
+        c8 = _line_starting(lines, "8. The device")
+        c8b = _line_after(lines, c8)
+        assert abs(c8[0] - c7[0]) < 1, "claim 8 starts where claim 7 does"
+        assert el[0] > c7[0] + 5
+        # claim 8's number hangs like claim 7's (its own width: digits differ)
+        assert c8b[0] > c8[0] + 5 and abs(c8b[0] - el[0]) < 4
+
+
+def _claim_sweep_md(n_trials, elements):
+    parts = ["# Part 4 — Nonobviousness", "", "# 4.1 Claims", ""]
+    for k in range(n_trials):
+        # a page of text, then k one-line paragraphs, so across the sweep
+        # the claim starts on every line near the page foot
+        parts += ["\\newpage", "", _filler(700 + k, 17) + f" Lead{k}.", ""]
+        parts += [f"Short line {k}.{j}." for j in range(k)] + [""]
+        parts += ["::: claim", f"1. A method number {k} comprising:"]
+        parts += [f"({chr(65 + j)}) step {j} of claim {k} which does a thing;"
+                  for j in range(elements)]
+        parts += [f"({chr(65 + elements)}) last step of claim {k} End{k}.", ":::", "",
+                  _filler(800 + k, 6), ""]
+    return "\n".join(parts)
+
+
+def test_short_claim_never_breaks_and_preamble_keeps_first_element(tmp_path):
+    (tmp_path / "units").mkdir()
+    n = 12
+    short = render_typst_pdf(_claim_sweep_md(n, 3), tmp_path / "out" / "s.pdf",
+                             title="Part 4 — Nonobviousness", version="v1",
+                             base_dir=tmp_path / "units")
+    long = render_typst_pdf(_claim_sweep_md(n, 12), tmp_path / "out" / "l.pdf",
+                            title="Part 4 — Nonobviousness", version="v1",
+                            base_dir=tmp_path / "units")
+
+    def page_of(doc, text):
+        hits = [p.number for p in doc if text in p.get_text()]
+        assert len(hits) == 1, (text, hits)
+        return hits[0]
+
+    with pymupdf.open(short) as doc:
+        for k in range(n):
+            assert page_of(doc, f"method number {k} ") == page_of(doc, f"End{k}."), k
+    with pymupdf.open(long) as doc:
+        for k in range(n):
+            assert page_of(doc, f"method number {k} ") == \
+                page_of(doc, f"step 0 of claim {k} "), k
+
+
+# --- opinion subdivision heads, a commercial casebook style ---------------------------------------
+
+def _spans(page):
+    return [s for b in page.get_text("dict")["blocks"] for l in b.get("lines", [])
+            for s in l["spans"] if s["text"].strip()]
+
+
+def test_subdivision_heads_styled_by_kind(tmp_path):
+    # The book face is a variable font, so bold and small capitals do not
+    # show in font names or span sizes. They are read from widths instead:
+    # each head word is compared with the same word set plainly in a body
+    # paragraph (bold is wider; bold small capitals are narrower than plain
+    # full capitals).
+    md = "\n".join([
+        "# Part 4 — Nonobviousness", "", "# 4.1 Heads", "",
+        "Plain words set in the body: DISCUSSION and Obviousness and I and A here.", "",
+        "::: subdivision", "DISCUSSION", ":::", "",
+        "::: subdivision", "Obviousness", ":::", "", "After obviousness " + _filler(621, 1), "",
+        "::: subdivision", "A. \"Common Sense\"", ":::", "", "After common " + _filler(622, 1), "",
+        "::: subdivision", "I", ":::", "",
+        "::: subdivision", "A", ":::", "", "After letter " + _filler(623, 1), ""])
+    (tmp_path / "units").mkdir()
+    out = render_typst_pdf(md, tmp_path / "out" / "h.pdf",
+                           title="Part 4 — Nonobviousness", version="v1",
+                           base_dir=tmp_path / "units")
+    with pymupdf.open(out) as doc:
+        page = next(p for p in doc if "DISCUSSION" in p.get_text())
+        lines = sorted(_body(page), key=lambda l: (l[1], l[0]))
+        left = min(l[0] for l in lines)
+        # printed characters unchanged
+        for head in ("DISCUSSION", "Obviousness", "A. \u201cCommon Sense\u201d"):
+            assert head in page.get_text()
+
+        def head(t):
+            return next(l for l in lines if l[4].strip() == t or
+                        (len(t) > 1 and l[4].startswith(t)))
+
+        def width(l):
+            return l[2] - l[0]
+
+        disc, obv = head("DISCUSSION"), head("Obviousness")
+        first = head("Plain words")
+        clip = pymupdf.Rect(0, first[1] - 1, 504, disc[1] - 1)
+        plain = {w: page.search_for(w, clip=clip)[0]
+                 for w in ("DISCUSSION", "Obviousness")}
+        chars = [c for b in page.get_text("rawdict", clip=clip)["blocks"]
+                 for ln in b.get("lines", []) for sp in ln["spans"] for c in sp["chars"]]
+        for ch in ("I", "A"):    # exact-case glyphs (search_for ignores case)
+            plain[ch] = pymupdf.Rect(next(c["bbox"] for c in chars if c["c"] == ch))
+        # DISCUSSION: bold small capitals, flush left
+        assert width(disc) < plain["DISCUSSION"].width - 3
+        assert abs(disc[0] - left) < 1
+        # word heads and labelled heads: bold, flush left
+        assert width(obv) > plain["Obviousness"].width + 1
+        assert abs(obv[0] - left) < 1
+        assert abs(head("A. \u201cCommon")[0] - left) < 1
+        # a roman numeral alone: bold, indented; a letter alone: roman, indented
+        i_line = next(l for l in lines if l[4].strip() == "I")
+        a_line = next(l for l in lines if l[4].strip() == "A")
+        assert 12 <= i_line[0] - left <= 18 and abs(a_line[0] - i_line[0]) < 1
+        assert width(i_line) > plain["I"].width + 0.05   # bold I is wider
+        assert abs(width(a_line) - plain["A"].width) < 0.05  # roman A
+        # space above a head: more than the plain line gap
+        prev = lines[lines.index(i_line) - 1]
+        assert i_line[1] - prev[3] >= 8, (prev[4][:20], prev[3], i_line[1])
+        # each head stays with the paragraph after it
+        assert lines.index(a_line) + 1 < len(lines)

@@ -113,14 +113,29 @@ def test_role_claim():
     out = conv(md)
     # the number and the element label are split off to hang; they print
     # as written. Inside a role fence, "1." is claim text, never an enum.
-    assert out.strip() == ("#claim(([1\\.], [A method comprising:]), "
+    assert out.strip() == ("#claim((num: [1\\.], pre: [A method comprising:]), "
                            "([(a)], [sending e\\-mail;]))")
     assert "#enum" not in out
 
 
 def test_role_subdivision():
     out = conv("::: subdivision\nII.\n:::")
-    assert "#subdivision([II.])" in out
+    assert '#subdivision("roman", [II.])' in out
+
+
+@pytest.mark.parametrize("head,kind", [
+    ("I", "roman"), ("II.", "roman"), ("IV", "roman"), ("VI.", "roman"),
+    ("A", "letter"), ("B.", "letter"), ("C", "letter"), ("a.", "letter"),
+    ("BACKGROUND", "caps"), ("DISCUSSION", "caps"), ("CONCLUSION", "caps"),
+    ("A. Common Sense", "head"), ("1. The Objective Indicia", "head"),
+    ("Obviousness", "head"), ("IV. Conclusion", "head"),
+    ("The Obviousness of the Differences.", "head"),
+])
+def test_subdivision_kinds(head, kind):
+    from casebook.typst.convert import subdivision_kind
+    assert subdivision_kind(head) == kind
+    out = conv(f"::: subdivision\n{head}\n:::")
+    assert out.strip().startswith(f'#subdivision("{kind}", [')
 
 
 def test_role_disposition():
@@ -619,3 +634,34 @@ def test_closing_quote_after_footnote_marker(tmp_path):
     body = next(l for l in typ.split("\n\n") if "The words" in l)
     got = _flat(_compile_text(tmp_path, body))
     assert "here.4\u201d And" in got, got
+
+
+def test_second_numbered_claim_in_span_is_a_new_preamble():
+    md = ("::: claim\n7. A portable electronic device, comprising:\n"
+          "a touch-sensitive display;\n"
+          "1. said display being a screen;\n"
+          "8. The device of claim 7, further comprising a sensor.\n:::")
+    out = conv(md).strip()
+    assert out.count("(num: ") == 2
+    assert "(num: [8\\.], pre: [The device of claim 7, further comprising a sensor.])" in out
+    # a numbered paragraph that starts lower case is an element
+    assert "([1\\.], [said display being a screen;])" in out
+
+
+@pytest.mark.parametrize("para,label", [
+    ("(A) matching a profile;", "(A)"),
+    ("(iv) the fourth step;", "(iv)"),
+    ("a. a support;", "a."),
+    ("ii. the second step;", "ii."),
+    ("[b] a bracket;", "[b]"),
+    ("A. B. Dick device was known.", None),   # a name, not a label
+    ("(vv) not a numeral;", None),
+    ("iiii. not a numeral;", None),
+    ("A. Matching with a capital;", None),
+])
+def test_claim_element_labels(para, label):
+    out = conv(f"::: claim\n1. A method comprising:\n{para}\n:::").strip()
+    if label is None:
+        assert "(none, [" in out, out
+    else:
+        assert f"([{escape(label)}], [" in out, out
