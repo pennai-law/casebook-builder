@@ -237,10 +237,47 @@
   body
 })
 
-#let claim(body) = block(above: 5pt, below: 5pt, width: 100%,
-                         inset: (left: indent, right: indent), {
-  set par(first-line-indent: 0pt, justify: false, spacing: 4pt)
-  body
+// A claim, as in a commercial casebook: a block indented 1.5 em on both sides, body size,
+// ragged right, no quotation marks. Items come from the converter: the
+// first (label, text) pair is the preamble, whose number ("1.") hangs so
+// wrapped lines align after it; each later pair is an element, set one
+// step in (under the preamble's text when it is numbered), its label
+// ("(A)", "a.", "[ii]") hanging so wrapped lines align with the text after
+// the label. All labels in a claim share one hang, the widest label's. An
+// element with no label starts at that step and its wrapped lines hang a
+// further 1.5 em. Plain content items (a fence label, a figure) print as
+// they come.
+#let claim(..items) = block(above: 8pt, below: 8pt, width: 100%,
+                            inset: (left: indent, right: indent), context {
+  set par(first-line-indent: (amount: 0pt, all: true), justify: false,
+          spacing: 3pt)
+  set block(spacing: 3pt)
+  let space = 0.5em.to-absolute()
+  let items = items.pos()
+  let pairs = items.filter(it => type(it) == array)
+  let num = if pairs.len() > 0 { pairs.first().first() } else { none }
+  let num-w = if num == none { 0pt } else { measure(num).width + space }
+  let base = if num == none { indent } else { num-w }
+  let labels = pairs.slice(calc.min(1, pairs.len())).map(p => p.first())
+                    .filter(l => l != none)
+  let lab-w = calc.max(0pt, ..labels.map(l => measure(l).width)) + space
+  // The label, a real space (so the text layer reads "1. A method") and
+  // the rest of the hang as fixed space.
+  let hang(lab, w) = lab + " " + h(w - measure(lab + " ").width)
+  let first = true
+  for it in items {
+    if type(it) != array { it; continue }
+    let (lab, body) = it
+    if first {
+      first = false
+      if lab == none { par(body) }
+      else { par(hanging-indent: num-w, hang(lab, num-w) + body) }
+    } else if lab == none {
+      pad(left: base, par(hanging-indent: indent, body))
+    } else {
+      pad(left: base, par(hanging-indent: lab-w, hang(lab, lab-w) + body))
+    }
+  }
 })
 
 #let noindent(body) = par(first-line-indent: (amount: 0pt, all: true), body)
@@ -266,10 +303,89 @@
 // in a commercial casebook: it goes to the top or foot of the page it is called on, or the
 // top of the next page if it does not fit, and the text runs on around it
 // instead of leaving the rest of the page empty.
-#let fig(src, width, caption, credit, alt) = place(auto, float: true, clearance: 14pt,
-    block(breakable: false, width: 100%, {
+//
+// Figures that follow one another with no text between them (`figs`) must
+// not queue up as separate floats: two large ones would then take a page
+// each, and the second would land two pages past its paragraph. So the
+// leading figures that fit in what is left of the anchor's page go there
+// as one float, at full size; the rest share one float at the top of the
+// next page, stacked in order. A group taller than the text block is
+// shrunk to fit it, every image by the same factor and never below 85% of
+// its width; captions and credits keep their size. A group that would not
+// fit even at 85% is set as separate floats at full size.
+#let fig-measure = 504pt - 76pt - 70pt      // the text measure
+#let fig-body-bottom = 720pt - 66pt         // the foot of the text block
+#let fig-body-height = 720pt - 66pt - 66pt  // the text block height
+#let fig-clearance = 14pt                   // between a float and the text
+#let fig-gap = 14pt                         // between figures in a group
+#let fig-min-scale = 0.85
+
+// The height the footnotes on the current page take at its foot (needs
+// context): entries at 8.5/10.5 plus the separator's clearance.
+#let footnotes-height() = {
+  let pg = here().page()
+  let notes = query(footnote).filter(n => n.location().page() == pg)
+  if notes.len() == 0 { return 0pt }
+  8pt + notes.map(n => measure(block(width: fig-measure, {
+    set text(size: 8.5pt)
+    set par(leading: 10.5pt - 8.5pt)
+    n.body
+  })).height + 2pt).sum()
+}
+
+#let fig-block(src, width, caption, credit, alt) = block(breakable: false, width: 100%, {
   set par(first-line-indent: 0pt, justify: false, leading: 2pt)
-  align(center, image(src, width: if width == none { auto } else { width }, alt: alt))
+  align(center, image(src, width: width, alt: alt))
   if caption != none { v(4pt); align(center, text(size: 8.5pt, caption)) }
   if credit != none { v(2pt); align(center, text(size: 7.5pt, credit)) }
-}))
+})
+
+#let fig-float(body) = place(auto, float: true, clearance: fig-clearance, body)
+
+// One float holding `items` (each (src, absolute width, caption, credit,
+// alt, full height, image height)), shrunk to the text block if need be.
+#let fig-group(items) = {
+  let total = items.map(it => it.at(5)).sum() + fig-gap * (items.len() - 1)
+  let img-total = items.map(it => it.at(6)).sum()
+  let scale = if total <= fig-body-height { 1.0 }
+              else { (fig-body-height - (total - img-total)) / img-total }
+  if scale < fig-min-scale {
+    for (src, w, caption, credit, alt, ..) in items {
+      fig-float(fig-block(src, w, caption, credit, alt))
+    }
+  } else {
+    fig-float(stack(dir: ttb, spacing: fig-gap,
+      ..items.map(((src, w, caption, credit, alt, ..)) =>
+        fig-block(src, w * scale, caption, credit, alt))))
+  }
+}
+
+// Each item is (src, width, caption, credit, alt); width is a ratio of the
+// measure or none (the image's own size, capped at the measure).
+#let figs(..items) = context {
+  let items = items.pos().map(((src, width, caption, credit, alt)) => {
+    let w = if width == none { measure(image(src), width: fig-measure).width }
+            else { width * fig-measure }
+    let full = measure(fig-block(src, w, caption, credit, alt), width: fig-measure).height
+    (src, w, caption, credit, alt, full, measure(image(src, width: w)).height)
+  })
+  // How many leading figures fit, unshrunk, below the call on this page.
+  let room = (fig-body-bottom - here().position().y - fig-clearance
+              - footnotes-height())
+  let k = 0
+  let used = 0pt
+  for it in items {
+    let need = used + it.at(5) + if k > 0 { fig-gap } else { 0pt }
+    if need > room { break }
+    used = need
+    k += 1
+  }
+  if k == items.len() or k == 0 {
+    fig-group(items)
+  } else {
+    fig-group(items.slice(0, k))
+    fig-group(items.slice(k))
+  }
+}
+
+#let fig(src, width, caption, credit, alt) = figs((src, width, caption, credit, alt))

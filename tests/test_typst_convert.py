@@ -111,11 +111,11 @@ def test_blockquote():
 def test_role_claim():
     md = "::: claim\n1. A method comprising:\n(a) sending e-mail;\n:::"
     out = conv(md)
-    assert out.strip().startswith("#claim([")
-    # inside a role fence, "1." is claim text, never a Typst enum
-    assert "1\\. A method comprising:" in out
+    # the number and the element label are split off to hang; they print
+    # as written. Inside a role fence, "1." is claim text, never an enum.
+    assert out.strip() == ("#claim(([1\\.], [A method comprising:]), "
+                           "([(a)], [sending e\\-mail;]))")
     assert "#enum" not in out
-    assert "(a) sending e\\-mail;" in out
 
 
 def test_role_subdivision():
@@ -142,10 +142,10 @@ def test_figure_inside_role_fence(tmp_path):
           "![a sketch](figures/f.png \"\")\n\n"
           "a touch-sensitive display;\n:::")
     out = conv(md, tmp_path)
-    head, _, rest = out.partition("#claim([")
+    head, _, rest = out.partition("#claim(")
     assert "#fig(" in rest and "#fig(" not in head
     assert rest.index("#fig(") < rest.index("display;")
-    assert out.rstrip().endswith("])")
+    assert out.rstrip().endswith("]))")
 
 
 def test_unterminated_role_fence_raises():
@@ -371,6 +371,13 @@ def test_fence_bodies_keep_line_start_markers_literal(tmp_path):
     typ = conv(md)
     assert "#enum" not in typ and "#list" not in typ
     inner = re.findall(r"\[\n?(1\\\. The court.*?)\n?\]\)", typ, re.S)
+    # the claim's number is split off to hang: its paragraphs print the
+    # same characters through the template
+    import shutil
+    from casebook.typst.render import BOOK_TEMPLATE
+    shutil.copyfile(BOOK_TEMPLATE, tmp_path / "book.typ")
+    claim = re.search(r"#claim\(.*\)", typ, re.S).group(0)
+    inner.append('#import "book.typ": claim\n' + claim)
     assert len(inner) == 2
     for i, chunk in enumerate(inner):
         got = _flat(_compile_text(tmp_path, chunk, name=f"c{i}"))
@@ -572,3 +579,43 @@ def test_same_scope_footnotes_bind_in_document_order(tmp_path):
     assert "Dissent text.1 End." in got
     assert got.endswith("1Majority note. 1Dissent note.") or \
         got.endswith("1 Majority note. 1 Dissent note.")
+
+
+# --- closing quotes Typst's smart quotes would open ------------------------------
+
+QUOTE_CASES = [
+    # after an inline call, followed by a space: Typst set an opening mark
+    ('The *Graham*" and *Deere*", then.', "The Graham\u201d and Deere\u201d, then."),
+    ("It was **bold**' here.", "It was bold\u2019 here."),
+    # the source's space between nested quotes (Adams n.5)
+    ("is 'None.' \" Vinal, Primary Batteries.",
+     "is \u2018None.\u2019 \u201d Vinal, Primary Batteries."),
+    # unchanged: openers, apostrophes, inch marks, quotes inside words
+    ('He said "a \'b\' c" d.', "He said \u201ca \u2018b\u2019 c\u201d d."),
+    ("the students' books and don't.", "the students\u2019 books and don\u2019t."),
+    ('a 5" gap', 'a 5" gap'),
+    ('("quoted") and \u2014"dash"', "(\u201cquoted\u201d) and \u2014\u201cdash\u201d"),
+]
+
+
+@pytest.mark.parametrize("md,want", QUOTE_CASES)
+def test_closing_quotes_compile_as_closing(tmp_path, md, want):
+    got = _flat(_compile_text(tmp_path, conv(md).strip()))
+    assert got == want
+
+
+def test_quote_across_paragraphs_closes(tmp_path):
+    md = ('"The first paragraph of a long quotation runs on.\n\n'
+          '"The second paragraph ends it *here*." Then the court.')
+    got = _flat(_compile_text(tmp_path, conv(md)))
+    assert got == ("\u201cThe first paragraph of a long quotation runs on. "
+                   "\u201cThe second paragraph ends it here.\u201d Then the court.")
+
+
+def test_closing_quote_after_footnote_marker(tmp_path):
+    md = ('## A v. B, 1 U.S. 1 (1900)\n\n'
+          '"The words end here.[4]" And the court went on.\n\n[4] The note.')
+    typ = conv(md)
+    body = next(l for l in typ.split("\n\n") if "The words" in l)
+    got = _flat(_compile_text(tmp_path, body))
+    assert "here.4\u201d And" in got, got

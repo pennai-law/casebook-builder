@@ -404,3 +404,148 @@ def test_caption_kept_with_first_lines(tmp_path):
             idx = next(i for i, l in enumerate(body) if f"Case{k} v. Doe" in l[4])
             # caption, citation, judge line and at least two body lines
             assert len(body) - idx >= 5, (k, [l[4][:30] for l in body[idx:]])
+
+
+# --- figure placement: a figure lands at most one page after its anchor --------
+
+def _anchor_and_figure_pages(doc, anchor_marker, credits):
+    """(anchor page, [page of each figure]) read from the PDF: the anchor is
+    the page holding the last words of the paragraph the figures follow;
+    each figure's page is the page holding its image, caption and credit."""
+    anchor = [p.number for p in doc if anchor_marker in p.get_text()]
+    assert len(anchor) == 1, anchor
+    fig_pages = []
+    for credit in credits:
+        hits = [p.number for p in doc if credit in p.get_text()]
+        assert len(hits) == 1, (credit, hits)
+        fig_pages.append(hits[0])
+    return anchor[0], fig_pages
+
+
+def _pair_md(img_h, lead_sentences):
+    parts = ["# Part 4 — Nonobviousness", "", "# 4.1 Figures", "",
+             "\\newpage", "", _filler(400, lead_sentences) + " AnchorEnd here.", ""]
+    for k in (1, 2):
+        parts += [f'![Pair figure {k}](../figures/pair{k}.png "Figure {k}. Pair {k}.")'
+                  f'{{width=0.5 credit="Pair credit {k} end"}}', ""]
+    parts += ["\n\n".join(_filler(500 + j) for j in range(12)), ""]
+    return "\n".join(parts)
+
+
+@pytest.mark.parametrize("img_h,lead", [(290, 9), (300, 12), (280, 20), (250, 14), (330, 6), (200, 30)])
+def test_two_large_figures_in_one_paragraph_land_within_a_page(tmp_path, img_h, lead):
+    # Two consecutive figures after one paragraph; neither fits in what is
+    # left of the anchor's page and together they overfill a page at full
+    # size. Each must still land at most one page after the anchor, in
+    # order, each with its caption and credit, at no less than 85% width.
+    for k in (1, 2):
+        _png(tmp_path / "figures" / f"pair{k}.png", size=(179, img_h))
+    (tmp_path / "units").mkdir()
+    out = render_typst_pdf(_pair_md(img_h, lead), tmp_path / "out" / "p.pdf",
+                           title="Part 4 — Nonobviousness", version="v1",
+                           base_dir=tmp_path / "units")
+    with pymupdf.open(out) as doc:
+        anchor, (p1, p2) = _anchor_and_figure_pages(
+            doc, "AnchorEnd", ["Pair credit 1 end", "Pair credit 2 end"])
+        assert p1 - anchor <= 1 and p2 - anchor <= 1, (anchor, p1, p2)
+        assert p1 <= p2
+        for k, pno in ((1, p1), (2, p2)):
+            assert f"Figure {k}. Pair {k}." in doc[pno].get_text()
+        images = [(p.number, i["bbox"]) for p in doc for i in p.get_image_info()]
+        assert [n for n, _ in images] == [p1, p2]
+        for _, bbox in images:
+            assert bbox[2] - bbox[0] >= 0.85 * 179 - 0.5
+            assert bbox[3] < H - BOTTOM + 1
+        if p1 == p2:
+            (_, b1), (_, b2) = images
+            assert b1[3] <= b2[1], "figure order on the page"
+
+
+# --- claims, set as a commercial casebook sets them ------------------------------------------------
+
+def _claim_md():
+    return "\n".join([
+        "# Part 4 — Nonobviousness", "", "# 4.1 Claims", "",
+        _filler(600, 2), "",
+        "::: claim",
+        "1. A method for managing bulk e-mail distribution comprising the steps "
+        "of sending and receiving very many messages over a long network path:",
+        "(A) matching a target recipient profile with a group of target recipients;",
+        "(B) transmitting a set of bulk e-mails to said target recipients in said "
+        "matched group of many target recipients across the network; and",
+        "(C) if said calculated quantity does not exceed a prescribed minimum "
+        "quantity of successfully received e-mails, repeating steps (A)-(C).",
+        ":::", "",
+        _filler(601, 2), "",
+        "::: claim",
+        "4. A vehicle control pedal apparatus comprising:",
+        "a support adapted to be mounted to a vehicle structure and holding an "
+        "adjustable pedal assembly having a pedal arm moveable in fore and aft "
+        "directions;",
+        "a pivot for pivotally supporting said adjustable pedal assembly.",
+        ":::", "",
+        _filler(602, 2), "",
+    ])
+
+
+def _line_starting(lines, text):
+    hits = [l for l in lines if l[4].startswith(text)]
+    assert len(hits) == 1, (text, [l[4][:40] for l in lines])
+    return hits[0]
+
+
+def _line_after(lines, line):
+    i = lines.index(line)
+    return lines[i + 1]
+
+
+def test_claim_hangs_number_and_labels(tmp_path):
+    (tmp_path / "units").mkdir()
+    out = render_typst_pdf(_claim_md(), tmp_path / "out" / "cl.pdf",
+                           title="Part 4 — Nonobviousness", version="v1",
+                           base_dir=tmp_path / "units")
+    with pymupdf.open(out) as doc:
+        pages = [p for p in doc if "1. A method" in p.get_text()]
+        assert len(pages) == 1
+        page = pages[0]
+        lines = sorted(_body(page), key=lambda l: (l[1], l[0]))
+        body_left = min(l[0] for l in lines)
+        pre = _line_starting(lines, "1. A method")
+        pre2 = _line_after(lines, pre)
+        a = _line_starting(lines, "(A) matching")
+        b = _line_starting(lines, "(B) transmitting")
+        b2 = _line_after(lines, b)
+        c = _line_starting(lines, "(C) if said")
+        c2 = _line_after(lines, c)
+        # the block is indented about 1.5 em from the text's left edge
+        assert 12 <= pre[0] - body_left <= 18, (pre[0], body_left)
+        # the number hangs: the wrapped preamble aligns after "1. "
+        assert pre2[0] > pre[0] + 5
+        # each label starts under the preamble's text, one step in
+        for el in (a, b, c):
+            assert abs(el[0] - pre2[0]) < 1, (el[4][:10], el[0], pre2[0])
+        # the label hangs: wrapped element lines align with the text after it
+        for el, wrapped in ((b, b2), (c, c2)):
+            assert wrapped[0] > el[0] + 8, (el[4][:10], wrapped[0], el[0])
+        assert abs(b2[0] - c2[0]) < 1
+        # labels and words print as written, no quotation marks added
+        text = page.get_text()
+        assert "\u201c" not in text and "\u201d" not in text
+        assert "(B) transmitting" in text and "steps (A)-(C)." in _flat_text(page)
+
+        pages = [p for p in doc if "4. A vehicle" in p.get_text()]
+        page = pages[0]
+        lines = sorted(_body(page), key=lambda l: (l[1], l[0]))
+        pre = _line_starting(lines, "4. A vehicle")
+        sup = _line_starting(lines, "a support adapted")
+        sup2 = _line_after(lines, sup)
+        piv = _line_starting(lines, "a pivot for")
+        # unlabelled elements start one step under the preamble's text and
+        # their wrapped lines hang a further step
+        assert sup[0] > pre[0] + 5 and abs(sup[0] - piv[0]) < 1
+        assert sup2[0] > sup[0] + 10
+
+
+def _flat_text(page):
+    import re
+    return re.sub(r"\s+", " ", page.get_text())
