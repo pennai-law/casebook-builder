@@ -261,7 +261,8 @@ def build_unit(
     run_dir = out_dir / "runs" / unit_id / uuid.uuid4().hex
     run_dir.mkdir(parents=True)
     record = {
-        "unit": unit_id, "run_id": run_id, "status": "started",
+        "unit": unit_id, "title": unit["title"], "version": unit["version"],
+        "run_id": run_id, "status": "started",
         "started": datetime.now(timezone.utc).isoformat(), "kdp": kdp,
         "engine": _engine_identity(renderer),
         "inputs": [{"path": unit_path.name, "kind": "manifest",
