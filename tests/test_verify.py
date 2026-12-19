@@ -796,7 +796,8 @@ def test_verify_mirrors_pin_stripping():
     raw = "Justice X delivered it. Id. at *14. Id., slip op. at 22. Done.\n"
     spec = base_spec([{"type": "keep", "start": "Justice X", "end": "Done."}],
                      strip_citations=["pins"])
-    assert v._expected_markdown(spec, raw) == "Justice X delivered it. Id. Id. Done."
+    # Id. italics are always on; they apply after the pins come out.
+    assert v._expected_markdown(spec, raw) == "Justice X delivered it. *Id.* *Id.* Done."
     assert verify_case(spec, raw) == []
 
 

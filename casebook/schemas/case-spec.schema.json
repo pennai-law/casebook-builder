@@ -42,6 +42,28 @@
         ]
       }
     },
+    "italicize_case_names": {
+      "description": "Italicize full case names (X v. Y, In re X, Ex parte X, Application of X) in the assembled opinion text, as a commercial casebook sets them. Default true. Id., id., Ibid. and supra are italicized regardless. Headings, fence lines, and claim, statute, subdivision and disposition fences are never touched; block quotes are. Spans already in emphasis are skipped. verify re-derives the same italics, and the assembly audit lists each one under 'italicized'.",
+      "type": "boolean"
+    },
+    "italicize": {
+      "description": "Literal strings italicized wherever they occur as whole words: short forms the editor has judged to be case references ('Graham', 'KSR'), or a full name the case-name regex bounds wrongly. A possessive 's stays roman. Opt-in only, because a short form is often a party or inventor name.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "no_italicize": {
+      "description": "Suppress any italic hit (case name, short form, Id., supra) whose text contains one of these strings. For regex false positives and wrong boundaries.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
     "fixes": {
       "description": "OCR/encoding repairs applied to the raw text before extraction. Both the matched string and its replacement are capped at 40 characters: `fixes` is the one channel in a spec that rewrites source text, and an uncapped replacement can silently reverse a holding without tripping any check (verify.py applies the same fixes when re-deriving its expectation, so it cannot detect it). 40 is roughly twice the longest repair the Graham pilot needed (21 characters, all character-level em-dash and quote repairs) and far below sentence length, so it admits real repairs and excludes prose rewriting. Every applied fix is additionally reported as a warning-severity finding by verify_case.",
       "type": "object",

@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
+from casebook.italics import italicize_citations
 from casebook.specs import validate_spec
 
 ELLIPSIS = ". . ."
@@ -899,6 +900,10 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
     markdown, audit["citations_removed"] = strip_citations(
         markdown, spec.get("strip_citations", [])
     )
+    # After citation stripping, so a removed cite never leaves a stray pair.
+    markdown, italics = italicize_citations(markdown, spec)
+    audit["italicized"] = [e for e in italics if e["kind"] != "skipped"]
+    audit["italics_skipped"] = [e for e in italics if e["kind"] == "skipped"]
 
     audit["retention"] = (
         audit["kept_chars"] / raw_chars if raw_chars else 0.0

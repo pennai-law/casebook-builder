@@ -41,6 +41,7 @@ from casebook.render import (
     split_case_heading,
     split_part_heading,
 )
+from casebook.italics import italicize_citations
 from casebook.specs import SpecError, validate_spec
 
 PLACEHOLDER_PATTERNS = (
@@ -179,6 +180,7 @@ def _expected_markdown(spec: dict, raw: str) -> str:
         markdown, {renamed_footnotes.get(label, label) for label in source_labels}
     )
     markdown, _ = strip_citations(markdown, spec.get("strip_citations", []))
+    markdown, _ = italicize_citations(markdown, spec)
     return markdown
 
 
