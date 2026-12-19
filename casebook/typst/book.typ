@@ -1,0 +1,263 @@
+// a commercial casebook-style casebook template: 7 x 10 in KDP paperback, no bleed.
+//
+// Used as `#show: book.with(part-title: [...], draft: "...")`. Defines every
+// call casebook/typst/convert.py emits (see its module docstring) and
+// styles the Typst built-ins it uses (#list, #enum, #table, #footnote,
+// #raw, #smallcaps, #super). Values follow the Global Constraints of the
+// KDP Typst plan: trim 504 x 720 pt, mirrored margins (inside 76, outside
+// 70, top and bottom 66), Baskervville 10.2/12 at weight 450.
+//
+// Fonts load only from casebook/fonts plus Typst's embedded Libertinus
+// Serif, and `fallback: false` holds everywhere: a character the face lacks
+// is a build error (toolchain._reject_missing_glyphs), never a substitute.
+
+#let serif = "Baskervville"
+#let sans = "Cabin"
+#let sc-sans = "Source Sans 3"     // true small caps in the part opener
+#let dash-face = "Libertinus Serif" // em dash and Greek, which Baskervville lacks
+
+#let body-size = 10.2pt
+#let body-weight = 450
+#let lead = 12pt
+#let indent = 1.5em
+#let gap = lead - body-size          // leading between lines, no par spacing
+
+// ---- running-head state ----------------------------------------------------
+#let part-title-state = state("cb-part-title", none)
+
+#let head-text(body) = text(font: sans, weight: "bold", stretch: 85%,
+                            size: 9pt, hyphenate: false, body)
+#let folio-text(n) = text(font: serif, weight: "bold", size: 11.5pt, str(n))
+
+#let opener-pages() = query(<cb-opener>).map(o => o.location().page())
+
+#let running-head() = context {
+  let pg = here().page()
+  if pg in opener-pages() { return }
+  let n = counter(page).get().first()
+  if calc.even(n) {
+    // left-hand page: folio, then "Part N. Title" at the right
+    grid(columns: (auto, 1fr), align: (left, right),
+         folio-text(n), head-text(part-title-state.get()))
+  } else {
+    // right-hand page: the section in force, then the folio. A section
+    // that starts on this page wins over the one carried in from before.
+    let on-page = query(<cb-sec>).filter(m => m.location().page() == pg)
+    let before = query(selector(<cb-sec>).before(here()))
+    let cur = if on-page.len() > 0 { on-page.first().value }
+              else if before.len() > 0 { before.last().value }
+              else { none }
+    grid(columns: (1fr, auto), align: (left, right), head-text(cur), folio-text(n))
+  }
+}
+
+#let running-foot(draft) = context {
+  let pg = here().page()
+  let folio = if pg in opener-pages() {
+    align(right, folio-text(counter(page).get().first()))
+  }
+  let line = if draft != none {
+    align(center, text(font: sans, size: 7pt, draft))
+  }
+  stack(dir: ttb, spacing: 6pt, folio, line)
+}
+
+// ---- the book ----------------------------------------------------------------
+#let book(part-title: none, draft: none, body) = {
+  set document(title: none)
+  set page(
+    width: 504pt, height: 720pt,
+    margin: (inside: 76pt, outside: 70pt, top: 66pt, bottom: 66pt),
+    header: running-head(), header-ascent: 22pt,
+    footer: running-foot(draft), footer-descent: 22pt,
+  )
+  set text(font: serif, size: body-size, weight: body-weight, fallback: false,
+           lang: "en", region: "us", hyphenate: true, number-type: "lining",
+           top-edge: 0.8em, bottom-edge: -0.2em,
+           costs: (hyphenation: 80%, runt: 100%, widow: 100%, orphan: 100%))
+  set par(justify: true, leading: gap, spacing: gap,
+          first-line-indent: (amount: indent, all: true),
+          justification-limits: (spacing: (min: 80%, max: 150%),
+                                 tracking: (min: -0.008em, max: 0.008em)))
+
+  // Em dash and Greek come from Libertinus Serif (Baskervville's dash is
+  // too short; it has no Greek at all). Weight follows the surrounding
+  // text: 450 resolves to Libertinus Regular, bold to Libertinus Bold.
+  show "\u{2014}": set text(font: dash-face)
+  show regex("[\u{0370}-\u{03FF}]+"): set text(font: dash-face)
+
+  // Superscripts use the face's sups glyphs where it has them; synthesized
+  // ones (e.g. a footnote marked "*") stay at the 7 pt floor.
+  set super(size: 7pt)
+
+  // Opinion footnotes: 8.5/10.5 under a 1 in rule. Marker and entry both
+  // print the note's own numbering (the converter passes the court's
+  // number, `numbering: n => "4"`), never the running footnote counter.
+  set footnote(numbering: "1")
+  set footnote.entry(separator: line(length: 1in, stroke: 0.4pt),
+                     clearance: 8pt, gap: 2pt, indent: 0pt)
+  show footnote.entry: it => {
+    let loc = it.note.location()
+    let num = numbering(it.note.numbering, ..counter(footnote).at(loc))
+    set text(size: 8.5pt)
+    set par(leading: 10.5pt - 8.5pt, spacing: 10.5pt - 8.5pt,
+            first-line-indent: (amount: indent, all: true))
+    par[#num.#h(0.4em)#it.note.body]
+  }
+
+  // Code spans print in the body face: Typst's embedded mono font is not
+  // one of the book's fonts.
+  show raw: it => text(font: serif, size: 1em / 0.8, it.text)
+
+  set list(indent: 1em, body-indent: 0.6em, spacing: gap + 2pt)
+  set enum(indent: 1em, body-indent: 0.6em, spacing: gap + 2pt)
+  show list: set par(first-line-indent: (amount: 0pt, all: true), justify: true)
+  show enum: set par(first-line-indent: (amount: 0pt, all: true), justify: true)
+  show list: it => block(above: 5pt, below: 5pt, it)
+  show enum: it => block(above: 5pt, below: 5pt, it)
+
+  set table(stroke: 0.4pt, inset: 4pt)
+  show table: set text(size: 9pt)
+  show table: set par(justify: false, first-line-indent: (amount: 0pt, all: true))
+  show table.cell.where(y: 0): set text(weight: "bold")
+  show table: it => block(above: 8pt, below: 8pt, it)
+
+  part-title-state.update(part-title)
+  body
+}
+
+// ---- part opener -------------------------------------------------------------
+// Opens on a right-hand page: a rule from the left margin into "PART 4",
+// the title in large small caps below. No running head; folio at the foot.
+#let part-opener(number, title) = {
+  pagebreak(weak: true, to: "odd")
+  part-title-state.update([Part #number. #title])
+  [#metadata(number) <cb-opener>]
+  block(width: 100%, above: 0pt, below: 0pt, {
+    set par(first-line-indent: 0pt, justify: false)
+    grid(columns: (1fr, auto), column-gutter: 5pt, align: bottom,
+      pad(bottom: 4pt, line(length: 100%, stroke: 0.6pt)),
+      text(font: sc-sans, weight: 430, size: 24pt, hyphenate: false,
+           smallcaps[Part #number]))
+  })
+  v(4pt)
+  block(width: 100%, above: 0pt, below: 0pt, {
+    set par(first-line-indent: 0pt, justify: false, leading: 6pt)
+    align(center, text(font: sc-sans, weight: 430, size: 32pt, hyphenate: false,
+                       smallcaps(title)))
+  })
+  v(70pt)
+}
+
+// ---- section heads (4.2 FROM THE TSM TEST TO KSR) ------------------------------
+// Bold italic capitals with a hanging decimal number; an italic case name
+// inside the title toggles back to roman. Records the running head.
+#let section(num, title) = {
+  let running = if num == none { title } else { [#num #title] }
+  block(above: 22pt, below: 13pt, sticky: true, breakable: false, width: 100%, {
+    [#metadata(running) <cb-sec>]
+    set par(first-line-indent: 0pt, justify: false, leading: 3pt)
+    set text(size: 12.5pt, weight: "bold", style: "italic", hyphenate: false)
+    if num == none { upper(title) } else {
+      grid(columns: (2.6em, 1fr), num, upper(title))
+    }
+  })
+}
+
+// ---- lower heads ------------------------------------------------------------------
+#let subhead(level, title) = {
+  let (size, above, below, weight) = if level <= 2 { (11pt, 16pt, 7pt, "bold") }
+    else if level == 3 { (body-size, 12pt, 5pt, "bold") }
+    else { (body-size, 10pt, 4pt, body-weight) }
+  block(above: above, below: below, sticky: true, breakable: false, width: 100%, {
+    set par(first-line-indent: 0pt, justify: false, leading: 2pt)
+    set text(size: size, weight: weight, style: "italic", hyphenate: false)
+    title
+  })
+}
+
+#let notes-head() = block(above: 20pt, below: 9pt, sticky: true, {
+  set par(first-line-indent: 0pt, justify: false)
+  text(font: sans, weight: "bold", size: 11pt, tracking: 0.02em)[NOTES]
+})
+
+// ---- case caption --------------------------------------------------------------------
+// Title in Cabin 12.5 pt over a full-width rule, citation below in Cabin
+// 8.5 pt. Sticky, as is the judge line, so a caption always keeps company
+// with the opinion's first lines.
+#let case-caption(name, cite) = block(above: 20pt, below: 12pt, sticky: true,
+                                      breakable: false, width: 100%, {
+  set par(first-line-indent: 0pt, justify: false, leading: 3pt)
+  stack(dir: ttb, spacing: 3.5pt,
+    text(font: sans, size: 12.5pt, hyphenate: false, name),
+    line(length: 100%, stroke: 0.6pt),
+    pad(left: 14pt, top: 1.5pt, text(font: sans, size: 8.5pt, hyphenate: false, cite)))
+})
+
+#let judge(body) = block(above: gap, below: gap, sticky: true, width: 100%,
+                         par(justify: false, body))
+
+// ---- statute callout -------------------------------------------------------------------
+// A centered "STATUTE:" callout with the whole label below it, then the
+// text indented on both sides, ragged right.
+#let statute(label, body) = {
+  block(above: 16pt, below: 0pt, sticky: true, breakable: false, width: 100%, {
+    set par(first-line-indent: 0pt, justify: false, leading: 3pt)
+    set text(hyphenate: false)
+    align(center, text(weight: "bold", style: "italic")[STATUTE:])
+    if label != none {
+      v(4pt)
+      pad(left: indent, right: indent, align(center, label))
+    }
+  })
+  block(above: 8pt, below: 14pt, inset: (left: indent, right: indent), width: 100%, {
+    set par(first-line-indent: 0pt, justify: false, spacing: 5pt)
+    body
+  })
+}
+
+// ---- block quote and claim ---------------------------------------------------------------
+// Indented on both sides, ragged right, body size. The paragraph after a
+// block quote arrives wrapped in #noindent (the converter decides).
+#let blockquote(body) = block(above: 7pt, below: 7pt, width: 100%,
+                              inset: (left: indent, right: indent), {
+  set par(first-line-indent: (amount: indent, all: false), justify: false)
+  body
+})
+
+#let claim(body) = block(above: 5pt, below: 5pt, width: 100%,
+                         inset: (left: indent, right: indent), {
+  set par(first-line-indent: 0pt, justify: false, spacing: 4pt)
+  body
+})
+
+#let noindent(body) = par(first-line-indent: (amount: 0pt, all: true), body)
+
+// ---- opinion structure ------------------------------------------------------------------------
+#let subdivision(body) = block(above: 9pt, below: 5pt, sticky: true, width: 100%,
+                               par(justify: false, body))
+
+#let disposition(body) = block(above: 9pt, below: 9pt, width: 100%, {
+  set par(first-line-indent: 0pt, justify: false)
+  align(center, body)
+})
+
+#let ellipsis() = block(above: gap, below: gap, par(justify: false)[. . .])
+
+// ---- numbered note with run-in lead-in ------------------------------------------------------------
+// The number in bold, the lead-in in bold italic (a case name in it
+// toggles to bold roman), then the note.
+#let note(num, lead, body) = par[#strong[#num.] #strong(emph(lead)) #body]
+
+// ---- figure ---------------------------------------------------------------------------------------------
+// Centered, never split from its caption and credit (7.5 pt). A float, as
+// in a commercial casebook: it goes to the top or foot of the page it is called on, or the
+// top of the next page if it does not fit, and the text runs on around it
+// instead of leaving the rest of the page empty.
+#let fig(src, width, caption, credit, alt) = place(auto, float: true, clearance: 14pt,
+    block(breakable: false, width: 100%, {
+  set par(first-line-indent: 0pt, justify: false, leading: 2pt)
+  align(center, image(src, width: if width == none { auto } else { width }, alt: alt))
+  if caption != none { v(4pt); align(center, text(size: 8.5pt, caption)) }
+  if credit != none { v(2pt); align(center, text(size: 7.5pt, credit)) }
+}))

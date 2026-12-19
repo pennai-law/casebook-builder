@@ -456,3 +456,19 @@ def test_notes_head_ends_case_scope(head):
     assert "1\\. In the opinion." in typ
     assert "#enum(enum.item(1)[A question.])" in typ
     assert "#list([A point.])" in typ
+
+
+def test_paragraph_after_block_quote_is_noindent():
+    # Ruling 4: text after a block quote continues the paragraph and is set
+    # without a first-line indent; later paragraphs are indented as usual.
+    md = "::: quote\nQuoted words.\n:::\n\nand so it continues.\n\nNext paragraph."
+    out = conv(md)
+    assert "#noindent([and so it continues.])" in out
+    assert "\n\nNext paragraph." in out
+    md = "> Quoted words.\n\nand so it continues."
+    assert "#noindent([and so it continues.])" in conv(md)
+
+
+def test_noindent_only_after_block_quote():
+    out = conv("::: claim\n1. A claim.\n:::\n\nThe claim is long.")
+    assert "#noindent" not in out

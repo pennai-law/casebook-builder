@@ -45,6 +45,7 @@ Typst built-ins it can style with set and show rules:
     #blockquote(body)         #claim(body)          #subdivision(text)
     #disposition(text)        #notes-head()         #note(num, lead, body)
     #fig(src, width, caption, credit, alt)          #ellipsis()
+    #noindent(body)  (the plain paragraph right after a #blockquote)
     built-ins: #table, #list, #enum, #footnote, #raw, #smallcaps, #strong,
                #emph, #super, #line, #pagebreak
 """
@@ -593,7 +594,12 @@ class _Converter:
                     continue
 
             self._classify_fallthrough(i, s, case_scope)
-            out.append(self._lead_in(s, i))
+            para = self._lead_in(s, i)
+            # The paragraph right after a block quote continues the quoted
+            # passage's paragraph and is set flush left (ruling 4).
+            if out and out[-1].startswith("#blockquote("):
+                para = f"#noindent([{para}])"
+            out.append(para)
             i += 1
 
         return Conversion("\n\n".join(out) + "\n", self.fallthrough)
