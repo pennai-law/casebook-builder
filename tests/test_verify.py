@@ -2000,3 +2000,11 @@ def test_declared_oral_argument_cut_with_link_and_trailing_signal():
     assert _invalid_citation(prose)
     no_brief = {"kind": "declared", "removed": " http://example.gov/x.mp3; see also"}
     assert _invalid_citation(no_brief)
+
+
+def test_declared_cut_of_a_docketed_lower_court_brief():
+    from casebook.verify import _invalid_citation
+    assert _invalid_citation({"kind": "declared", "removed":
+        " En Banc Response Brief for Defendant-Appellant in No. 11-1301 (CA Fed.) p. 50, n. 3."}) is None
+    assert _invalid_citation({"kind": "declared", "removed":
+        " Brief for Defendant-Appellant in No. 11-1301 (CA Fed.) p. 50, which the court rejected."})

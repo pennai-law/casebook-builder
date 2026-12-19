@@ -788,6 +788,10 @@ _CITE_TOKENS: list[tuple[str, re.Pattern]] = [(kind, re.compile(rx)) for kind, r
     ("paren", r"\((?:PTX|DTX|JTX) \d+\)"),
     ("paren", rf"\((?:at _{{2,}} ?)?[Ss]lip [Oo]p\.,? at {_CITE_NUM}\)"),
     ("brief", _CITE_BRIEF),
+    # A lower-court brief cited by docket, page and note (accepted only in
+    # declared cuts, which assemble never makes on its own).
+    ("brief", r"(?:En Banc )?(?:Response |Reply |Opening )?Brief for [A-Z][\w-]*(?: [A-Z][\w-]*)* "
+              r"in No\. \d+-\d+ \((?:CA ?[\w.]+|Fed\. Cir\.)\) p\. \d+(?:, n\. \d+)?"),
     ("paren-alt", r"\((?:(?:alterations?|emphasis) (?:in original|added|deleted)|(?:internal )?quotation marks omitted|citations? omitted)\)"),
     ("cite", _CITE_REPORTER),
     ("cite", _CITE_ANCHOR),
