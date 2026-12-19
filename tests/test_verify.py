@@ -1599,7 +1599,7 @@ def test_typst_expected_splits_lines_like_the_converter():
     # the text used to shift verify's line numbers and crash it.
     from casebook.verify import _typst_expected
     for sep in ("\u2028", "\x0c"):
-        md = f"# Case\n\nBody text{sep}more text with a note [1] here.\n\n[1] The note.\n"
+        md = f"# Case\n\nBody text{sep}more text with a note.[1] Here.\n\n[1] The note.\n"
         assert _typst_expected(md)["footnotes"] == "1 The note."
 
 
@@ -1658,3 +1658,70 @@ def test_citation_grammar_accepts_corpus_shapes():
     # The one corpus phrase is allowed only as that phrase.
     assert _invalid_citation({"kind": "record",
                               "removed": " J.A. 5 (JMOL Order citing several Apple documents)"})
+
+
+@pytest.mark.parametrize("expected,actual", [
+    ("The court held the claim valid.\n\nThe district court affirmed.",
+     "The district court affirmed.\n\nThe court held the claim valid."),
+    ("The court held the claim valid.",
+     "The court held the claim valid.\n\nThe court reversed the judgment."),
+    ("The patent requires 10", "The patent requires 100"),
+    ("The patent requires 10 dollars per unit.", "The patent requires 100 dollars per unit."),
+    ("The claim specifies DNA sequence ACGt.", "The claim specifies DNA sequence ACGT."),
+    ("| Claim | Result |\n|---|---|\n| 1 | Valid |\n| 2 | Invalid |",
+     "| Claim | Result |\n|---|---|\n| 1 | Invalid |\n| 2 | Valid |"),
+])
+def test_typst_ordered_pdf_proof_rejects_changed_content(tmp_path, expected, actual):
+    pdf = _render_typst(tmp_path, actual, "changed")
+    findings = verify_pdf(pdf, expected)
+    assert any(f.severity == "error" for f in findings), findings
+    assert verify_pdf(_render_typst(tmp_path, expected, "control"), expected) == []
+
+
+def test_typst_embedded_image_identity(tmp_path):
+    import pymupdf
+    from casebook.typst.render import render_typst_pdf
+    first = tmp_path / "first.png"
+    second = tmp_path / "second.png"
+    for path, color in ((first, (255, 0, 0)), (second, (0, 0, 255))):
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 40), 0)
+        pix.set_rect(pix.irect, color)
+        pix.save(path)
+    md = '![Diagram](first.png "Same caption")'
+    clean = render_typst_pdf(md, tmp_path / 'good.pdf', 'Review', 'fixture', base_dir=tmp_path)
+    assets = {first.resolve(): first.read_bytes()}
+    assert verify_pdf(clean, md, base_dir=tmp_path, asset_bytes=assets) == []
+    changed = render_typst_pdf(md.replace('first.png', 'second.png'), tmp_path / 'bad.pdf',
+                               'Review', 'fixture', base_dir=tmp_path)
+    assert any(f.check == 'figure-identity' and f.severity == 'error'
+               for f in verify_pdf(changed, md, base_dir=tmp_path, asset_bytes=assets))
+
+
+def test_typst_binding_rejects_link_to_wrong_note(tmp_path):
+    import pymupdf
+    md = ("First supporting statement.[1]\n\nSecond supporting statement.[2]\n\n"
+          "[1] First original note.\n\n[2] Second original note.")
+    clean = _render_typst(tmp_path, md, 'note-clean')
+    assert verify_pdf(clean, md) == []
+    with pymupdf.open(clean) as doc:
+        links = doc[0].get_links()
+        links[0]['to'], links[1]['to'] = links[1]['to'], links[0]['to']
+        for link in links:
+            doc[0].update_link(link)
+        changed = tmp_path / 'changed-link.pdf'
+        doc.save(changed)
+    assert any(f.check == 'footnote-binding' for f in verify_pdf(changed, md))
+
+
+def test_typst_required_links_cannot_silently_disappear(tmp_path):
+    import pymupdf
+    md = 'The court referenced it.[1]\n\n[1] The original note.'
+    clean = _render_typst(tmp_path, md, 'note-required')
+    assert verify_pdf(clean, md, require_footnote_links=True) == []
+    with pymupdf.open(clean) as doc:
+        for link in doc[0].get_links():
+            doc[0].delete_link(link)
+        changed = tmp_path/'without-links.pdf'
+        doc.save(changed)
+    assert verify_pdf(changed, md) == []  # intentional KDP stripping
+    assert any(f.check == 'footnote-binding' for f in verify_pdf(changed, md, require_footnote_links=True))

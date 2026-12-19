@@ -665,3 +665,24 @@ def test_claim_element_labels(para, label):
         assert "(none, [" in out, out
     else:
         assert f"([{escape(label)}], [" in out, out
+
+
+def test_spaced_claim_label_does_not_steal_real_footnote():
+    md = ('A device comprising a component labeled [1] in the drawing.\n\n'
+          'The court relied on the testimony.[1]\n\n[1] The witness testified.')
+    typ = conv(md)
+    assert r'labeled \[1\] in the drawing' in typ
+    assert 'testimony.#footnote(numbering: n => "1")' in typ
+
+
+def test_spaced_quantity_does_not_bind_to_unrelated_definition():
+    typ = conv('The claim requires [3] teeth.\n\n[3] The retained note.')
+    assert r'\[3\] teeth' in typ
+    assert '#footnote(' not in typ
+
+
+def test_title_case_dyk_is_a_judge_but_narrative_is_prose():
+    attributed = conv('Dyk, Circuit Judge, concurring in part and dissenting in part.')
+    assert attributed.startswith('#judge(')
+    ordinary = conv('Writing for a five-member plurality, Judge Lourie concluded the claims were invalid.')
+    assert not ordinary.startswith('#judge(')

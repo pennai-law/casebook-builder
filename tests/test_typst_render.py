@@ -749,3 +749,18 @@ def test_same_stem_concurrent_render_has_private_source(tmp_path, monkeypatch):
     with pymupdf.open(b_pdf) as doc:
         assert "VERSION-B" in doc[0].get_text()
         assert "VERSION-A" not in doc[0].get_text()
+
+
+def test_claim_continuation_prints_inside_footnote(tmp_path):
+    from casebook.verify import verify_pdf
+    md = ('The court cited the claim.[1]\n\n[1] The claim recites:\n\n::: claim\n'
+          'A device comprising:\n\n(a) a body with a primary mark;\n\n(b) a second part.\n:::\n\n'
+          'App. 22-23.\n\n[2] A distinct unbound definition.')
+    pdf = render_typst_pdf(md, tmp_path/'note.pdf', 'Claim note', 'test', base_dir=tmp_path)
+    assert verify_pdf(pdf, md) == []
+    with pymupdf.open(pdf) as doc:
+        from casebook.verify import _typst_page_streams
+        pages = [_typst_page_streams(p, p.number + 1) for p in doc]
+        notes = ' '.join(t for p in pages for t in p['footnotes'])
+        assert 'primary mark' in notes and 'App. 22-23.' in notes
+        assert not any('primary mark' in t for p in pages for t in p['body'])

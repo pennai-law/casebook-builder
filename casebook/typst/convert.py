@@ -69,6 +69,7 @@ from pathlib import Path
 from casebook.assemble import ELLIPSIS, ROLE_FENCE_RE
 from casebook.figures import IMAGE_RE, AltTextMissing, figure_caption, parse_image_attrs
 from casebook.inline import _is_emphasis_delimiter, paired_emphasis_positions
+from casebook.typst.bindings import JUDGE_LINE_RE, plan_bindings
 
 # --- escaping -----------------------------------------------------------------
 
@@ -355,13 +356,6 @@ CASE_HEADING_RE = re.compile(
 PART_HEADING_RE = re.compile(r"^Part\s+(?P<number>[\w.]+)\s*[\u2014\u2013-]+\s*(?P<title>.+)$")
 SECTION_NUM_RE = re.compile(r"^(?P<num>\d+(?:\.\d+)+)\s+(?P<title>.+)$")
 NOTES_HEAD_RE = re.compile(r"^notes\.?$", re.I)
-JUDGE_LINE_RE = re.compile(
-    r"^(?:\*\d+\s+)?(?:"
-    r"(?:(?:MR|Mr)\.\s+)?(?:(?:CHIEF|Chief)\s+)?(?:JUSTICE|Justice)\s+[A-Z][A-Z\u2019'\-]+"
-    r"|[A-Z][A-Z\u2019'\-. ]*[A-Z],\s+(?:(?:Chief|Circuit|District|Senior)\s+)*(?:Judge|Justice|J\.)"
-    r"|(?:[A-Z][a-z]+\s+)?Opinion\s.{0,60}?filed\s+by\s"
-    r")"
-)
 TABLE_ROW_RE = re.compile(r"^\|.*\|$")
 TABLE_SEP_RE = re.compile(r"^\|(\s*:?-{3,}:?\s*\|)+$")
 BULLET_RE = re.compile(r"^[-*]\s+(.*)$")
@@ -454,47 +448,31 @@ class _Converter:
 
     # -- footnotes ------------------------------------------------------------
     def _plan_footnotes(self) -> None:
-        """Opinion footnotes are scoped to the text between level-1/level-2
-        headings (one case). A definition line ("[n] text", "[*] text" or
-        "[^id]: text") becomes a #footnote at the first occurrence of its
-        marker after the previous definition with the same marker (or the
-        scope start) and before it, so a majority's [1] and a dissent's [1]
-        under one heading each keep their own note. The bound occurrence is
-        replaced by a sentinel here; every other occurrence stays literal
-        text. A definition with no marker in its window stays a paragraph."""
-        scopes: list[tuple[int, int]] = []
-        start = 0
-        for i, ln in enumerate(self.lines):
-            s = ln.strip()
-            if s.startswith("# ") or s.startswith("## "):
-                scopes.append((start, i))
-                start = i
-        scopes.append((start, len(self.lines)))
-        for a, b in scopes:
-            defs: list[tuple[int, str, str, str]] = []  # line, marker, label, text
-            for i in range(a, b):
-                s = self.lines[i].strip()
-                m = MD_FN_DEF_RE.match(s)
-                if m:
-                    defs.append((i, f"[^{m.group(1)}]", m.group(1).rsplit("-", 1)[-1], m.group(2)))
-                    continue
-                m = OPINION_FN_DEF_RE.match(s)
-                if m:
-                    defs.append((i, f"[{m.group(1)}]", m.group(1), m.group(2)))
-            def_lines = {d[0] for d in defs}
-            window_start: dict[str, int] = {}
-            for line_no, marker, label, text in defs:
-                lo = window_start.get(marker, a)
-                window_start[marker] = line_no + 1
-                for j in range(lo, line_no):
-                    if j in def_lines or marker not in self.lines[j]:
-                        continue
-                    self.footnote_lines.add(line_no)
-                    self.footnote_calls.append(
-                        f"#footnote(numbering: n => {tstr(label)})[{_Inline()(text)}]")
-                    sentinel = f"\x03{len(self.footnote_calls) - 1}\x03"
-                    self.lines[j] = self.lines[j].replace(marker, sentinel, 1)
-                    break
+        """Apply source-aware reference positions without mutating other markers."""
+        plan = plan_bindings("\n".join(self.lines))
+        replacements = []
+        for note in plan:
+            self.footnote_lines.add(note.definition)
+            self.footnote_lines.update(note.continuation)
+            content = _Inline()(note.text)
+            if note.continuation:
+                extra = [self.lines[i].strip() for i in note.continuation]
+                close = extra.index(":::")
+                elements = [s for s in extra[1:close] if s]
+                tail = " ".join(s for s in extra[close + 1:] if s)
+                # The source locator belongs to the end of the claim, so
+                # keep it there instead of stranding it on another page.
+                if tail and elements:
+                    elements[-1] += " " + tail
+                content += "\n\n" + self._claim(elements, note.definition)
+            self.footnote_calls.append(
+                f"#footnote(numbering: n => {tstr(note.label)})[{content}]")
+            replacements.append((note.line, note.offset, note.marker,
+                                 f"\x03{len(self.footnote_calls) - 1}\x03"))
+        # Replacing right-to-left preserves each original line offset.
+        for line, offset, marker, sentinel in sorted(replacements, reverse=True):
+            text = self.lines[line]
+            self.lines[line] = text[:offset] + sentinel + text[offset + len(marker):]
 
     def _inline(self, raw: str, line_no: int, **kw) -> str:
         return self.inline(raw, **kw)

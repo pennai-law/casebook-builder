@@ -125,7 +125,7 @@
     set text(size: 8.5pt)
     set par(leading: 10.5pt - 8.5pt, spacing: 10.5pt - 8.5pt,
             first-line-indent: (amount: indent, all: true))
-    par[#num #it.note.body]
+    [#num #it.note.body]
   }
 
   // Code spans print in the body face: Typst's embedded mono font is not
@@ -293,11 +293,14 @@
         block(sticky: true, line)
       } else if is-el(it) {
         let (lab, words) = it
-        if lab == none {
+        let element = if lab == none {
           pad(left: base, par(hanging-indent: indent, words))
         } else {
           pad(left: base, par(hanging-indent: lab-w, hang(lab, lab-w) + words))
         }
+        // Keep a labeled element together when it can fit a usable page.
+        let fits = measure(block(width: text-measure - 2 * indent, element)).height <= text-height - lead
+        block(breakable: not fits, element)
       } else {
         it
       }
@@ -351,41 +354,16 @@
 // Figures that follow one another with no text between them (`figs`) must
 // not queue up as separate floats: two large ones would then take a page
 // each, and the second would land two pages past its paragraph. So the
-// leading figures that fit in what is left of the anchor's page go there
-// as one float, at full size; the rest share one float at the top of the
-// next page, stacked in order. A group taller than the text block is
-// shrunk to fit it, every image by the same factor and never below 85% of
-// its width; captions and credits keep their size. Figures that would not
-// all fit on one page even at 85% are packed greedily, in order: each float
-// takes as many as fit at 85% or more, the next float the rest, so three
-// large figures land two on one page and one on the next. Only a single
-// figure taller than the page at 85% is set alone at full size.
+// group is packed greedily in source order using the available full-page
+// measure. The grouping is independent of the anchor's current position;
+// querying here() to decide a split can cause pagination to oscillate.
+// The float then goes on the anchor page when space permits, or the next.
 #let fig-measure = text-measure
 #let fig-body-bottom = trim-height - margin-bottom  // the foot of the text block
 #let fig-body-height = text-height
 #let fig-clearance = 14pt                   // between a float and the text
 #let fig-gap = 14pt                         // between figures in a group
 #let fig-min-scale = 0.85
-
-// The height the footnotes on the current page take at its foot (needs
-// context), measured with the entry rule of `book` (number, space, body at
-// 8.5/10.5 with the first-line indent), plus the separator's clearance and
-// rule, the gap between entries, and one line of margin for what the
-// estimate cannot see (a note that lands here later, a reflow).
-#let footnotes-height() = {
-  let pg = here().page()
-  let notes = query(footnote).filter(n => n.location().page() == pg)
-  if notes.len() == 0 { return 0pt }
-  let entry(n) = {
-    let num = numbering(n.numbering, ..counter(footnote).at(n.location()))
-    measure(block(width: fig-measure, {
-      set text(size: 8.5pt)
-      set par(leading: 10.5pt - 8.5pt, first-line-indent: (amount: indent, all: true))
-      par[#num #n.body]
-    })).height
-  }
-  8pt + 0.4pt + lead + notes.map(n => entry(n) + 2pt).sum()
-}
 
 #let fig-block(src, width, caption, credit, alt) = block(breakable: false, width: 100%, {
   set par(first-line-indent: 0pt, justify: false, leading: 2pt)
@@ -440,23 +418,7 @@
     let full = measure(fig-block(src, w, caption, credit, alt), width: fig-measure).height
     (src, w, caption, credit, alt, full, measure(image(src, width: w)).height)
   })
-  // How many leading figures fit, unshrunk, below the call on this page.
-  let room = (fig-body-bottom - here().position().y - fig-clearance
-              - footnotes-height())
-  let k = 0
-  let used = 0pt
-  for it in items {
-    let need = used + it.at(5) + if k > 0 { fig-gap } else { 0pt }
-    if need > room { break }
-    used = need
-    k += 1
-  }
-  if k == items.len() or k == 0 {
-    fig-group(items)
-  } else {
-    fig-group(items.slice(0, k))
-    fig-group(items.slice(k))
-  }
+  fig-group(items)
 }
 
 #let fig(src, width, caption, credit, alt) = figs((src, width, caption, credit, alt))

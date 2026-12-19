@@ -1,45 +1,127 @@
-"""The converter's footnote bindings, exposed for verify.
+"""Resolve footnote definitions to specific markdown reference occurrences.
 
-`convert._Converter._plan_footnotes` decides which definition line becomes
-a footnote and which marker occurrence calls it. verify used to keep its
-own copy of that rule, and the copy drifted (commit 7cdb65d changed the
-converter only): a note defined before its marker was expected in the
-footnote stream though the converter prints it as a body paragraph. This
-module runs the converter's own planner and reads its result, so there is
-one owner of the rule. It does not change convert.py.
+Provider-style numeric markers are also used for claim labels and quoted
+text. A case heading or a new judge attribution starts a new opinion scope;
+only attached numeric markers and explicit Markdown references qualify. Source
+assembly resolves retained references to their raw definition occurrences
+before this layout planner runs. A definition with no qualifying reference
+stays visible as body text, as in the former converter.
 """
 from __future__ import annotations
 
 import re
-from pathlib import Path
+from typing import NamedTuple
 
-from casebook.typst.convert import _Converter
+JUDGE_LINE_RE = re.compile(
+    r"^(?:\*\d+\s+)?(?:"
+    r"(?:(?:MR|Mr)\.\s+)?(?:(?:CHIEF|Chief)\s+)?(?:JUSTICE|Justice)\s+[A-Z][A-Z\u2019'\-]+"
+    r"|(?:[A-Z][A-Z\u2019'\-. ]*[A-Z]|[A-Z][a-z\u2019'\-]+(?: [A-Z][a-z\u2019'\-]+){0,2}),"
+    r"\s+(?:(?:Chief|Circuit|District|Senior)\s+)*(?:Judge|Justice|J\.)(?=[.,:]|$)"
+    r"|(?:[A-Z][a-z]+\s+)?Opinion\s.{0,60}?filed\s+by\s"
+    r")"
+)
+OPINION_FN_DEF_RE = re.compile(r"^\[(\d+|\*)\]\s+(.*)$")
+MD_FN_DEF_RE = re.compile(r"^\[\^([^\]]+)\]:\s*(.*)$")
 
-_SENTINEL_RE = re.compile("\x03(\\d+)\x03")
+
+class NoteBinding(NamedTuple):
+    definition: int
+    line: int
+    offset: int
+    label: str
+    marker: str
+    text: str
+    continuation: tuple[int, ...]
+
+
+def _continuation(lines: list[str], start: int, text: str) -> tuple[int, ...]:
+    """An explicit claim fence introduced by a note's colon remains part
+    of that note, as does its following standalone appendix locator."""
+    if not text.rstrip().endswith(":"):
+        return ()
+    i = start + 1
+    while i < len(lines) and not lines[i].strip():
+        i += 1
+    if i == len(lines) or lines[i].strip() != "::: claim":
+        return ()
+    first = i
+    i += 1
+    while i < len(lines) and lines[i].strip() != ":::":
+        i += 1
+    if i == len(lines):
+        raise ValueError(f"unterminated claim in note at line {start + 1}")
+    end = i + 1
+    i = end
+    while i < len(lines) and not lines[i].strip():
+        i += 1
+    if i < len(lines) and re.fullmatch(r"(?:App\.|J\.A\.)\s+[\d,–-]+\.?", lines[i].strip()):
+        end = i + 1
+    return tuple(range(first, end))
+
+
+def plan_bindings(markdown: str) -> list[NoteBinding]:
+    lines = markdown.splitlines()
+    definitions = {}
+    scopes = []
+    cases = []
+    scope = 0
+    case = 0
+    claim = False
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if s.startswith(("# ", "## ")):
+            scope += 1
+            case += 1
+        elif JUDGE_LINE_RE.match(s) and not re.search(r"\b(?:dissents|concurs)\.$", s):
+            scope += 1
+        scopes.append(scope)
+        cases.append(case)
+        if s == "::: claim" or s.startswith(":::claim"):
+            claim = True
+        elif s == ":::":
+            claim = False
+        match = MD_FN_DEF_RE.match(s)
+        if match:
+            definitions[i] = (f"[^{match[1]}]", match[1].rsplit("-", 1)[-1], match[2])
+        elif not claim and (match := OPINION_FN_DEF_RE.match(s)):
+            definitions[i] = (f"[{match[1]}]", match[1], match[2])
+
+    plan = []
+    windows: dict[tuple[int, str], int] = {}
+    for i, (marker, label, text) in definitions.items():
+        key = cases[i], marker
+        lower = windows.get(key, 0)
+        windows[key] = i + 1
+        candidates = []
+        for j in range(lower, i):
+            if cases[j] != cases[i] or j in definitions:
+                continue
+            for m in re.finditer(re.escape(marker), lines[j]):
+                explicit = marker.startswith("[^")
+                attached = m.start() > 0 and not lines[j][m.start() - 1].isspace()
+                # A spaced bracketed number can identify a quantity or
+                # claim element; only an attached marker or explicit
+                # markdown reference is evidence of a note.
+                if not (explicit or attached):
+                    continue
+                candidates.append((j, m.start()))
+        if not candidates:
+            continue
+        # Some providers aggregate an opinion's notes after the final
+        # separate opinion. Prefer the current opinion, but allow a unique
+        # case-wide attached reference when no local one exists.
+        hits = candidates
+        local = [c for c in hits if scopes[c[0]] == scopes[i]]
+        if local:
+            hits = local
+        elif len(hits) != 1:
+            continue
+        j, offset = hits[0]
+        plan.append(NoteBinding(i, j, offset, label, marker, text,
+                                _continuation(lines, i, text)))
+    return plan
 
 
 def footnote_bindings(markdown: str) -> list[tuple[int, int, str, str]]:
-    """(definition line, marker line, label, marker) for every footnote the
-    converter binds, in definition order. Line numbers index
-    `markdown.splitlines()`. The bound marker is the first occurrence of
-    `marker` on the marker line."""
-    conv = _Converter(markdown, Path("."), None)
-    # The planner appends one call per bound definition, scope by scope and
-    # line by line, so the k-th call belongs to the k-th bound definition.
-    def_lines = sorted(conv.footnote_lines)
-    original = markdown.splitlines()
-    calls: dict[int, int] = {}
-    for line_no, line in enumerate(conv.lines):
-        for m in _SENTINEL_RE.finditer(line):
-            calls[int(m.group(1))] = line_no
-    out = []
-    for k, def_line in enumerate(def_lines):
-        text = original[def_line].strip()
-        md = re.match(r"^\[\^([^\]]+)\]:", text)
-        if md:
-            marker, label = f"[^{md.group(1)}]", md.group(1).rsplit("-", 1)[-1]
-        else:
-            label = re.match(r"^\[(\d+|\*)\]", text).group(1)
-            marker = f"[{label}]"
-        out.append((def_line, calls[k], label, marker))
-    return out
+    """Compatibility view of the planner, in definition order."""
+    return [(n.definition, n.line, n.label, n.marker) for n in plan_bindings(markdown)]
