@@ -668,3 +668,111 @@ def test_verify_agrees_on_stripped_citations():
     assert "S.Ct." not in v._expected_markdown(spec, raw)
     assert "J.A." not in v._expected_markdown(spec, raw)
     assert [f for f in verify_case(spec, raw) if f.severity == "error"] == []
+
+
+# --- addendum: lint warnings (rules 22 and 26) ------------------------------
+
+BACKREF_RAW = (
+    "Justice X delivered the opinion of the Court.\n"
+    "\n"
+    "In Hotchkiss v. Greenwood the Court condemned a doorknob.\n"
+    "\n"
+    "Congress later wrote a statute, which read:\n"
+    "\n"
+    "\"A patent may not be obtained though the invention is not identically disclosed.\"\n"
+    "\n"
+    "As we have seen, the test is old. Hotchkiss, supra, at 267, set it out.\n"
+)
+
+
+def _lint(findings, check):
+    return [f for f in findings if f.check == check]
+
+
+def test_supra_with_cut_antecedent_warns():
+    spec = base_spec([
+        {"type": "keep", "start": "Justice X", "end": "of the Court."},
+        {"type": "omit", "start": "In Hotchkiss", "end": "doorknob.", "notice": "ellipsis"},
+        {"type": "keep", "start": "As we have seen", "end": "set it out."},
+    ])
+    found = _lint(verify_case(spec, BACKREF_RAW), "back-reference")
+    assert any("Hotchkiss" in f.message and "supra" in f.message for f in found)
+    assert all(f.severity == "warning" for f in found)
+
+
+def test_supra_with_kept_antecedent_is_quiet():
+    spec = base_spec([
+        {"type": "keep", "start": "Justice X", "end": "doorknob."},
+        {"type": "keep", "start": "Hotchkiss, supra", "end": "set it out."},
+    ])
+    assert _lint(verify_case(spec, BACKREF_RAW), "back-reference") == []
+
+
+def test_which_read_with_cut_quotation_warns():
+    spec = base_spec([
+        {"type": "keep", "start": "Justice X", "end": "doorknob."},
+        {"type": "keep", "start": "Congress later", "end": "which read:"},
+        {"type": "omit", "start": "\"A patent", "end": "disclosed.\"", "notice": "ellipsis"},
+    ])
+    found = _lint(verify_case(spec, BACKREF_RAW), "back-reference")
+    assert any("which read:" in f.message for f in found)
+
+
+def test_which_read_with_kept_quotation_is_quiet():
+    spec = base_spec([
+        {"type": "keep", "start": "Justice X", "end": "disclosed.\""},
+    ])
+    assert _lint(verify_case(spec, BACKREF_RAW), "back-reference") == []
+
+
+def test_as_we_have_seen_after_a_cut_warns():
+    spec = base_spec([
+        {"type": "keep", "start": "Justice X", "end": "of the Court."},
+        {"type": "omit", "start": "In Hotchkiss", "end": "disclosed.\"", "notice": "ellipsis"},
+        {"type": "keep", "start": "As we have seen", "end": "the test is old."},
+    ])
+    found = _lint(verify_case(spec, BACKREF_RAW), "back-reference")
+    assert any("as we have seen" in f.message.lower() for f in found)
+
+
+def test_as_we_have_seen_with_nothing_cut_is_quiet():
+    spec = base_spec([
+        {"type": "keep", "start": "Justice X", "end": "the test is old."},
+    ])
+    assert _lint(verify_case(spec, BACKREF_RAW), "back-reference") == []
+
+
+CAPTION_RAW = (
+    "GRAHAM ET AL. v. JOHN DEERE CO. OF KANSAS CITY ET AL.\n"
+    "\n"
+    "No. 11.\n"
+    "\n"
+    "Supreme Court of United States.\n"
+    "\n"
+    "MR. JUSTICE CLARK delivered the opinion of the Court.\n"
+    "\n"
+    "After a lapse of 15 years, the Court again focuses upon patentability.\n"
+)
+
+
+def test_caption_kept_before_the_judge_line_warns():
+    spec = base_spec([
+        {"type": "keep", "start": "No. 11.", "end": "patentability."},
+    ])
+    found = _lint(verify_case(spec, CAPTION_RAW), "caption-before-judge")
+    assert len(found) == 2  # "No. 11." and "Supreme Court of United States."
+    assert all(f.severity == "warning" for f in found)
+    assert not [f for f in verify_case(spec, CAPTION_RAW) if f.severity == "error"]
+
+
+def test_no_caption_warning_when_the_excerpt_starts_at_the_judge_line():
+    spec = base_spec([
+        {"type": "heading", "level": 2, "text": "Graham v. John Deere Co., 383 U.S. 1 (1966)"},
+        {"type": "keep", "start": "MR. JUSTICE CLARK", "end": "patentability."},
+    ])
+    assert _lint(verify_case(spec, CAPTION_RAW), "caption-before-judge") == []
+
+
+def test_no_caption_warning_without_a_judge_line():
+    spec = base_spec([{"type": "keep", "start": "No. 11.", "end": "United States."}])
+    assert _lint(verify_case(spec, CAPTION_RAW), "caption-before-judge") == []

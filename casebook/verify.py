@@ -280,6 +280,163 @@ def verify_case(spec: dict, raw: str) -> list[Finding]:
             )
         )
 
+    # 7. Lint (warnings only): back-references whose antecedent was cut
+    #    (rule 22) and caption material kept before the judge line (rule 26).
+    findings.extend(_lint_back_references(spec, raw))
+    findings.extend(_lint_caption_before_judge(spec, result.markdown))
+
+    return findings
+
+
+# --- lint warnings: companion rules 22 and 26 ------------------------------
+#
+# Both are heuristics and report at warning severity only: they point an
+# editor at a likely problem and never fail a build.
+
+_BACK_REFERENCE_RE = re.compile(
+    r"\bsupra\b|\bas we have seen\b|\bwhich read:|\bset out above\b", re.IGNORECASE
+)
+# The capitalised word just before "supra" names its antecedent:
+# "Hotchkiss, supra" -> "Hotchkiss"; "H. R. Rep., supra" -> "Rep.".
+_SUPRA_ANTECEDENT_RE = re.compile(r"([A-Z][\w.'&-]*)\s*,?\s*$")
+
+
+def _spec_spans(spec: dict, working: str) -> tuple[list[tuple[int, int]], list[tuple[int, int, str]], list[tuple[int, str]]]:
+    """Walk the spec against the fixed raw text and return its keep spans,
+    its omit spans (with their notice), and its heading/insert texts keyed
+    by the raw offset at which they appear."""
+    keeps: list[tuple[int, int]] = []
+    omits: list[tuple[int, int, str]] = []
+    authored: list[tuple[int, str]] = []
+    cursor = 0
+    for block in spec["blocks"]:
+        kind = block["type"]
+        if kind in ("keep", "omit"):
+            start = _find(working, block["start"], cursor, f"{kind} start")
+            end = _find(working, block["end"], start, f"{kind} end") + len(block["end"])
+            if kind == "keep":
+                keeps.append((start, end))
+            else:
+                omits.append((start, end, block["notice"]))
+            cursor = end
+        elif kind == "heading" or (kind == "insert" and "text" in block):
+            authored.append((cursor, block["text"]))
+    return keeps, omits, authored
+
+
+def _lint_back_references(spec: dict, raw: str) -> list[Finding]:
+    """Rule 22: a back-reference in kept text whose antecedent was cut.
+
+    Heuristic, per phrase:
+    - "supra": the capitalised word before it is the antecedent. Warn if
+      that word appears earlier in the raw opinion but nowhere earlier in
+      the kept text (or the spec's headings and inserts). A supra with no
+      capitalised antecedent ("n. 3, supra"), or one the raw text never
+      names earlier, is not judged.
+    - "which read:": the quotation it introduces must be kept. Warn if the
+      first character after the colon falls outside every keep span.
+    - "as we have seen", "set out above": the antecedent can't be located
+      textually. Warn if any ellipsis omission precedes the phrase, so the
+      editor checks the earlier discussion survives.
+    """
+    working, _ = _apply_fixes(raw, spec.get("fixes", {}))
+    keeps, omits, authored = _spec_spans(spec, working)
+    findings: list[Finding] = []
+
+    def kept_before(point: int) -> str:
+        parts = [working[a:min(b, point)] for a, b in keeps if a < point]
+        parts += [text for at, text in authored if at <= point]
+        return "\n".join(parts)
+
+    def in_keep(point: int) -> bool:
+        return any(a <= point < b for a, b in keeps)
+
+    for start, end in keeps:
+        for match in _BACK_REFERENCE_RE.finditer(working, start, end):
+            phrase = match.group(0)
+            pos = match.start()
+            context = working[max(start, pos - 60) : match.end() + 20].replace("\n", " ")
+            lowered = phrase.lower()
+            if lowered == "supra":
+                antecedent = _SUPRA_ANTECEDENT_RE.search(working[max(start, pos - 60) : pos])
+                if not antecedent:
+                    continue
+                word = antecedent.group(1)
+                word_at = max(start, pos - 60) + antecedent.start(1)
+                if word in working[:word_at] and word not in kept_before(word_at):
+                    findings.append(Finding(
+                        "back-reference", "warning",
+                        f"{spec['id']}: {word!r}, supra refers back to text that was cut "
+                        f"-- {word!r} is named earlier in the opinion but not in the "
+                        f"kept text. Context: ...{context.strip()}...",
+                    ))
+            elif lowered == "which read:":
+                after = match.end()
+                while after < len(working) and working[after].isspace():
+                    after += 1
+                if after < len(working) and not in_keep(after):
+                    findings.append(Finding(
+                        "back-reference", "warning",
+                        f"{spec['id']}: 'which read:' introduces text that was cut. "
+                        f"Context: ...{context.strip()}...",
+                    ))
+            elif any(o_end <= pos and notice == "ellipsis" for _o, o_end, notice in omits):
+                findings.append(Finding(
+                    "back-reference", "warning",
+                    f"{spec['id']}: {phrase!r} follows an omission; check that what "
+                    f"it refers back to was kept. Context: ...{context.strip()}...",
+                ))
+    return findings
+
+
+# The judge line that opens the opinion proper.
+_JUDGE_LINE_RE = re.compile(
+    r"delivered the opinion|^PER CURIAM|^Per Curiam|Opinion for the court filed by"
+    r"|^[A-Z][A-Za-z'\-]+, (?:Chief )?(?:Circuit|District) Judge\.",
+    re.MULTILINE,
+)
+# What a caption paragraph looks like: docket and court lines, argument and
+# decision dates, party designations, a bare reporter cite, "Before" lines.
+_CAPTION_RE = re.compile(
+    r"\bNo\. ?\d|\bNos\. ?\d|\bArgued\b|\bDecided\b|\bCERTIORARI\b|\bSupreme Court of\b"
+    r"|\bCourt of Appeals\b|\bAppeal from\b|\b(?:Plaintiffs?|Defendants?)-(?:Appellants?|Appellees?)\b"
+    r"|\b(?:Petitioners?|Respondents?|Appellants?|Appellees?)\.?$|^Before\b"
+    r"|^\d+ (?:U\.\s?S\.|F\.\s?[234]d|F\.4th|S\.\s?Ct\.) \d+(?: \(\d{4}\))?\.?$",
+    re.MULTILINE,
+)
+
+
+def _looks_like_caption(paragraph: str) -> bool:
+    if len(paragraph) > 400:
+        return False
+    if _CAPTION_RE.search(paragraph):
+        return True
+    letters = [c for c in paragraph if c.isalpha()]
+    return len(letters) >= 10 and sum(c.isupper() for c in letters) / len(letters) > 0.6 \
+        and " v. " in paragraph
+
+
+def _lint_caption_before_judge(spec: dict, markdown: str) -> list[Finding]:
+    """Rule 26: a kept block before the judge line that looks like a
+    caption. Headings, editorial inserts, figures and ellipses are the
+    editor's own and are skipped. No judge line, no judgement."""
+    paragraphs = markdown.split("\n\n")
+    judge = next((i for i, p in enumerate(paragraphs) if _JUDGE_LINE_RE.search(p)), None)
+    if judge is None:
+        return []
+    findings = []
+    for paragraph in paragraphs[:judge]:
+        text = paragraph.strip()
+        if not text or text.startswith(("#", "![")) or text == ELLIPSIS:
+            continue
+        if text.startswith("[") and text.endswith("]"):
+            continue
+        if _looks_like_caption(text):
+            findings.append(Finding(
+                "caption-before-judge", "warning",
+                f"{spec['id']}: kept text before the judge line looks like caption "
+                f"material: {text[:100]!r}",
+            ))
     return findings
 
 
