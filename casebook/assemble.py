@@ -15,6 +15,18 @@ from casebook.specs import validate_spec
 ELLIPSIS = ". . ."
 DELETION_NOTICE = "[Justice {author}'s {kind} opinion is omitted.]"
 
+# A structural-role fence line: the opening `::: claim` / `::: subdivision` /
+# `::: disposition` or the closing `:::`, each on a line of its own. Task 4's
+# converter and verify_pdf's `_sentences` use this to strip or read fences.
+ROLE_FENCE_RE = re.compile(r"^:::(?: (?:claim|subdivision|disposition))?[ \t]*$", re.MULTILINE)
+
+
+def wrap_role(text: str, role: str) -> str:
+    """Fence a kept span for the typesetter: opening and closing fence on
+    their own lines, the span itself untouched between them."""
+    return f"::: {role}\n{text}\n:::"
+
+
 _FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]\s]+)\]")
 
 # A blank line in the raw text -- two or more newlines with only horizontal
@@ -556,16 +568,22 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
     # lines on both sides of it.
     last_real_end = 0
     gap_open = False
+    # True while the last piece emitted is a role fence block: the next
+    # piece must start on its own paragraph, never splice inline after the
+    # closing fence.
+    after_role = False
 
     def _join_for(point: int) -> str:
-        if not gap_open:
+        if after_role or not gap_open:
             return "para"
         return "para" if _crosses_paragraph(working[last_real_end:point]) else "inline"
 
-    def _append(text: str, join: str) -> None:
+    def _append(text: str, join: str, role: str | None = None) -> None:
+        nonlocal after_role
         if pieces:
             joins.append(join)
-        pieces.append(text)
+        pieces.append(wrap_role(text, role) if role else text)
+        after_role = bool(role)
 
     def flush_ellipsis(join: str) -> None:
         nonlocal pending_ellipsis
@@ -591,7 +609,10 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
             if starts_footnote_block(text, source_labels):
                 drop_ellipsis()
             flush_ellipsis(join)
-            _append(text, join)
+            role = block.get("role")
+            # A role block always opens on its own line, even after an
+            # inline omission; the ellipsis above keeps the natural join.
+            _append(text, "para" if role else join, role)
             kept.append(text)
             audit["kept_chars"] += len(text)
             cursor = end

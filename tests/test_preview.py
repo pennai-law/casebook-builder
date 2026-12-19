@@ -127,3 +127,14 @@ def test_render_preview_agrees_with_assemble_after_fixes():
     assert preview_text == assembled_text
     assert "opinoin" not in preview_text
     assert "opinoin" not in assembled_text
+
+
+def test_preview_shows_role_marker():
+    spec = base_spec([
+        {"type": "keep", "start": "Justice NELSON", "end": "of the court."},
+        {"type": "omit", "start": "The suit", "end": "infringement.", "notice": "ellipsis"},
+        {"type": "keep", "start": "The judgment", "end": "affirmed.", "role": "disposition"},
+    ])
+    out = render_preview(spec, RAW)
+    assert "{++::: disposition++}\nThe judgment is affirmed.\n{++:::++}" in out
+    assert out.count("{++::: ") == 1

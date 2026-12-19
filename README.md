@@ -47,6 +47,36 @@ library functions behind them are implemented and used by `build`, but
 invoking them from the CLI prints to stderr and exits non-zero rather than
 reporting a success it did not perform.
 
+## Structural roles
+
+A `keep` block may carry an optional `"role"` that marks what the kept span
+is, so the typesetter can set it apart. The text itself is never changed.
+
+| Role          | Marks                                                         |
+|---------------|---------------------------------------------------------------|
+| `claim`       | a patent claim reproduced in the opinion                      |
+| `subdivision` | an opinion subdivision line (`I.`, `II.`, `A.`)               |
+| `disposition` | the court's disposition (`AFFIRMED`, `REVERSED`, and the like) |
+
+```json
+{"type": "keep", "start": "It is so ordered.", "end": "It is so ordered.", "role": "disposition"}
+```
+
+Assembly wraps the span in a fence, each fence line on its own line:
+
+```
+::: disposition
+It is so ordered.
+:::
+```
+
+A role span always starts and ends its own paragraph, even after an
+intra-paragraph omission. An omission marker directly before a role span
+still prints, ahead of the opening fence. `verify` re-derives the same fences
+from the spec, and `casebook preview` shows them as `{++::: role++}` and
+`{++:::++}`. Specs without `role` assemble exactly as before. Other tools
+find fence lines with `casebook.assemble.ROLE_FENCE_RE`.
+
 ## Figures
 
 A figure is a markdown image line on its own paragraph. Paths resolve from

@@ -180,6 +180,14 @@
         "end": {
           "type": "string",
           "minLength": 1
+        },
+        "role": {
+          "description": "Structural role of the kept span, for the typesetter. 'claim': a patent claim reproduced in the opinion. 'subdivision': an opinion subdivision heading line (I., II., A.). 'disposition': the court's disposition (AFFIRMED, REVERSED and the like). Assembly wraps the span in a '::: role' / ':::' fence on their own lines; the kept text itself is unchanged.",
+          "enum": [
+            "claim",
+            "subdivision",
+            "disposition"
+          ]
         }
       }
     },

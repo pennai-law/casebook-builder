@@ -798,3 +798,36 @@ def test_verify_mirrors_pin_stripping():
                      strip_citations=["pins"])
     assert v._expected_markdown(spec, raw) == "Justice X delivered it. Id. Id. Done."
     assert verify_case(spec, raw) == []
+
+
+def test_verify_case_accepts_roles():
+    spec = base_spec([
+        {"type": "keep", "start": "Justice NELSON", "end": "of the court.[^1]", "role": "claim"},
+        {"type": "keep", "start": "The suit", "end": "doorknobs.", "role": "disposition"},
+        {"type": "keep", "start": "[^1]:", "end": "footnote body."},
+    ])
+    findings = verify_case(spec, RAW)
+    assert not [f for f in findings if f.severity == "error"], findings
+
+
+def test_verify_case_flags_role_fences_that_differ_from_spec():
+    from casebook.assemble import assemble
+    import casebook.verify as v
+
+    spec = base_spec([
+        {"type": "keep", "start": "Justice NELSON", "end": "of the court.[^1]", "role": "claim"},
+        {"type": "keep", "start": "The suit", "end": "doorknobs."},
+        {"type": "keep", "start": "[^1]:", "end": "footnote body."},
+    ])
+    plain = json_copy(spec)
+    del plain["blocks"][0]["role"]
+    # The expectation is derived from the spec, so a role-less assembly of
+    # the same text is a provenance error.
+    expected = v._expected_markdown(spec, RAW)
+    assert expected.startswith("::: claim\n")
+    assert expected != assemble(plain, RAW).markdown
+
+
+def json_copy(x):
+    import json
+    return json.loads(json.dumps(x))

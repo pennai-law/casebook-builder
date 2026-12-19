@@ -95,3 +95,24 @@ def test_licensed_rights_requires_a_note():
     assert "rights_note" in str(exc.value)
     spec["source"]["rights_note"] = "Reproduced by permission of the publisher."
     validate_spec(spec)
+
+
+def test_schema_accepts_role():
+    for role in ("claim", "subdivision", "disposition"):
+        good = json.loads(json.dumps(VALID))
+        good["blocks"][1]["role"] = role
+        validate_spec(good)
+
+
+def test_schema_rejects_unknown_role():
+    bad = json.loads(json.dumps(VALID))
+    bad["blocks"][1]["role"] = "holding"
+    with pytest.raises(SpecError):
+        validate_spec(bad)
+
+
+def test_role_is_rejected_on_non_keep_blocks():
+    bad = json.loads(json.dumps(VALID))
+    bad["blocks"][3]["role"] = "claim"
+    with pytest.raises(SpecError):
+        validate_spec(bad)

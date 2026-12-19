@@ -43,6 +43,7 @@ def render_preview(spec: dict, raw: str) -> str:
     working, _ = _apply_fixes(raw, spec.get("fixes", {}))
     spans: list[tuple[int, int]] = []
     additions: list[tuple[int, str]] = []
+    fences: list[tuple[int, str]] = []
     figures: list[dict] = []
     cursor = 0
     for block in spec["blocks"]:
@@ -52,6 +53,11 @@ def render_preview(spec: dict, raw: str) -> str:
             end = _find(working, block["end"], start, f"{kind} end") + len(block["end"])
             if kind == "omit":
                 spans.append((start, end))
+            elif block.get("role"):
+                # Fence markers are inserted source-side, so they take the
+                # insertion mark; the line breaks around them stay plain.
+                fences.append((start, _mark(f"::: {block['role']}") + "\n"))
+                fences.append((end, "\n" + _mark(":::")))
             cursor = end
         elif kind == "insert" and block["class"] == "figure":
             figures.append(block)
@@ -86,6 +92,7 @@ def render_preview(spec: dict, raw: str) -> str:
     # the cursor belongs before whatever the next block strikes there.
     events: list[tuple[int, int, object]] = [
         *((pos, 0, ("add", text)) for pos, text in additions),
+        *((pos, 0, ("raw", text)) for pos, text in fences),
         *((start, 1, ("strike", end)) for start, end in spans),
     ]
     for pos, _rank, payload in sorted(events, key=lambda e: (e[0], e[1])):
@@ -99,6 +106,9 @@ def render_preview(spec: dict, raw: str) -> str:
             end = payload[1]
             out.append("~~" + working[pos:end] + "~~")
             last = end
+        elif payload[0] == "raw":
+            out.append(payload[1])
+            last = pos
         else:
             out.append(_mark(payload[1]))
             last = pos

@@ -8,6 +8,7 @@ from typing import NamedTuple
 from casebook.assemble import (
     DELETION_NOTICE,
     ELLIPSIS,
+    ROLE_FENCE_RE,
     _apply_fixes,
     _crosses_paragraph,
     _find,
@@ -20,6 +21,7 @@ from casebook.assemble import (
     strip_citations,
     strip_orphan_footnote_markers,
     strip_star_pages,
+    wrap_role,
 )
 from casebook.render import (
     BOTTOM_MARGIN,
@@ -78,16 +80,19 @@ def _expected_markdown(spec: dict, raw: str) -> str:
     # lines on both sides of it.
     last_real_end = 0
     gap_open = False
+    after_role = False  # last piece is a role fence block: next starts a paragraph
 
     def _join_for(point: int) -> str:
-        if not gap_open:
+        if after_role or not gap_open:
             return "para"
         return "para" if _crosses_paragraph(working[last_real_end:point]) else "inline"
 
-    def _append(text: str, join: str) -> None:
+    def _append(text: str, join: str, role: str | None = None) -> None:
+        nonlocal after_role
         if pieces:
             joins.append(join)
-        pieces.append(text)
+        pieces.append(wrap_role(text, role) if role else text)
+        after_role = bool(role)
 
     def flush_ellipsis(join: str) -> None:
         nonlocal pending_ellipsis
@@ -105,7 +110,8 @@ def _expected_markdown(spec: dict, raw: str) -> str:
             if starts_footnote_block(working[start:end], source_labels):
                 pending_ellipsis = False  # no ellipsis before the notes
             flush_ellipsis(join)
-            _append(working[start:end], join)
+            role = block.get("role")
+            _append(working[start:end], "para" if role else join, role)
             kept.append(working[start:end])
             cursor = end
             last_real_end = end
@@ -424,7 +430,11 @@ def _lint_caption_before_judge(spec: dict, markdown: str) -> list[Finding]:
     """Rule 26: a kept block before the judge line that looks like a
     caption. Headings, editorial inserts, figures and ellipses are the
     editor's own and are skipped. No judge line, no judgement."""
-    paragraphs = markdown.split("\n\n")
+    # Role fences are markup, not text: drop their lines, and any paragraph
+    # that was only a fence, before judging what is caption material.
+    paragraphs = [
+        ROLE_FENCE_RE.sub("", p).strip("\n") for p in markdown.split("\n\n")
+    ]
     judge = next((i for i, p in enumerate(paragraphs) if _JUDGE_LINE_RE.search(p)), None)
     if judge is None:
         return []

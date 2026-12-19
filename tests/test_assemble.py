@@ -729,3 +729,105 @@ def test_assemble_and_schema_accept_pins():
     out = assemble(spec, raw)
     assert out.markdown == "Justice X delivered it. See Order, 2021 WL 4148651. Done."
     assert out.audit["citations_removed"] == [{"kind": "pins", "text": ", at *6"}]
+
+
+# --- structural roles --------------------------------------------------------
+
+from casebook.assemble import ROLE_FENCE_RE
+
+
+def test_assemble_wraps_role_block():
+    spec = spec_with([
+        {"type": "keep", "start": "Justice NELSON", "end": "of the court."},
+        {"type": "omit", "start": "The suit", "end": "merits of this long discussion at length.",
+         "notice": "none", "category": "source-statement"},
+        {"type": "keep", "start": "The judgment is ", "end": "affirmed.", "role": "disposition"},
+    ])
+    md = assemble(spec, RAW).markdown
+    assert md.endswith("\n\n::: disposition\nThe judgment is affirmed.\n:::")
+    assert md.startswith("Justice NELSON delivered the opinion of the court.")
+
+
+def test_role_spanning_paragraphs_wraps_whole_span():
+    raw = "Intro.\n\nFirst para of claim.\n\nSecond para of claim.\n\nOutro.\n"
+    spec = spec_with([
+        {"type": "keep", "start": "Intro.", "end": "Intro."},
+        {"type": "keep", "start": "First para", "end": "of claim.\n\nSecond para of claim.",
+         "role": "claim"},
+        {"type": "keep", "start": "Outro.", "end": "Outro."},
+    ])
+    md = assemble(spec, raw).markdown
+    assert md == (
+        "Intro.\n\n::: claim\nFirst para of claim.\n\nSecond para of claim.\n:::\n\nOutro."
+    )
+
+
+def test_role_fence_is_on_its_own_lines_after_inline_omission():
+    # An intra-paragraph omission splices inline; a role block must still
+    # start and end on its own lines.
+    raw = "Alpha beta gamma delta epsilon zeta.\n"
+    spec = spec_with([
+        {"type": "keep", "start": "Alpha", "end": "beta"},
+        {"type": "omit", "start": " gamma", "end": "delta", "notice": "ellipsis"},
+        {"type": "keep", "start": "epsilon", "end": "epsilon", "role": "claim"},
+        {"type": "keep", "start": "zeta", "end": "zeta."},
+    ])
+    md = assemble(spec, raw).markdown
+    assert md == "Alpha beta . . .\n\n::: claim\nepsilon\n:::\n\nzeta."
+
+
+def test_ellipsis_before_role_fence_still_prints():
+    spec = spec_with([
+        {"type": "keep", "start": "Justice NELSON", "end": "of the court."},
+        {"type": "omit", "start": "The suit", "end": "merits of this long discussion at length.",
+         "notice": "ellipsis"},
+        {"type": "keep", "start": "The judgment is ", "end": "affirmed.", "role": "disposition"},
+    ])
+    md = assemble(spec, RAW).markdown
+    assert md.endswith("of the court. . . .\n\n::: disposition\nThe judgment is affirmed.\n:::")
+
+
+def test_ellipsis_before_real_heading_is_still_dropped_with_roles_present():
+    spec = spec_with([
+        {"type": "keep", "start": "Justice NELSON", "end": "of the court.", "role": "claim"},
+        {"type": "omit", "start": "The suit", "end": "at length.", "notice": "ellipsis"},
+        {"type": "heading", "level": 2, "text": "II"},
+        {"type": "keep", "start": "The judgment is ", "end": "affirmed."},
+    ])
+    md = assemble(spec, RAW).markdown
+    assert ". . ." not in md
+    assert "::: claim\nJustice NELSON delivered the opinion of the court.\n:::\n\n## II" in md
+
+
+def test_role_fences_survive_the_stripping_stage():
+    raw = "Intro 35 U.S.C. *102* text [*] here.\n\n*12 Star page.\n\nTail.\n"
+    spec = spec_with([
+        {"type": "keep", "start": "Intro", "end": "Tail.", "role": "claim"},
+    ])
+    md = assemble(spec, raw).markdown
+    assert md.startswith("::: claim\n") and md.endswith("\n:::")
+    assert len(ROLE_FENCE_RE.findall(md)) == 2
+
+
+def test_role_fence_regex_matches_open_and_close_only():
+    assert ROLE_FENCE_RE.fullmatch("::: claim")
+    assert ROLE_FENCE_RE.fullmatch("::: subdivision")
+    assert ROLE_FENCE_RE.fullmatch("::: disposition")
+    assert ROLE_FENCE_RE.fullmatch(":::")
+    assert not ROLE_FENCE_RE.fullmatch("::: holding")
+    assert not ROLE_FENCE_RE.search("see ::: claim in text")
+
+
+GOLDEN_NO_ROLES = (
+    "Justice NELSON delivered the opinion of the court. . . . The judgment is affirmed."
+)
+
+
+def test_specs_without_roles_assemble_byte_identically():
+    # Golden output captured before roles existed.
+    spec = spec_with([
+        {"type": "keep", "start": "Justice NELSON", "end": "of the court."},
+        {"type": "omit", "start": "The suit", "end": "at length.", "notice": "ellipsis"},
+        {"type": "keep", "start": "The judgment", "end": "affirmed."},
+    ])
+    assert assemble(spec, RAW).markdown == GOLDEN_NO_ROLES
