@@ -788,3 +788,13 @@ def test_verify_keeps_a_treatise_subsection_in_its_expectation():
     spec = base_spec([{"type": "keep", "start": "Justice X", "end": "pp. 7-18."}])
     assert "\u00a77.03[1]" in v._expected_markdown(spec, raw)
     assert verify_case(spec, raw) == []
+
+
+def test_verify_mirrors_pin_stripping():
+    import casebook.verify as v
+
+    raw = "Justice X delivered it. Id. at *14. Id., slip op. at 22. Done.\n"
+    spec = base_spec([{"type": "keep", "start": "Justice X", "end": "Done."}],
+                     strip_citations=["pins"])
+    assert v._expected_markdown(spec, raw) == "Justice X delivered it. Id. Id. Done."
+    assert verify_case(spec, raw) == []

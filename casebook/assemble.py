@@ -307,8 +307,44 @@ _RECORD_SENTENCE_RE = re.compile(
 _RECORD_CLAUSE_RE = re.compile(rf", {_SIGNAL}{_chain(_JA)}(?=,)")
 
 
+# "Pins": Westlaw/LEXIS star pins and slip-opinion page cites. The case
+# name and the WL, LEXIS or docket number stay: "2008 WL 123456, at *4" ->
+# "2008 WL 123456"; "Id. at *5" -> "Id."; "Id., slip op. at 3" -> "Id.".
+# A star pin is "at" plus one or more "*N" or "*N-M", with an optional
+# "n. N" or "& n. N" attached; the comma or space before it goes too.
+# Reporter pages ("at 1195") and bare "n." references are never touched;
+# star pages are strip_star_pages's job.
+_STAR_PIN = r"\*\d+(?:[-\u2013]\d+)?(?![\d*\-\u2013])"
+_PIN_NOTE = r"(?: &)? nn?\. ?\d+(?:[-\u2013]\d+)?"
+_STAR_PIN_RE = re.compile(
+    rf",? at {_STAR_PIN}(?:, {_STAR_PIN})*(?:{_PIN_NOTE})?"
+)
+_SLIP_PAGE = r"[Ss]lip [Oo]p\.,? at \d+(?:[-\u2013]\d+)?(?!\d)"
+# "at ___ (slip op., at 15)": the blank U.S. page and the parenthetical go
+# together, with the space before them.
+_SLIP_PAREN_RE = re.compile(rf"(?:,? at _{{2,}})? ?\({_SLIP_PAGE}\)")
+_SLIP_RE = re.compile(rf",? {_SLIP_PAGE}")
+
+
+def _remove_pins(pattern: re.Pattern, text: str, removed: list[dict]) -> str:
+    """Remove every match of a pin pattern. When the text before the pin
+    ends in an abbreviation's period and a sentence period follows it
+    ("Id. at *14." -> "Id."), one period goes with the pin."""
+    out: list[str] = []
+    last = 0
+    for match in pattern.finditer(text):
+        start, end = match.span()
+        removed.append({"kind": "pins", "text": match.group(0)})
+        if text[start - 1 : start] == "." and text[end : end + 1] == ".":
+            end += 1
+        out.append(text[last:start])
+        last = end
+    out.append(text[last:])
+    return "".join(out)
+
+
 def strip_citations(markdown: str, kinds) -> tuple[str, list[dict]]:
-    """Remove parallel and/or record citations (companion rule 25).
+    """Remove parallel, pin and/or record citations (companion rule 25).
 
     `kinds` is the spec's "strip_citations" list. Returns the cleaned text
     and one {"kind", "text"} entry per removal, in the order applied.
@@ -328,6 +364,10 @@ def strip_citations(markdown: str, kinds) -> tuple[str, list[dict]]:
             return match.group("official")
 
         markdown = _PARALLEL_RE.sub(_parallel, markdown)
+
+    if "pins" in kinds:
+        for pattern in (_SLIP_PAREN_RE, _SLIP_RE, _STAR_PIN_RE):
+            markdown = _remove_pins(pattern, markdown, removed)
 
     if "record" in kinds:
         def _record(match: re.Match) -> str:

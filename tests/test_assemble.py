@@ -672,3 +672,60 @@ def test_ellipsis_survives_before_a_keep_that_only_looks_like_a_note():
     ])
     out = assemble(spec, raw)
     assert out.markdown == "First.\n\n. . .\n\n[1] heating the mixture."
+
+
+# --- fix round 1, Polk: "pins" strips Westlaw/LEXIS star pins and slip-op pages
+
+
+@pytest.mark.parametrize("before, after", [
+    ("Rule 12(c) Order, 2021 WL 4148651, at *6. In its ruling",
+     "Rule 12(c) Order, 2021 WL 4148651. In its ruling"),
+    ("obligations.\" Id. at *14. Pursuant", "obligations.\" Id. Pursuant"),
+    ("Summary Judgment Order, at *11-12. On appeal", "Summary Judgment Order. On appeal"),
+    ("Post-Trial Order, at *11, *13-14. It explained", "Post-Trial Order. It explained"),
+    ("Post-Trial Memorandum, at *1 n. 1. TWi does not", "Post-Trial Memorandum. TWi does not"),
+    ("convincing, id. at *19 n. 20, and, regardless", "convincing, id., and, regardless"),
+    ("See Post-Trial Memorandum, at *19 & n. 20. In re", "See Post-Trial Memorandum. In re"),
+    ("Meds. Co., 2014 WL 1292802, at *2, 2014 U.S. Dist. LEXIS 41190, at *8 (D. Del.)",
+     "Meds. Co., 2014 WL 1292802, 2014 U.S. Dist. LEXIS 41190 (D. Del.)"),
+    ("ITC Decision, 2022 WL 142328, at *7 (citing BASF)", "ITC Decision, 2022 WL 142328 (citing BASF)"),
+    ("Id., slip op. at 22. The parties", "Id. The parties"),
+    ("Infringement Order, slip op. at 11. Because", "Infringement Order. Because"),
+    ("the order slip op. at 12\u201313 says", "the order says"),
+    ("the Board's Decision, Slip Op. at 7.", "the Board's Decision."),
+    ("Cuozzo, supra, at ___ (slip op., at 15). When", "Cuozzo, supra. When"),
+    ("Cuozzo, 579 U. S., at ___ (slip op., at 16). The Board", "Cuozzo, 579 U. S. The Board"),
+    ("(ROBERTS, C. J., dissenting) (slip op., at 12). Today", "(ROBERTS, C. J., dissenting). Today"),
+])
+def test_pins_removed(before, after):
+    text, removed = strip_citations(before, ["pins"])
+    assert text == after
+    assert removed and all(r["kind"] == "pins" for r in removed)
+
+
+@pytest.mark.parametrize("text", [
+    "Graham, 383 U.S. at 17. Id. at 1195.",
+    "See id. at 1195 n. 3; Chisum, supra, n. 4.",
+    "megestrol *1189 acetate",  # a star page is the other stripper's
+    "(Slip Opinion) OCTOBER TERM, 2015",
+    "a slip of the pen at 5 o'clock",
+    "wherein * marks claim 1 at * positions",
+    # A broken range (Helsinn's "at *51-") is not a whole pin.
+    "the critical date. Id ., at ---- - ----, at *51-.",
+])
+def test_pins_leave_non_pins_alone(text):
+    assert strip_citations(text, ["pins"]) == (text, [])
+
+
+def test_pins_are_off_unless_asked_for():
+    text = "Order, 2021 WL 4148651, at *6. Id., slip op. at 22."
+    assert strip_citations(text, ["parallel", "record"]) == (text, [])
+
+
+def test_assemble_and_schema_accept_pins():
+    raw = "Justice X delivered it. See Order, 2021 WL 4148651, at *6. Done.\n"
+    spec = spec_with([{"type": "keep", "start": "Justice X", "end": "Done."}])
+    spec["strip_citations"] = ["pins"]
+    out = assemble(spec, raw)
+    assert out.markdown == "Justice X delivered it. See Order, 2021 WL 4148651. Done."
+    assert out.audit["citations_removed"] == [{"kind": "pins", "text": ", at *6"}]

@@ -31,13 +31,14 @@
       ]
     },
     "strip_citations": {
-      "description": "Companion rule 25. Citations removed from the assembled case after extraction, for spec-level opt-in. 'parallel': S. Ct., L. Ed. and U.S.P.Q. reporters that follow a first official cite (U.S., F.2d, F.3d, F.4th, Fed. Cl.) in the same citation. 'record': joint-appendix and appendix-page cites (J.A. 123, J.A. 10638:17-19, (A123)). verify re-derives the same removals, and the assembly audit lists each one.",
+      "description": "Companion rule 25. Citations removed from the assembled case after extraction, for spec-level opt-in. 'parallel': S. Ct., L. Ed. and U.S.P.Q. reporters that follow a first official cite (U.S., F.2d, F.3d, F.4th, Fed. Cl.) in the same citation. 'record': joint-appendix and appendix-page cites (J.A. 123, J.A. 10638:17-19, (A123)). 'pins': Westlaw and LEXIS star pins (', at *14') and slip-opinion page cites (', slip op. at 5'); the case name and WL, LEXIS or docket number stay. verify re-derives the same removals, and the assembly audit lists each one.",
       "type": "array",
       "uniqueItems": true,
       "items": {
         "enum": [
           "parallel",
-          "record"
+          "record",
+          "pins"
         ]
       }
     },
