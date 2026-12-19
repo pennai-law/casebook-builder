@@ -515,7 +515,10 @@ class _Converter:
                 else:
                     out.append(f"#subhead({level}, [{self._inline(text, i)}])")
                 # An opinion subhead does not end the case: case scope ends
-                # only at the next level-1 or level-2 heading.
+                # at the next level-1 or level-2 heading, or at a Notes head
+                # (our apparatus, where lists are lists).
+                if NOTES_HEAD_RE.match(text):
+                    case_scope = False
                 i += 1
                 continue
 

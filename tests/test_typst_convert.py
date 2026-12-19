@@ -436,3 +436,15 @@ def test_quote_after_digit_is_not_a_prime(tmp_path):
     assert "\u2032" not in got and "\u2033" not in got
     assert got.startswith("in the 1970\u2019s, a 5\" pipe and a 10' pole;")
     assert got.endswith("Sample 11\"")
+
+
+@pytest.mark.parametrize("head", ["### Notes", "### NOTES", "#### Notes"])
+def test_notes_head_ends_case_scope(head):
+    """Notes are apparatus, not opinion text: lists after a Notes head
+    render as lists even when it directly follows a case."""
+    md = ("## A v. B, 1 U.S. 1 (1900)\n\nOpinion.\n\n1. In the opinion.\n\n"
+          f"{head}\n\n1. A question.\n- A point.")
+    typ = conv(md)
+    assert "1\\. In the opinion." in typ
+    assert "#enum(enum.item(1)[A question.])" in typ
+    assert "#list([A point.])" in typ
