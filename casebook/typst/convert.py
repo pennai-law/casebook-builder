@@ -26,8 +26,11 @@ every character that markup could read as syntax is backslash-escaped
 - a "(" or "." directly after the closing bracket of an inline call
   (`#emph[f](x)` would call the result; `#emph[x].com` a field access).
 
-Straight quotes are left to Typst's smart quotes; verify tolerates curly
-quotes. Strings that are not printed text (image paths, alt text, part
+Straight quotes are left to Typst's smart quotes, except where Typst
+gets a closing quote wrong (after an inline call, or after the space the
+source leaves between nested quotes): a straight quote whose direction is
+unambiguous (see `_curl_closing`) is set as the curly closing mark. verify
+tolerates curly quotes. Strings that are not printed text (image paths, alt text, part
 numbers, footnote labels) go out as Typst string literals with `\\` and `"`
 escaped.
 
@@ -42,15 +45,20 @@ Typst built-ins it can style with set and show rules:
 
     #part-opener(num, title)  #section(num, title)  #subhead(level, title)
     #case-caption(name, cite) #judge(markup)        #statute(label, body)
-    #blockquote(body)         #claim(body)          #subdivision(text)
+    #blockquote(body)         #claim(..items)       #subdivision(kind, text)
     #disposition(text)        #notes-head()         #note(num, lead, body)
     #fig(src, width, caption, credit, alt)          #ellipsis()
+    #figs((src, width, caption, credit, alt), ...)  (consecutive figures)
     #noindent(body)  (the plain paragraph right after a #blockquote)
     built-ins: #table, #list, #enum, #footnote, #raw, #smallcaps, #strong,
                #emph, #super, #line, #pagebreak
 
-A legacy `:::claim label` fence becomes #claim with the label as its first
-line; claims never get the statute callout.
+A claim becomes #claim((num: n, pre: preamble), (label, element), ...),
+with a new preamble for each further numbered claim in the span: the
+preamble's leading number and each element's leading label ("(A)", "a.",
+"[ii]") are split off, unchanged, so the template can hang them; `none`
+where there is none. A legacy `:::claim label` fence puts the label first as
+a plain content item; claims never get the statute callout.
 """
 from __future__ import annotations
 
@@ -185,6 +193,77 @@ def _quotes_and_code(raw: str, keep) -> str:
     return "".join(out)
 
 
+# Straight quotes Typst's smart quotes get wrong. Typst decides a quote's
+# direction from the text around it as it sees it, so a closing quote right
+# after an inline call (`#emph[Graham]" and`) or after a space
+# (`is 'None.' " Vinal`, the source's spacing between nested quotes) comes
+# out as an opening mark. Where the direction is unambiguous the converter
+# sets the closing mark itself: a quote that follows a non-space character
+# other than an opener and is followed by a space, punctuation or the end
+# of the text; or a quote between spaces whose previous mark is a closing
+# quote. A double quote between a dash and a word is set as the opening
+# mark, which Typst would also get wrong. Markup that does not print (emphasis stars, stashed calls such as
+# a footnote marker, which count as non-space) is looked through. A quote
+# after a digit is left to `escape`.
+_OPENERS = set(" \t([{\u201c\u2018\u2014\u2013/-")
+_AFTER_CLOSE = set(" \t.,;:!?)]}\u2019\u201d\u2014\u2013")
+_CLOSERS = set("\u2019\u201d")
+
+
+def _curl_closing(text: str) -> str:
+    chars = list(text)
+    n = len(chars)
+
+    def prev_index(i: int) -> int:
+        j = i - 1
+        while j >= 0:
+            if chars[j] == "*":
+                j -= 1
+            elif chars[j] == "\x00":
+                return j          # a stashed call: prints, non-space
+            else:
+                return j
+        return -1
+
+    def next_char(i: int) -> str:
+        j = i + 1
+        while j < n and chars[j] == "*":
+            j += 1
+        if j < n and chars[j] == "\x00":
+            # a stashed call right after: only a footnote-like marker would
+            # follow a closing quote; treat it as punctuation
+            return "."
+        return chars[j] if j < n else ""
+
+    for i, ch in enumerate(chars):
+        if ch not in "\"'":
+            continue
+        close = "\u201d" if ch == '"' else "\u2019"
+        j = prev_index(i)
+        if j < 0:
+            continue
+        prev = chars[j]
+        nxt = next_char(i)
+        if ch == '"' and prev in "\u2014\u2013" and nxt.isalnum():
+            # a double quote between a dash and a word opens; Typst would
+            # close it
+            chars[i] = "\u201c"
+            continue
+        if nxt and nxt not in _AFTER_CLOSE:
+            continue
+        if prev.isdigit():
+            continue
+        if prev not in _OPENERS:
+            chars[i] = close
+        elif prev in " \t" and nxt in ("", " ", "\t"):
+            k = j
+            while k >= 0 and chars[k] in " \t":
+                k -= 1
+            if k >= 0 and chars[k] in _CLOSERS:
+                chars[i] = close
+    return "".join(chars)
+
+
 def _smallcaps(text: str, offset: int, limit: int | None) -> str:
     """Escape `text`, setting all-capital words as small capitals with the
     first letter at full size. The letters stay capitals, so the PDF text
@@ -227,6 +306,7 @@ class _Inline:
 
         text = _MD_FN_REF_RE.sub(md_ref, text)
         text = _quotes_and_code(text, keep)
+        text = _curl_closing(text)
 
         bold = _bold_positions(text)
         marks: dict[int, tuple[int, str]] = {}
@@ -308,6 +388,45 @@ def _fence_blocks(body: list[str]) -> list[str]:
     if cur:
         blocks.append(" ".join(cur))
     return blocks
+
+
+# A claim's preamble may open with its number ("1."); each element may open
+# with a label: (A), (a), (1), (ii), [a], a., 1., ii. The number and the
+# labels are split off only so the template can hang them; they print as
+# written.
+_CLAIM_NUM_RE = re.compile(r"^(\d{1,3}\.)\s+(\S.*)$")
+# After the preamble, a numbered paragraph whose text starts with a capital
+# ("8. The device of claim 7 ...") is the next claim, not an element.
+_CLAIM_NEXT_RE = re.compile(r"^(\d{1,3}\.)\s+([A-Z].*)$")
+_ROMAN_LO = r"(?=[ivx])x{0,3}(?:ix|iv|v?i{0,3})"
+_ROMAN_UP = r"(?=[IVX])X{0,3}(?:IX|IV|V?I{0,3})"
+_CLAIM_LABEL_RE = re.compile(
+    r"^(\((?:[A-Za-z]|\d{1,3}|" + _ROMAN_LO + "|" + _ROMAN_UP + r")\)"
+    r"|\[(?:[A-Za-z]|\d{1,3}|" + _ROMAN_LO + r")\]"
+    # a bare "a." / "A." only before a lower-case word or the end, so
+    # "A. B. Dick device" is text, not a label
+    r"|[A-Za-z]\.(?=\s+[a-z(\[\"\u201c]|\s*$)"
+    r"|(?:\d{1,3}|" + _ROMAN_LO + r")\.)\s+(\S.*)$")
+
+
+# Opinion subdivision heads, as a commercial casebook sets them (see book.typ `subdivision`):
+# an all-capital word head, a roman numeral alone, a letter alone, or a
+# head with words (a label and words, or words alone).
+_SUB_ROMAN_RE = re.compile(r"^(?=[IVX])X{0,3}(?:IX|IV|V?I{0,3})\.?$")
+_SUB_LETTER_RE = re.compile(r"^[A-Za-z]\.?$")
+_SUB_CAPS_RE = re.compile(r"^[A-Z][A-Z\u2019'&\- ]*[A-Z]\.?$")
+
+
+def subdivision_kind(text: str) -> str:
+    """"roman", "letter", "caps" or "head" for a subdivision's text."""
+    t = text.strip()
+    if _SUB_ROMAN_RE.match(t):
+        return "roman"
+    if _SUB_LETTER_RE.match(t):
+        return "letter"
+    if _SUB_CAPS_RE.match(t):
+        return "caps"
+    return "head"
 
 
 def _split_row(line: str) -> list[str]:
@@ -413,6 +532,11 @@ class _Converter:
         return label, rest.strip()
 
     def _figure(self, image: re.Match, line_no: int) -> str:
+        return "#fig" + self._figure_args(image, line_no)
+
+    def _figure_args(self, image: re.Match, line_no: int) -> str:
+        """"(src, width, caption, credit, alt)", the arguments of #fig and
+        one item of #figs."""
         alt = image.group("alt").strip()
         if not alt:
             raise AltTextMissing(f"figure {image.group('src')!r} has no alt text; "
@@ -433,7 +557,42 @@ class _Converter:
         caption = figure_caption(image)
         cap = f"[{self._inline(caption, line_no)}]" if caption else "none"
         credit = f"[{self._inline(attrs['credit'], line_no)}]" if "credit" in attrs else "none"
-        return f"#fig({tstr(src)}, {width}, {cap}, {credit}, {tstr(alt)})"
+        return f"({tstr(src)}, {width}, {cap}, {credit}, {tstr(alt)})"
+
+    def _claim(self, paras: list[str | tuple[str]], line_no: int,
+               plain: int = 0) -> str:
+        """#claim(item, ...). A preamble is `(num: [1.] or none, pre: [..])`,
+        an element `([label] or none, [text])`. `paras` are raw paragraphs;
+        a 1-tuple holds markup to pass through untouched (a figure). The
+        first `plain` paragraphs (a fence label) and any markup go out as
+        plain content items. The first other paragraph is a preamble, and
+        so is every later one that opens with a number and a capital (the
+        next claim, as in "8. The device of claim 7"); the rest are
+        elements."""
+        items: list[str] = []
+        seen_preamble = False
+        for k, para in enumerate(paras):
+            if isinstance(para, tuple):
+                items.append(f"[{para[0]}]")
+                continue
+            if k < plain:
+                items.append(f"[{self._inline(para, line_no)}]")
+                continue
+            m = _CLAIM_NUM_RE.match(para) if not seen_preamble else _CLAIM_NEXT_RE.match(para)
+            if not seen_preamble or m:
+                seen_preamble = True
+                num = f"[{self._inline(m.group(1), line_no)}]" if m else "none"
+                pre = self._inline(m.group(2) if m else para, line_no)
+                items.append(f"(num: {num}, pre: [{pre}])")
+                continue
+            m = _CLAIM_LABEL_RE.match(para)
+            if m:
+                lab, rest = m.group(1), m.group(2)
+                items.append(f"([{self._inline(lab, line_no)}], "
+                             f"[{self._inline(rest, line_no)}])")
+            else:
+                items.append(f"(none, [{self._inline(para, line_no)}])")
+        return "#claim(" + ", ".join(items) + ")"
 
     def _note_fallthrough(self, i: int, kind: str, s: str) -> None:
         self.fallthrough.append((i + 1, kind, s[:100]))
@@ -443,6 +602,7 @@ class _Converter:
         role = self.lines[start].strip()[3:].strip()
         i = start + 1
         parts: list[str] = []
+        raw: list[str | tuple[str]] = []
         while i < len(self.lines):
             s = self.lines[i].strip()
             if ROLE_FENCE_RE.match(s) and s == ":::":
@@ -454,14 +614,24 @@ class _Converter:
                 image = IMAGE_RE.match(s)
                 if image:
                     parts.append(self._figure(image, i))
+                    raw.append((parts[-1],))
                 else:
                     # Inside a role span every line is text: "1." starts a
                     # claim, not a list.
                     parts.append(self._inline(s, i))
+                    raw.append(s)
             i += 1
         else:
             raise ValueError(f"unterminated ::: {role} role fence opened at "
                              f"line {start + 1}")
+        if role == "claim":
+            return self._claim(raw, start), i + 1
+        if role == "subdivision" and raw and all(isinstance(r, str) for r in raw):
+            text = " ".join(raw)
+            kind = subdivision_kind(text)
+            body = self._inline(text, start, smallcaps_limit=True) if kind == "caps" \
+                else self._inline(text, start)
+            return f'#subdivision("{kind}", [{body}])', i + 1
         call = "blockquote" if role == "quote" else role
         return f"#{call}([" + "\n\n".join(parts) + "])", i + 1
 
@@ -495,15 +665,15 @@ class _Converter:
                     raise ValueError(f'unterminated :::{kind} fence opened at line '
                                      f'{start + 1} ("{label}")')
                 i += 1
-                blocks = [self._inline(b, start) for b in _fence_blocks(body)]
                 if kind == "claim":
-                    # Claims get no "STATUTE:" callout (ruling 15): an
-                    # indented block in the body face, the label (text the
-                    # author wrote) as its first line.
-                    if label:
-                        blocks.insert(0, self._inline(label, start))
-                    out.append("#claim([" + "\n\n".join(blocks) + "])")
+                    # Claims get no "STATUTE:" callout (ruling 15): the
+                    # claim block, the label (text the author wrote) as a
+                    # plain first line.
+                    paras = _fence_blocks(body)
+                    out.append(self._claim(([label] if label else []) + paras,
+                                           start, plain=1 if label else 0))
                     continue
+                blocks = [self._inline(b, start) for b in _fence_blocks(body)]
                 lab = f"[{self._inline(label, start)}]" if label else "none"
                 paras = "\n\n".join(blocks)
                 out.append(f"#statute({lab}, [\n{paras}\n])" if paras
@@ -512,8 +682,21 @@ class _Converter:
 
             image = IMAGE_RE.match(s)
             if image:
-                out.append(self._figure(image, i))
+                # Figures with nothing but blank lines between them form
+                # one group: #figs sets them in a single float.
+                group = [self._figure_args(image, i)]
                 i += 1
+                while True:
+                    j = i
+                    while j < len(lines) and not lines[j].strip():
+                        j += 1
+                    nxt = IMAGE_RE.match(lines[j].strip()) if j < len(lines) else None
+                    if not nxt:
+                        break
+                    group.append(self._figure_args(nxt, j))
+                    i = j + 1
+                out.append("#fig" + group[0] if len(group) == 1
+                           else "#figs(" + ", ".join(group) + ")")
                 continue
 
             if s == r"\newpage":
