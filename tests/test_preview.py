@@ -148,3 +148,13 @@ def test_preview_strikes_the_outer_quotation_marks_of_a_quote_role():
     ])
     out = render_preview(spec, raw)
     assert "{++::: quote++}\n~~\u201c~~Alpha beta.~~\u201d~~\n{++:::++}" in out
+
+
+def test_preview_strikes_the_outer_quotation_marks_of_a_claim_role():
+    raw = "Claim:\n\n\u201c1. A widget.\u201d\n\nEnd.\n"
+    spec = base_spec([
+        {"type": "keep", "start": "Claim:", "end": "Claim:"},
+        {"type": "keep", "start": "\u201c1. A", "end": "widget.\u201d", "role": "claim"},
+    ])
+    out = render_preview(spec, raw)
+    assert "{++::: claim++}\n~~\u201c~~1. A widget.~~\u201d~~\n{++:::++}" in out

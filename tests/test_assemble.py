@@ -922,3 +922,137 @@ def test_quote_role_without_marks_is_fenced_and_recorded():
 def test_quote_word_count_ignores_bare_punctuation():
     from casebook.assemble import quote_word_count
     assert quote_word_count("Alpha . . . beta \u2014 gamma") == 3
+
+
+# --- fix A (Part 4 review): record-cite gaps, `,”` periods, star-page splits,
+# claim quotation marks ------------------------------------------------------
+
+
+@pytest.mark.parametrize("before, after", [
+    # page:line ranges that cross a page
+    ("interaction design.\u201d J.A. 11982:23-11983:2. Samsung points",
+     "interaction design.\u201d Samsung points"),
+    # a paragraph pin after the page range
+    ("onto a wire. J.A. 1150-1151 at \u00b6 32. Claim 1 of",
+     "onto a wire. Claim 1 of"),
+    # a parenthetical that only explains the record cite goes with it
+    ("of claim 8.\u201d J.A. 57 (citing J.A. 10640-52).\n\n. . .",
+     "of claim 8.\u201d\n\n. . ."),
+    ("solutions.\u201d J.A. 57 (quoting J.A. 10638-39). While the expert",
+     "solutions.\u201d While the expert"),
+    ("Samsung documents). Such", "Samsung documents). Such"),
+    ("See J.A. 56-57 (JMOL Order citing several Samsung documents). Such internal",
+     "Such internal"),
+    # a string of record cites, each identified by exhibit
+    ("the alternatives. See supra J.A. 50950 (PTX 119); J.A. 51028, 51084 (PTX 120); "
+     "J.A. 51289 (PTX 121); J.A. 57 (JMOL Order citing PTX 157); J.A. 51603 (PTX 219). "
+     "And many",
+     "the alternatives. And many"),
+    # a "(quoting J.A. ...)" parenthetical after a non-record cite
+    ("inadvertently.\u201d Samsung Br. 35-36 (quoting J.A. 20743).",
+     "inadvertently.\u201d Samsung Br. 35-36."),
+    ("commercial success,\u2019\" Maj. Op. 1378 (quoting J.A. 57), and \"by",
+     "commercial success,\u2019\" Maj. Op. 1378, and \"by"),
+    # a J.A. clause after a closing quotation mark
+    ("provided \"improved efficiency,\" J.A. 1959, but cited",
+     "provided \"improved efficiency,\" but cited"),
+    ("distributions,\u201d J.A. 50-51, the Board also", "distributions,\u201d the Board also"),
+    # the court's own "JA" short form, and bare "JA5970"
+    ("not been evaluated.\u201d Joint Appendix (\u201cJA\u201d) 5957 (Megace ES); "
+     "JA5970 (Megace OS).\n\n. . .",
+     "not been evaluated.\u201d\n\n. . ."),
+    # a J.A. cite ending a list item, after a comma-quote and after a comma
+    ("erroneous unlock,\u201d J.A. 50950;\n\n\u2022 PTX 121 at 100:",
+     "erroneous unlock\u201d;\n\n\u2022 PTX 121 at 100:"),
+    ("like the iPhone, J.A. 57 (JMOL Order citing PTX 157);\n\n\u2022 PTX 219",
+     "like the iPhone;\n\n\u2022 PTX 219"),
+])
+def test_fix_a_record_citations_removed(before, after):
+    assert strip_citations(before, ["record"])[0] == after
+
+
+def test_citations_omitted_signal_survives_its_record_cite():
+    # "(citations omitted)" is the court's signal about the quoted passage,
+    # not an explanation of the record cite: only the cite goes.
+    text = "the sliding [toggle] mechanism.\u201d\n:::\n\nJ.A. 55 (citations omitted).\n\n. . ."
+    assert strip_citations(text, ["record"])[0] == (
+        "the sliding [toggle] mechanism.\u201d\n:::\n\n(citations omitted).\n\n. . ."
+    )
+    inline = "as the court held.\u201d J.A. 55 (citations omitted). Next"
+    assert strip_citations(inline, ["record"])[0] == (
+        "as the court held.\u201d (citations omitted). Next"
+    )
+
+
+@pytest.mark.parametrize("text", [
+    # exhibit lists the court sets out are opinion text
+    "\u2022 PTX 119 at 11: presentation prepared by Samsung\u2019s design team",
+    # a record cite whose parenthetical quotes testimony stays whole
+    "this invention.\u201d J.A. 12879:20-22; see also J.A. 11984:24-25 "
+    "(\u201c[T]here\u2019s no question.\u201d) (Saul Greenberg, Samsung\u2019s expert). Critically",
+    "a Japanese JA standard and JAX 12",
+])
+def test_fix_a_record_strip_leaves_these_alone(text):
+    assert strip_citations(text, ["record"]) == (text, [])
+
+
+def test_removing_a_cite_after_comma_quote_keeps_the_sentence_period():
+    text = "the range of Sample A11,\u201d J.A. 50. The Board"
+    assert strip_citations(text, ["record"])[0] == "the range of Sample A11.\u201d The Board"
+    straight = 'the range of Sample A11," J.A. 50.\n\nNext.'
+    assert strip_citations(straight, ["record"])[0] == 'the range of Sample A11."\n\nNext.'
+
+
+@pytest.mark.parametrize("before, after", [
+    ("location on\n\n*1050\n\nthe touch", "location on the touch"),
+    ("is, is\n\n*1051\n\njust a very", "is, is just a very"),
+    ("speeds with\n\n*1376\n\nKaulbach discloses", "speeds with Kaulbach discloses"),
+    ("claim\n\n*1380\n\n1 and Kaulbach", "claim 1 and Kaulbach"),
+    ("the jury\u2019s\n\n*1055\n\nfact finding", "the jury\u2019s fact finding"),
+])
+def test_star_page_that_split_a_sentence_rejoins_it(before, after):
+    assert strip_star_pages(before)[0] == after
+
+
+@pytest.mark.parametrize("text", [
+    "The claim is valid.\n\n*1050\n\nWe turn next",
+    "B. The \u2019721 Patent\n\n*1050\n\nWe turn next",
+    "as follows:\n\n*1050\n\nthe first",
+    "erroneous unlock,\u201d J.A. 50950;\n\n*1052\n\n\u2022 PTX 120",
+    ":::\n\n*1050\n\nthe next",
+    "the end of a note\n\n*1050\n\n[12] A note.",
+])
+def test_star_page_between_real_paragraphs_does_not_join(text):
+    out = strip_star_pages(text)[0]
+    assert "\n\n" in out and "*10" not in out
+
+
+def test_claim_role_strips_outer_quotation_marks():
+    raw = "Claim 1 reads:\n\n\u201c1. A widget comprising a \u2018gear\u2019.\u201d\n\nEnd.\n"
+    spec = spec_with([
+        {"type": "keep", "start": "Claim 1", "end": "reads:"},
+        {"type": "keep", "start": "\u201c1. A", "end": "\u2019.\u201d", "role": "claim"},
+        {"type": "keep", "start": "End.", "end": "End."},
+    ])
+    out = assemble(spec, raw)
+    assert "::: claim\n1. A widget comprising a \u2018gear\u2019.\n:::" in out.markdown
+    assert out.audit["claim_quotes_lifted"] == [
+        {"marks_removed": True, "text": "1. A widget comprising a \u2018gear\u2019."}
+    ]
+    assert out.audit["quotations_lifted"] == []
+
+
+def test_figure_anchored_on_a_lifted_claim_mark_still_places():
+    # Hotchkiss and Egbert anchor a figure on the claim's closing mark.
+    raw = 'Claim:\n\n"1. A knob of clay."\n\nEnd.\n'
+    spec = spec_with([
+        {"type": "keep", "start": "Claim:", "end": "Claim:"},
+        {"type": "keep", "start": '"1. A', "end": 'clay."', "role": "claim"},
+        {"type": "insert", "class": "figure", "after": 'knob of clay."',
+         "src": "fig.png", "alt": "A knob"},
+        {"type": "keep", "start": "End.", "end": "End."},
+    ])
+    md = assemble(spec, raw).markdown
+    assert md.index("1. A knob of clay.") < md.index("![A knob]") < md.index("End.")
+    import casebook.verify as v
+    assert v._expected_markdown(spec, raw) == md

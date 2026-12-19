@@ -1381,3 +1381,23 @@ def test_typst_footnote_number_is_anchored(tmp_path):
     pdf = _render_typst(tmp_path, _short_sentence_markdown(footnote_label="14"), "fn14")
     loss = [f for f in verify_pdf(pdf, _short_sentence_markdown()) if f.check == "content-loss"]
     assert any("footnotes" in f.message and "fourth footnote" in f.message for f in loss), loss
+
+
+def test_verify_expects_claim_role_without_outer_marks():
+    import casebook.verify as v
+    raw = "Claim:\n\n\u201c1. A widget.\u201d\n\nEnd.\n"
+    spec = base_spec([
+        {"type": "keep", "start": "Claim:", "end": "Claim:"},
+        {"type": "keep", "start": "\u201c1. A", "end": "widget.\u201d", "role": "claim"},
+        {"type": "keep", "start": "End.", "end": "End."},
+    ])
+    assert "::: claim\n1. A widget.\n:::" in v._expected_markdown(spec, raw)
+    assert not [f for f in verify_case(spec, raw) if f.severity == "error"]
+
+
+def test_verify_agrees_on_star_page_rejoin():
+    import casebook.verify as v
+    raw = "The device locates on\n\n*1050\n\nthe touch screen.\n"
+    spec = base_spec([{"type": "keep", "start": "The device", "end": "screen."}])
+    assert v._expected_markdown(spec, raw) == "The device locates on the touch screen."
+    assert not [f for f in verify_case(spec, raw) if f.severity == "error"]

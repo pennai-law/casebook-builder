@@ -55,7 +55,9 @@ reporting a success it did not perform.
 ## Structural roles
 
 A `keep` block may carry an optional `"role"` that marks what the kept span
-is, so the typesetter can set it apart. The text itself is never changed.
+is, so the typesetter can set it apart. The text itself is never changed,
+except that a `quote` or `claim` span loses its outermost pair of quotation
+marks (see below).
 
 | Role          | Marks                                                         |
 |---------------|---------------------------------------------------------------|
@@ -101,6 +103,14 @@ the same text, `casebook preview` strikes the two marks, and the assembly
 audit lists each span under `quotations_lifted` with its word count and whether
 marks came off. The typesetter reads `::: quote` as `#blockquote`; a markdown
 `>` block quote keeps working.
+
+A `claim` span loses its outermost quotation marks the same way, by the same
+rule, because a commercial casebook prints a claim set apart without them. `verify` and
+`casebook preview` mirror this, and the audit lists each claim span under
+`claim_quotes_lifted` with whether marks came off. A claim whose marks do not
+pair (a straight opening mark with a curly closing one, or extra straight
+marks inside) keeps them. A figure anchored on the lifted closing mark still
+places: the anchor resolves without the mark.
 
 `verify` and `verify_unit` also warn, never fail, when:
 

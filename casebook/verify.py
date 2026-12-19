@@ -17,6 +17,7 @@ from casebook.assemble import (
     _renumber_footnotes,
     assemble,
     figure_markdown,
+    figure_anchor_in,
     lift_quotation,
     outer_quotation_marks,
     quote_word_count,
@@ -117,7 +118,7 @@ def _expected_markdown(spec: dict, raw: str) -> str:
             role = block.get("role")
             text = working[start:end]
             kept.append(text)
-            if role == "quote":
+            if role in ("quote", "claim"):
                 text, _ = lift_quotation(text)
             _append(text, "para" if role else join, role)
             cursor = end
@@ -192,7 +193,10 @@ def _expected_with_figures(markdown: str, kept: list[str], figures: list[dict]) 
     after: dict[int, list[str]] = {}
     for block in figures:
         anchor = block["after"]
-        if sum(t.count(anchor) for t in kept) != 1 or markdown.count(anchor) != 1:
+        if sum(t.count(anchor) for t in kept) != 1:
+            continue
+        anchor = figure_anchor_in(markdown, anchor)
+        if markdown.count(anchor) != 1:
             continue
         end = markdown.index(anchor) + len(anchor)
         after.setdefault(markdown[:end].count("\n\n"), []).append(figure_markdown(block))
