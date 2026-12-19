@@ -531,3 +531,44 @@ def test_claim_fence_has_no_statute_label(tmp_path):
         text = "".join(p.get_text() for p in doc)
     assert "STATUTE" not in text
     assert "Claim 1 of the" in text and "A clamp for vibrating" in text
+
+
+# --- fix round 3: bold-italic case names, same-scope footnote numbers ---
+
+@pytest.mark.parametrize("after,expect", [
+    (", 416 U.S. 470", "Kewanee Oil Co. v. Bicron Corp., 416 U.S. 470"),
+    (". Next.", "Kewanee Oil Co. v. Bicron Corp.. Next."),
+    ("; see also", "Kewanee Oil Co. v. Bicron Corp.; see also"),
+    (" next", "Kewanee Oil Co. v. Bicron Corp. next"),
+])
+def test_bold_italic_case_name_keeps_following_text(tmp_path, after, expect):
+    """`***Case***,` is not a lead-in label: no space is inserted before the
+    comma, and the name stays bold italic (no roman flip)."""
+    md = f"***Kewanee Oil Co. v. Bicron Corp.***{after}"
+    out = conv(md)
+    assert "#emph[#emph[" not in out
+    assert _flat(_compile_text(tmp_path, out)) == expect
+
+
+def test_same_scope_footnotes_bind_in_document_order(tmp_path):
+    """A majority and a dissent under one heading both define [1]: each
+    marker takes the next definition after it, both print as 1."""
+    md = ("## A v. B, 1 U.S. 1 (1900)\n\n"
+          "Majority text.[1] More.\n\n"
+          "[1] Majority note.\n\n"
+          "JUSTICE WHITE, dissenting.\n\n"
+          "Dissent text.[1] End.\n\n"
+          "[1] Dissent note.")
+    out = conv(md)
+    assert out.count("#footnote(") == 2
+    first = out.index("Majority text.")
+    assert out.index("Majority note") < out.index("Dissent text.")
+    assert out.index("Dissent note") > out.index("Dissent text.")
+    assert first < out.index("Majority note")
+    body = out[out.index("Majority text."):]
+    body = re.sub(r"#judge\(\[(.*?)\]\)", r"\1", body)
+    got = _flat(_compile_text(tmp_path, body))
+    assert got.startswith("Majority text.1 More.")
+    assert "Dissent text.1 End." in got
+    assert got.endswith("1Majority note. 1Dissent note.") or \
+        got.endswith("1 Majority note. 1 Dissent note.")

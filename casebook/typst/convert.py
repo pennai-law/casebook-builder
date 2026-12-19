@@ -203,11 +203,12 @@ def _smallcaps(text: str, offset: int, limit: int | None) -> str:
 
 
 class _Inline:
-    """Inline markdown -> Typst markup, with footnote references resolved
-    through `footnotes` (marker text -> footnote call)."""
+    """Inline markdown -> Typst markup. Footnote markers the converter has
+    bound arrive as sentinels ("\\x03N\\x03", an index into
+    `footnote_calls`)."""
 
-    def __init__(self, footnotes: dict[str, str] | None = None):
-        self.footnotes = footnotes if footnotes is not None else {}
+    def __init__(self, footnote_calls: list[str] | None = None):
+        self.footnote_calls = footnote_calls if footnote_calls is not None else []
 
     def __call__(self, raw: str, smallcaps_limit: int | None | bool = False) -> str:
         stash: list[str] = []
@@ -217,11 +218,8 @@ class _Inline:
             return _TOKEN.format(len(stash) - 1)
 
         text = _LINK_RE.sub(lambda m: keep(self(m.group(1))), raw)
-        # A footnote is consumed at its marker's first occurrence in the
-        # scope (the dict is shared by every line of the scope); later
-        # occurrences of the same bracket stay literal text.
-        for marker in [m for m in self.footnotes if m in text]:
-            text = text.replace(marker, keep(self.footnotes.pop(marker)), 1)
+        text = re.sub("\x03(\\d+)\x03",
+                      lambda m: keep(self.footnote_calls[int(m.group(1))]), text)
 
         def md_ref(m: re.Match) -> str:
             label = m.group(1).rsplit("-", 1)[-1]
@@ -331,8 +329,8 @@ class _Converter:
         self.root = Path(root).resolve() if root is not None else None
         self.fallthrough: list[tuple[int, str, str]] = []
         self.footnote_lines: set[int] = set()
-        self.inline = _Inline()
-        self.scope_notes: dict[int, dict[str, str]] = {}
+        self.footnote_calls: list[str] = []
+        self.inline = _Inline(self.footnote_calls)
         self._plan_footnotes()
 
     # -- footnotes ------------------------------------------------------------
@@ -340,8 +338,11 @@ class _Converter:
         """Opinion footnotes are scoped to the text between level-1/level-2
         headings (one case). A definition line ("[n] text", "[*] text" or
         "[^id]: text") becomes a #footnote at the first occurrence of its
-        marker in the same scope; a definition whose marker is absent stays
-        a paragraph."""
+        marker after the previous definition with the same marker (or the
+        scope start) and before it, so a majority's [1] and a dissent's [1]
+        under one heading each keep their own note. The bound occurrence is
+        replaced by a sentinel here; every other occurrence stays literal
+        text. A definition with no marker in its window stays a paragraph."""
         scopes: list[tuple[int, int]] = []
         start = 0
         for i, ln in enumerate(self.lines):
@@ -361,22 +362,22 @@ class _Converter:
                 m = OPINION_FN_DEF_RE.match(s)
                 if m:
                     defs.append((i, f"[{m.group(1)}]", m.group(1), m.group(2)))
-            if not defs:
-                continue
             def_lines = {d[0] for d in defs}
-            body = "\n".join(self.lines[i] for i in range(a, b) if i not in def_lines)
-            notes: dict[str, str] = {}
+            window_start: dict[str, int] = {}
             for line_no, marker, label, text in defs:
-                if marker not in body:
-                    continue
-                self.footnote_lines.add(line_no)
-                notes[marker] = f"#footnote(numbering: n => {tstr(label)})[" \
-                                f"{_Inline()(text)}]"
-            for i in range(a, b):
-                self.scope_notes[i] = notes
+                lo = window_start.get(marker, a)
+                window_start[marker] = line_no + 1
+                for j in range(lo, line_no):
+                    if j in def_lines or marker not in self.lines[j]:
+                        continue
+                    self.footnote_lines.add(line_no)
+                    self.footnote_calls.append(
+                        f"#footnote(numbering: n => {tstr(label)})[{_Inline()(text)}]")
+                    sentinel = f"\x03{len(self.footnote_calls) - 1}\x03"
+                    self.lines[j] = self.lines[j].replace(marker, sentinel, 1)
+                    break
 
     def _inline(self, raw: str, line_no: int, **kw) -> str:
-        self.inline.footnotes = self.scope_notes.get(line_no, {})
         return self.inline(raw, **kw)
 
     # -- helpers --------------------------------------------------------------
@@ -396,10 +397,20 @@ class _Converter:
         bold = _bold_positions(raw)
         if not bold or bold[0] != 0:
             return None
-        label = raw[2:bold[1]]
+        label, rest = raw[2:bold[1]], raw[bold[1] + 2:]
         if not re.search(r"[.:?!\u2014]\W*$", label.replace("*", "")):
             return None
-        return label, raw[bold[1] + 2:].strip()
+        # A label is set off by a space. "***Case v. Party***, 416 U.S." is a
+        # bold-italic case name, not a label: splitting it put a space
+        # before the comma.
+        if rest and not rest[0].isspace():
+            return None
+        # A label that is one italic span is a bold-italic run as written;
+        # as a lead-in its italics would flip to roman.
+        if label.startswith("*") and label.endswith("*") and \
+                paired_emphasis_positions(label, "*") == [0, len(label) - 1]:
+            return None
+        return label, rest.strip()
 
     def _figure(self, image: re.Match, line_no: int) -> str:
         alt = image.group("alt").strip()
