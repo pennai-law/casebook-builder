@@ -1291,3 +1291,24 @@ def test_declared_cut_starting_with_semicolon_joins_without_space():
     spec["cut_citations"] = [{"after": "It held so (CA Fed. 1990)",
                               "cite": "; cf. Brief for United States as Amicus Curiae 33 (arguing x)"}]
     assert assemble(spec, raw).markdown.strip() == "It held so (CA Fed. 1990). Next."
+
+
+def test_declared_cut_keeps_the_quoted_authority():
+    raw = ("Not a truth \" 'that has always existed,' \" Brief for Petitioner 22 "
+           "(quoting Flook, supra, at 593, n. 15). Next.\n")
+    spec = spec_with([{"type": "keep", "start": "Not a truth", "end": "Next."}])
+    spec["cut_citations"] = [{"after": "'that has always existed,' \"",
+                              "cite": "Brief for Petitioner 22 (quoting Flook, supra, at 593, n. 15)",
+                              "keep": "Flook, supra, at 593, n. 15"}]
+    assert assemble(spec, raw).markdown.strip() == (
+        "Not a truth \" 'that has always existed,' \" Flook, *supra*, at 593, n. 15. Next.")
+
+
+def test_declared_keep_must_be_the_quoting_parenthetical():
+    import pytest
+    raw = "Held so. Brief for Petitioner 22 (citing Flook, supra, at 593). Next.\n"
+    spec = spec_with([{"type": "keep", "start": "Held so", "end": "Next."}])
+    spec["cut_citations"] = [{"after": "Held so.", "cite": "Brief for Petitioner 22 (citing Flook, supra, at 593)",
+                              "keep": "Flook, supra, at 593"}]
+    with pytest.raises(Exception):
+        assemble(spec, raw)

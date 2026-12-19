@@ -529,7 +529,13 @@ def _lint_citation_policy(spec: dict, markdown: str) -> list[Finding]:
 _BRIEF_ID_STOP = (
     r"\b\d{1,4} (?:U\. ?S\.|F\.|S\. ?Ct\.|F\. ?Supp|USPQ|Fed\. ?(?:Cl|Appx))|J\.\s?A\.|\bv\. |\u00a7|\bcol\.|\bFig\.|"
 )
-_BRIEF_ID_RE = re.compile(r"(?:(?<=[.?!] )|(?<=[.?!][\u201d\"\u2019)] )|(?<=[.?!][\u201d\"\u2019] [\u201d\"\u2019] )|(?m:^))(?:[Ss]ee,? (?:e\.g\., )?)?(?:[Ii]d|[Ii]bid)\.")
+_ID_Q = "[\u201d\"\u2019')]"
+# A sentence-initial "Id."/"Ibid.": after a sentence end closed by up to two
+# marks, curly or straight, with or without a space between them.
+_BRIEF_ID_RE = re.compile(
+    rf"(?:(?<=[.?!] )|(?<=[.?!]{_ID_Q} )|(?<=[.?!]{_ID_Q} {_ID_Q} )|(?<=[.?!]{_ID_Q}{_ID_Q} )|(?m:^))"
+    r"(?:[Ss]ee,? (?:e\.g\., )?)?(?:[Ii]d|[Ii]bid)\."
+)
 
 
 def _lint_brief_ids(spec: dict, result: AssembleResult) -> list[Finding]:
@@ -854,6 +860,16 @@ def _invalid_citation(entry: dict) -> str | None:
     """Why a citation audit entry is not a citation, or None if it is."""
     removed = entry.get("removed", entry.get("text", ""))
     replacement = entry.get("replacement", "")
+    if entry.get("kind") == "declared" and replacement:
+        # A declared cut that keeps the authority its cite quotes: the
+        # replacement is exactly that authority, and what goes is citation.
+        lead = removed[:len(removed) - len(removed.lstrip())]
+        inner = replacement[len(lead):]
+        tail = "(quoting " + inner + ")"
+        if not (replacement.startswith(lead) and inner and removed.endswith(tail)):
+            return f"kept text {replacement!r} is not the '(quoting ...)' authority of the removed cite"
+        head = removed[:len(removed) - len(tail)].rstrip()
+        return _cite_grammar_problem(head, False) if head.strip() else "nothing but the quoted authority"
     problem = _cite_grammar_problem(removed, bool(replacement), entry.get("kind") == "declared")
     if problem:
         return problem
@@ -962,8 +978,11 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> li
                 elif stage == "record" and not (re.search(_CITE_ANCHOR, old) or re.search(_CITE_BRIEF, old)):
                     problem = "record deletion identifies no record locator"
                 elif stage == "declared":
+                    def _join(c):
+                        return "" if c.get("cite", "")[:1] == ";" else " "
                     match = [c for c in cuts
-                             if old == ("" if c.get("cite", "")[:1] == ";" else " ") + c.get("cite", "")
+                             if old == _join(c) + c.get("cite", "")
+                             and new == (_join(c) + c["keep"] if c.get("keep") else "")
                              and current[:start].endswith(c.get("after", "\0"))]
                     if not match:
                         problem = "declared cut is not a listed cite at its listed position"

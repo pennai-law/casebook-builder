@@ -932,15 +932,28 @@ def strip_citations(markdown: str, kinds, cuts=()) -> tuple[str, list[dict]]:
                     f"cut_citations: {cut['cite']!r} after {cut['after']!r} "
                     f"must occur exactly once in the assembled text"
                 )
-            found.append((at + len(cut["after"]), at + len(needle), cut))
+            # "keep": the cite is a brief or Id. that quotes an authority;
+            # the authority inside "(quoting ...)" stays in the text.
+            kept = ""
+            if cut.get("keep"):
+                if not cut["cite"].endswith("(quoting " + cut["keep"] + ")"):
+                    raise AnchorError(
+                        f"cut_citations: keep {cut['keep']!r} must be the whole "
+                        f"'(quoting ...)' parenthetical that ends {cut['cite']!r}"
+                    )
+                kept = joiner + cut["keep"]
+            found.append((at + len(cut["after"]), at + len(needle), cut, kept))
         found.sort(key=lambda item: item[0])
         out, last = [], 0
-        for start, end, cut in found:
+        for start, end, cut, kept in found:
             if start < last:
                 raise AnchorError(f"cut_citations: {cut['cite']!r} overlaps another cut")
-            removed.edit(markdown, start, end)
-            removed.append({"kind": "declared", "text": cut["cite"], "removed": markdown[start:end]})
-            out.append(markdown[last:start])
+            removed.edit(markdown, start, end, kept)
+            entry = {"kind": "declared", "text": cut["cite"], "removed": markdown[start:end]}
+            if kept:
+                entry["replacement"] = kept
+            removed.append(entry)
+            out.append(markdown[last:start] + kept)
             last = end
         out.append(markdown[last:])
         markdown = "".join(out)

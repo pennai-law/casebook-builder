@@ -1961,3 +1961,31 @@ def test_declared_paren_without_a_brief_cite_is_invalid():
 def test_automatic_record_strip_still_refuses_a_brief_parenthetical():
     from casebook.verify import _invalid_citation
     assert _invalid_citation({"kind": "record", "removed": " See Appellee Br. 2 (arguing a point)."})
+
+
+def test_brief_id_after_straight_nested_quote_marks_warns():
+    raw = ("It rejects the label, see Brief for Petitioner 4, but argues. It is a truth "
+           "\" 'apart from action.' \" Id., at 23. Next.\n")
+    spec = base_spec([{"type": "keep", "start": "It rejects", "end": "Next."}], strip_citations=["record"])
+    assert "brief-id" in {f.check for f in verify_case(spec, raw)}
+
+
+def test_declared_keep_cut_verifies_clean():
+    raw = ("He argues it is a truth \" 'apart from action.' \" Id., at 23, 26 (quoting Mayo, 566 U.S., at 71). "
+           "But see Brief for Petitioner 4. Next.\n")
+    spec = base_spec([{"type": "keep", "start": "He argues", "end": "Next."}], strip_citations=["record"],
+                     cut_citations=[{"after": "'apart from action.' \"",
+                                     "cite": "Id., at 23, 26 (quoting Mayo, 566 U.S., at 71)",
+                                     "keep": "Mayo, 566 U.S., at 71"}])
+    found = verify_case(spec, raw)
+    assert not [f for f in found if f.severity == "error"], found
+
+
+def test_declared_keep_cannot_hide_prose():
+    from casebook.verify import _invalid_citation
+    assert _invalid_citation({"kind": "declared", "removed": " The court erred (quoting Mayo, 566 U.S., at 71)",
+                              "replacement": " Mayo, 566 U.S., at 71"})
+    assert _invalid_citation({"kind": "declared", "removed": " Id., at 23 (quoting Mayo, 566 U.S., at 71)",
+                              "replacement": " Mayo, 566 U.S., at 72"})
+    assert _invalid_citation({"kind": "declared", "removed": " Id., at 23 (quoting Mayo, 566 U.S., at 71)",
+                              "replacement": " Mayo, 566 U.S., at 71"}) is None
