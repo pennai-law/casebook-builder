@@ -1127,7 +1127,7 @@ def test_star_rejoin_function_word_or_comma():
 def test_star_rejoin_never_inside_a_claim_fence():
     text = "::: claim\n1. A device comprising:\n\na housing,\n\n*12\n\na lever, and\n\na spring.\n:::"
     out = strip_star_pages(text)[0]
-    assert "a housing,\n\n" in out and "*12" not in out
+    assert "a housing,\n\n*12\n\na lever" in out
 
 
 def test_star_rejoin_is_recorded_with_both_edges():

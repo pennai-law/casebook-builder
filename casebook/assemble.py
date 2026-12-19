@@ -330,14 +330,10 @@ def strip_star_pages_with_joins(
             continue
         if not _is_star_page(markdown, start, end, numbers):
             continue
+        # Inside a claim even a standalone star can belong to a formula.
+        # An actual reporter break requires an exact declared source repair.
         if any(a <= start < b for a, b in claims):
-            line_start = markdown.rfind("\n", 0, start) + 1
-            line_end = markdown.find("\n", end)
-            line = markdown[line_start:line_end if line_end != -1 else len(markdown)]
-            # A standalone reporter token in a claim remains ordinary
-            # pagination. Inline claim tokens can instead be mathematics.
-            if not _STANDALONE_STAR_RE.fullmatch(line):
-                continue
+            continue
         before = markdown[start - 1] if start > 0 else "\n"
         after = markdown[end] if end < len(markdown) else "\n"
         if before == "\n" and after == "\n":
@@ -505,7 +501,7 @@ def _source_reference(text: str, match: re.Match) -> bool:
     return True
 
 
-def source_footnote_plan(text: str, keeps: list[tuple[int, int]]) -> tuple[list[dict], list[str]]:
+def source_footnote_plan(text: str, keeps: list[tuple[int, int]], claims: list[tuple[int, int]] | None = None) -> tuple[list[dict], list[str]]:
     """Resolve bracketed references against source definition occurrences.
 
     Raw opinions may collect majority and dissent footnotes at the end of
@@ -519,7 +515,9 @@ def source_footnote_plan(text: str, keeps: list[tuple[int, int]]) -> tuple[list[
     definition_starts = {p for positions in definitions.values() for p in positions}
     references: dict[str, list[re.Match]] = defaultdict(list)
     for match in _FN_MARKER_RE.finditer(text):
+        in_claim = any(a <= match.start() < b for a, b in (claims or []))
         if (match.start() not in definition_starts and match.group(1) in definitions
+                and (not in_claim or match.group(0).startswith("[^"))
                 and _source_reference(text, match)):
             references[match.group(1)].append(match)
 
@@ -1052,7 +1050,8 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
     source_labels = source_footnote_labels(working)
     spans = source_spans(spec, working)
     footnote_plan, note_problems = source_footnote_plan(
-        working, [(e["start"], e["end"]) for e in spans if e["kind"] == "keep"])
+        working, [(e["start"], e["end"]) for e in spans if e["kind"] == "keep"],
+        [(e["start"], e["end"]) for e in spans if e["kind"] == "keep" and spec["blocks"][e["block"]].get("role") == "claim"])
 
     pieces: list[str] = []
     joins: list[str] = []  # joins[i] is the join before pieces[i + 1]: "para" or "inline"
@@ -1128,7 +1127,8 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
             end = _find(working, block["end"], start, "keep end") + len(block["end"])
             join = _join_for(start)
             text = working[start:end]
-            if starts_footnote_block(text, source_labels):
+            note_start = start + len(text) - len(text.lstrip())
+            if any(note["definition"] == note_start and not note["remove"] for note in footnote_plan):
                 drop_ellipsis()
             flush_ellipsis(join)
             role = block.get("role")

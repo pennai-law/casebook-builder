@@ -119,6 +119,54 @@ _MANUAL_CITE = (
 _MANUAL_CITE_PART = rf"(?:{_MANUAL_CITE}|(?:at )?\d+(?:[-–]\d+)?(?: n\. \d+)?|n\. \d+)"
 
 
+def _valid_source_note_body(raw: str, start: int, end: int) -> bool:
+    """A silent note-body cut must identify actual source footnote definitions.
+
+    A bracketed claim-list item has the same superficial grammar as a note.
+    Require each omitted definition to have an earlier attached reference
+    and the cut to end at the next note boundary (or the end of the source).
+    Official slip-opinion footnote strips have separate provider-specific
+    page-header evidence.
+    """
+    text = raw[start:end].strip()
+    if text.startswith("——————"):
+        return (raw.startswith("(Slip Opinion) OCTOBER TERM,") and bool(re.search(
+            r"(?:Cite as: \d+ U\. S\. _+ \(\d{4}\) \d+ Opinion of the Court|\d+ [A-Z’., &]+ v\. [A-Z’., &]+ GORSUCH, J\., dissenting)$", text)))
+    definitions = list(re.finditer(r"(?m)^\[\^?(\d+|\*)\]:?[ \t]", raw))
+    first = start + len(raw[start:end]) - len(raw[start:end].lstrip())
+    included = [m for m in definitions if first <= m.start() < end]
+    if not included or included[0].start() != first:
+        return False
+    # Every nonempty paragraph must itself begin an identified definition.
+    # An unlabeled continuation could be court body text and requires an
+    # expressly marked omission instead of silent source-apparatus status.
+    if any(not re.match(r"\[\^?(?:\d+|\*)\]:?[ \t]", para.strip())
+           for para in re.split(r"\n[ \t]*\n", text) if para.strip()):
+        return False
+    prefix = raw[:first].rstrip()
+    if prefix.endswith(":"):
+        return False  # ongoing claim, enumeration or quotation introduction
+    next_definition = next((m.start() for m in definitions if m.start() >= end), len(raw))
+    if raw[end:next_definition].strip():
+        return False  # does not end on a source note boundary
+    definition_offsets = {m.start() for m in definitions}
+    for definition in included:
+        label = definition.group(1)
+        earlier = False
+        for reference in re.finditer(rf"\[\^?{re.escape(label)}\](?!\()", raw[:definition.start()]):
+            if reference.start() in definition_offsets:
+                continue
+            prior = raw[max(0, reference.start() - 20):reference.start()]
+            if reference.group(0).startswith("[^") or (
+                prior and not prior[-1].isspace() and not re.search(r"(?:\d+\.\d+|\bmc)$", prior, re.I)
+            ):
+                earlier = True
+                break
+        if not earlier:
+            return False
+    return True
+
+
 def _valid_silent_category(category: str, text: str, raw: str, start: int, end: int, leading: bool) -> bool:
     """Recognizer for declared silent categories. Broad editorial claims
     about body prose are not sufficient to authorize its omission."""
@@ -135,10 +183,21 @@ def _valid_silent_category(category: str, text: str, raw: str, start: int, end: 
     if category == "paragraph-number":
         return standalone and bool(re.fullmatch(r"\d+", text))
     if category == "footnote-reference":
-        return bool(re.fullmatch(r"\d{1,3}", text) and re.search(rf"(?m)^{re.escape(text)}\s*$", raw))
+        # The known unbracketed provider convention places a number after
+        # a completed sentence, before a new paragraph/sentence, with an
+        # ordered numeric note series under the source's APPENDIX heading.
+        if not re.fullmatch(r"\d{1,3}", text):
+            return False
+        preceding = raw[:raw_start].rstrip()
+        following = raw[raw_end:].lstrip()
+        appendix = re.search(r"(?m)^APPENDIX\s*\n", raw[raw_end:])
+        if not appendix or not re.search(r'[.!?][)\]”\"]*$', preceding) or not re.match(r"(?:[A-Z]|\*\d+)", following):
+            return False
+        notes = raw[raw_end + appendix.end():]
+        labels = re.findall(r"(?m)^(\d{1,3})[ \t]*\n[ \t]*\n\S", notes)
+        return labels[:2] == ["1", "2"] and text in labels
     if category == "footnote-body":
-        return bool(re.match(r"\[\^?(?:\d+|\*)\]:?\s", text) or (
-            re.match(r"[—-]{4,}\s", text) and re.search(r"(?:Opinion of the Court|GORSUCH, J\., dissenting)$", text)))
+        return _valid_source_note_body(raw, start, end)
     if category == "parallel-citation":
         return bool(re.search(_MANUAL_CITE, text) and re.fullmatch(rf"[ ,]*{_MANUAL_CITE_PART}(?:[ ,]+{_MANUAL_CITE_PART})*\.?", text))
     if category == "judge-block":
@@ -191,7 +250,7 @@ def _check_source_ranges(spec: dict, working: str, spans: list[dict]) -> list[Fi
     return findings
 
 
-def _independent_note_plan(working: str, spans: list[dict]) -> tuple[list[dict], list[str]]:
+def _independent_note_plan(working: str, spans: list[dict], spec: dict) -> tuple[list[dict], list[str]]:
     """Inspect the immutable fixed source, never the assembly's note ledger.
 
     A duplicate identifier is resolved only by matching ordered source
@@ -199,6 +258,7 @@ def _independent_note_plan(working: str, spans: list[dict]) -> tuple[list[dict],
     definition was cut. All other mixed/kept possibilities fail closed.
     """
     kept = [(e["start"], e["end"]) for e in spans if e["kind"] == "keep"]
+    claims = [(e["start"], e["end"]) for e in spans if e["kind"] == "keep" and spec["blocks"][e["block"]].get("role") == "claim"]
     def is_kept(start: int, end: int) -> bool:
         return any(a <= start and end <= b for a, b in kept)
     definitions = {}
@@ -212,6 +272,8 @@ def _independent_note_plan(working: str, spans: list[dict]) -> tuple[list[dict],
             continue
         prefix = working[:m.start()]
         if not m.group(0).startswith("[^"):
+            if any(a <= m.start() < b for a, b in claims):
+                continue
             if not prefix or prefix[-1].isspace() or re.search(r"(?:\d+\.\d+|\bmc)$", prefix[-20:], re.I):
                 continue
         references.setdefault(label, []).append(m)
@@ -284,7 +346,7 @@ def _expected_markdown(spec: dict, raw: str, *, transform: bool = True) -> str:
     source_labels = source_footnote_labels(working)
     spans = _independent_spans(spec, working)
     anchored = {span["block"]: span for span in spans if span["kind"] != "gap"}
-    footnote_plan, _ = _independent_note_plan(working, spans)
+    footnote_plan, _ = _independent_note_plan(working, spans, spec)
     pieces: list[str] = []
     joins: list[str] = []  # joins[i] is the join before pieces[i + 1]: "para" or "inline"
     renamed_footnotes: dict[str, str] = {}
@@ -329,7 +391,11 @@ def _expected_markdown(spec: dict, raw: str, *, transform: bool = True) -> str:
         if kind == "keep":
             start, end = anchored[index]["start"], anchored[index]["end"]
             join = _join_for(start)
-            if starts_footnote_block(working[start:end], source_labels):
+            original = working[start:end]
+            start_trimmed = start + len(original) - len(original.lstrip())
+            # Only an actual source definition linked to an attached
+            # retained reference can terminate the body-excerpt notice.
+            if any(note["definition"] == start_trimmed and not note["remove"] for note in footnote_plan):
                 pending_ellipsis = False  # no ellipsis before the notes
             flush_ellipsis(join)
             role = block.get("role")
@@ -482,7 +548,7 @@ def verify_case(spec: dict, raw: str, candidate: AssembleResult | None = None) -
     for key, expected_value in checks.items():
         if result.audit.get(key) != expected_value:
             findings.append(Finding("provenance-audit", "error", f"{spec['id']}: {key} does not match the independently checked source/candidate"))
-    footnotes, problems = _independent_note_plan(working, spans)
+    footnotes, problems = _independent_note_plan(working, spans, spec)
     if result.audit.get("footnote_plan") != footnotes:
         findings.append(Finding("provenance-audit", "error", f"{spec['id']}: source footnote plan differs from independent source ranges"))
     for problem in problems:
@@ -793,6 +859,8 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> li
                     problem = "not reporter marker/adjacent whitespace"
                 else:
                     left = current[:start].rstrip()
+                    if any(m.start() < end and start < m.end() for m in re.finditer(r"(?ms)^::: claim\s*\n.*?^:::[ \t]*$", current)):
+                        problem = "star removal intersects protected claim text"
                     # Database pins and mathematical/claim enumeration syntax
                     # are never reporter pagination, including bare database pins.
                     if re.search(r"(?:\bat|\b(?:WL|LEXIS)\s+\d+\s*,|\b[A-Za-z]|[=+×÷*/])$", left, re.I) and not old.startswith("\n"):

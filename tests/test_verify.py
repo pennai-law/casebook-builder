@@ -1813,3 +1813,67 @@ def test_rendered_url_wrap_requires_known_url_at_physical_line_break():
                            expected, frozenset()) != expected
     assert _exact_rendered("https://www.dictionary.\ncom/browse/Individual (definition)",
                            expected, frozenset()) != expected
+
+
+def test_bracketed_claim_element_is_not_a_silent_note_body():
+    raw = "The representative claim recites:\n\n[3] teeth arranged in a circular array.\n\nThe next element is the shaft."
+    spec = base_spec([{"type": "keep", "start": "The representative", "end": "recites:"},
+                      {"type": "omit", "start": "[3] teeth", "end": "array.", "notice": "none", "category": "footnote-body"},
+                      {"type": "keep", "start": "The next", "end": "shaft."}])
+    assert _errors(verify_case(spec, raw), "silent-omission")
+
+
+def test_actual_source_footnote_body_can_be_omitted_silently():
+    raw = "The result is affirmed.[3] Further discussion.[4]\n\nNOTES\n\n[3] An earlier note.\n\n[4] A retained note."
+    spec = base_spec([{"type": "keep", "start": "The result", "end": "discussion.[4]"},
+                      {"type": "omit", "start": "NOTES", "end": "NOTES", "notice": "none", "category": "source-statement"},
+                      {"type": "omit", "start": "[3] An earlier", "end": "note.", "notice": "none", "category": "footnote-body"},
+                      {"type": "keep", "start": "[4] A retained", "end": "note."}])
+    assert not [f for f in verify_case(spec, raw) if f.severity == "error"]
+
+
+def test_silent_note_reference_rejects_inline_substantive_number():
+    raw = "3\n\nThe claim requires 3 teeth. We affirm."
+    spec = base_spec([{"type": "keep", "start": "The claim", "end": "requires"},
+                      {"type": "omit", "start": "3", "end": "3", "notice": "none", "category": "footnote-reference"},
+                      {"type": "keep", "start": "teeth", "end": "affirm."}])
+    assert _errors(verify_case(spec, raw), "silent-omission")
+
+
+def test_silent_note_body_cannot_include_unlabeled_following_ruling():
+    raw = "The court cited a note.[3]\n\n[3] The note handles a minor procedural point.\n\nWe reverse all claims.\n\nThe next question concerns remedies."
+    spec = base_spec([{"type": "keep", "start": "The court", "end": "note.[3]"},
+                      {"type": "omit", "start": "[3] The note", "end": "all claims.", "notice": "none", "category": "footnote-body"},
+                      {"type": "keep", "start": "The next", "end": "remedies."}])
+    assert _errors(verify_case(spec, raw), "silent-omission")
+
+
+def test_ellipsis_before_claim_list_cannot_be_discarded_as_footnote():
+    from casebook.assemble import assemble
+    raw = "The representative claim recites:\n\nWe reverse all claims.\n\n[3] teeth arranged in a circular array.\n\nThe next element is the shaft."
+    spec = base_spec([{"type": "keep", "start": "The representative", "end": "recites:"},
+                      {"type": "omit", "start": "We reverse", "end": "claims.", "notice": "ellipsis"},
+                      {"type": "keep", "start": "[3] teeth", "end": "shaft."}])
+    actual = assemble(spec, raw)
+    assert ". . ." in actual.markdown
+    assert not [f for f in verify_case(spec, raw, actual) if f.severity == "error"]
+
+
+def test_ordinary_bracket_index_inside_claim_is_not_a_cut_note():
+    from casebook.assemble import assemble
+    raw = "A method for computing x[2] from x[1].\n\nThe court affirmed.\n\n[2] A procedural note."
+    spec = base_spec([{"type": "keep", "start": "A method", "end": "x[1].", "role": "claim"},
+                      {"type": "keep", "start": "The court", "end": "affirmed."},
+                      {"type": "omit", "start": "[2] A procedural", "end": "note.", "notice": "ellipsis"}])
+    actual = assemble(spec, raw)
+    assert "computing x[2] from x[1]" in actual.markdown
+    assert not [f for f in verify_case(spec, raw, actual) if f.severity == "error"]
+
+
+def test_standalone_star_inside_claim_formula_is_preserved():
+    from casebook.assemble import assemble
+    raw = "A method calculating 5\n\n*10\n\nplus y."
+    spec = base_spec([{"type": "keep", "start": "A method", "end": "plus y.", "role": "claim"}])
+    actual = assemble(spec, raw)
+    assert "*10" in actual.markdown
+    assert not [f for f in verify_case(spec, raw, actual) if f.severity == "error"]
