@@ -1601,3 +1601,60 @@ def test_typst_expected_splits_lines_like_the_converter():
     for sep in ("\u2028", "\x0c"):
         md = f"# Case\n\nBody text{sep}more text with a note [1] here.\n\n[1] The note.\n"
         assert _typst_expected(md)["footnotes"] == "1 The note."
+
+
+# --- fix H round 2: citation removals must parse as citation grammar --------
+
+_OVERBROAD = [
+    # (probe, raw, end anchor, assemble regex to replace, over-broad pattern)
+    ("m1", "The expert agreed, J.A. 5, Graham Deere and then stopped.\n", "stopped.",
+     "_RECORD_CLAUSE_RE", r", J\.A\. 5, Graham Deere(?= and)"),
+    ("m2", "The expert agreed. J.A. 5; Graham Deere held otherwise.\n", "otherwise.",
+     "_RECORD_SENTENCE_RE", r" J\.A\. 5; Graham Deere(?= held)"),
+    ("m4", "The expert agreed (J.A. 5; A B C I) here.\n", "here.",
+     "_RECORD_PAREN_RE", r" \(J\.A\. 5; A B C I\)"),
+    ("m6", "The expert agreed (J.A. 5; several order form) here.\n", "here.",
+     "_RECORD_PAREN_RE", r" \(J\.A\. 5; several order form\)"),
+    ("m7", "The expert agreed (J.A. 5; order or verdict at several instructions) here.\n", "here.",
+     "_RECORD_PAREN_RE", r" \(J\.A\. 5; order or verdict at several instructions\)"),
+    ("m9", "It was obvious. J.A. 5. \u201cThe Combination Fails\u201d Done.\n", "Done.",
+     "_RECORD_SENTENCE_RE", r" J\.A\. 5\. \u201cThe Combination Fails\u201d"),
+    ("m12", "It was obvious. J.A. 5. 12 Claims Fail. Done.\n", "Done.",
+     "_RECORD_SENTENCE_RE", r" J\.A\. 5\. 12 Claims Fail\."),
+    ("n2d", "The expert agreed (J.A. 5; Expert Testified Combination Fails) here.\n", "here.",
+     "_RECORD_PAREN_RE", r" \(J\.A\. \d+; Expert Testified Combination Fails\)"),
+]
+
+
+@pytest.mark.parametrize("probe,raw,end,attr,pattern", _OVERBROAD, ids=[p[0] for p in _OVERBROAD])
+def test_overbroad_citation_removal_fails_verify(monkeypatch, probe, raw, end, attr, pattern):
+    import re
+    import casebook.assemble as a
+    start = " ".join(raw.split()[:2])
+    spec = base_spec([{"type": "keep", "start": start, "end": end}], strip_citations=["record"])
+    monkeypatch.setattr(a, attr, re.compile(pattern))
+    findings = verify_case(spec, raw)
+    assert _errors(findings, "invalid-removal"), (probe, a.assemble(spec, raw).markdown)
+
+
+def test_citation_grammar_accepts_corpus_shapes():
+    from casebook.verify import _invalid_citation
+    corpus = [
+        ", 86 S.Ct. 684, 15 L.Ed.2d 545", ", at *5-12", " at *13.",
+        " (quoting J.A. 20743)", " (citing J.A. 10640-52)", "J.A. 55 ",
+        " J.A. 40872, 40874.", " J.A. 11982:23-11983:2.", " J.A. 1150-1151 at \u00b6 32.",
+        " J.A. 66, 345-51.", "See J.A. 56-57 (JMOL Order citing several Samsung documents). ",
+        " See supra J.A. 50950 (PTX 119); J.A. 51028, 51084 (PTX 120); J.A. 57 "
+        "(JMOL Order citing PTX 157); J.A. 51603 (PTX 219).",
+        " Joint Appendix (\u201cJA\u201d) 5957 (Megace ES); JA5970 (Megace OS).",
+        ", J.A. 57 (JMOL Order citing PTX 157)",
+    ]
+    for removed in corpus:
+        assert _invalid_citation({"kind": "record", "removed": removed}) is None, removed
+    assert _invalid_citation({"kind": "record", "removed": ',\u201d J.A. 50950;',
+                              "replacement": "\u201d;"}) is None
+    # The comma-quote lead is only allowed with a replacement.
+    assert _invalid_citation({"kind": "record", "removed": ',\u201d J.A. 50950;'})
+    # The one corpus phrase is allowed only as that phrase.
+    assert _invalid_citation({"kind": "record",
+                              "removed": " J.A. 5 (JMOL Order citing several Apple documents)"})

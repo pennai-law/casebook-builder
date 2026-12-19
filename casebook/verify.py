@@ -366,43 +366,83 @@ def _trace_tokens(text: str) -> list[str]:
 _STAR_ENTRY_RE = re.compile(r"\*{1,2}\d{1,5}")
 _FN_ENTRY_RE = re.compile(r"\[\^?(?:\d{1,4}|\*{1,3})\]")
 _QUOTE_MARKS = frozenset("\u201c\u201d\u2018\u2019\"'")
-# A citation removal must name a reporter, the record, or a slip/star pin.
-_CITE_ANCHOR_RE = re.compile(
-    r"J\.\s?A\.|\bJA\b|\bJA\d|Joint Appendix|\bA\d+\b|S\.\s?Ct\.|L\.\s?Ed\.|"
-    r"U\.\s?S\.\s?P\.\s?Q\.|USPQ|\bWL\b|LEXIS|\*\d+|[Ss]lip [Oo]p\."
+# A citation removal is screened positively: its text must tokenize fully
+# into the citation grammar below, or it is `invalid-removal`. The pieces
+# are record anchors, reporter cites, star and slip pins, signals,
+# separators, and parentheticals allowed only in the exact shapes found in
+# the corpus. A new kind of record parenthetical is added here on purpose,
+# never by loosening a word list.
+_CITE_NUM = r"\d+(?::\d+)?(?:[-\u2013]\d+(?::\d+)?)?"
+_CITE_ANCHOR = (
+    rf"(?:J\.\s?A\.\s?{_CITE_NUM}|JA\s?{_CITE_NUM}"
+    rf"|Joint Appendix \(\u201cJA\u201d\) {_CITE_NUM}"
+    rf"|(?:PTX|DTX|JTX|Ex\.) ?{_CITE_NUM}|A{_CITE_NUM})"
 )
-# Lower-case words a citation or its record parenthetical may contain:
-# signals, pin words, record-document nouns, and the quantifier in
-# "(JMOL Order citing several Samsung documents)" (apple-samsung). Anything
-# else lower case is prose. Capitalised words (document names, exhibit
-# and product names) are allowed, but not after a sentence boundary.
-_CITE_VOCABULARY = frozenset(
-    "see also cf supra infra id quoting citing cited at and or ll slip op "
-    "nn n seq et al ex rel order opinion op br tr dep decl ex exh exhibit "
-    "exhibits document documents instruction instructions verdict form "
-    "several various".split()
+_CITE_REPORTER = (
+    r"\d{1,4} (?:S\.\s?Ct\.|L\.\s?Ed\.(?:\s?2d)?|U\.\s?S\.\s?P\.\s?Q\.(?:\s?2d)?"
+    rf"|USPQ(?:\s?2d)?),? (?:at )?{_CITE_NUM}"
 )
-_CITE_LOWER_WORD_RE = re.compile(r"(?<![\w.])[a-z][a-z\u2019'-]+")
-# A sentence end followed by a capitalised word, unless the word starts
-# the next record cite or signal ("J.A. 57. See J.A. 58.").
-_CITE_SENTENCE_RE = re.compile(
-    r"[.!?][\"\u201d\u2019)]*\s+(?!J\.\s?A\.|JA\b|Joint Appendix|See\b|Cf\.|Id\.)[A-Z]"
-)
+_CITE_STAR = r"\*\d+(?:[-\u2013]\d+)?"
+_CITE_TOKENS: list[tuple[str, re.Pattern]] = [(kind, re.compile(rx)) for kind, rx in (
+    ("space", r"\s+"),
+    ("quote-lead", r",[\u201d\"]"),  # comma-quote form; position 0 only
+    # Parentheticals, whole, in the shapes the corpus has.
+    ("paren-cite", rf"\((?:quoting|citing) {_CITE_ANCHOR}(?:, {_CITE_NUM})*\)"),
+    ("paren", r"\((?:PTX|DTX|JTX) \d+\)"),
+    ("paren", r"\(JMOL Order citing PTX \d+\)"),
+    ("paren", r"\(JMOL Order citing several Samsung documents\)"),
+    ("paren", r"\(Megace [EO]S\)"),
+    ("paren", rf"\((?:at _{{2,}} ?)?[Ss]lip [Oo]p\.,? at {_CITE_NUM}\)"),
+    ("cite", _CITE_REPORTER),
+    ("cite", _CITE_ANCHOR),
+    ("cite", rf"at {_CITE_STAR}(?:, {_CITE_STAR})*(?:(?: &)? nn?\. ?{_CITE_NUM})?"),
+    ("cite", rf"(?:at _{{2,}} ?)?[Ss]lip [Oo]p\.,? at {_CITE_NUM}"),
+    ("pin", r"at \u00b6 ?\d+(?:[-\u2013]\d+)?"),
+    ("signal", r"(?:[Ss]ee also|[Ss]ee|[Cc]f\.|e\.g\.,?|[Aa]ccord|supra)(?=\s)"),
+    ("number", _CITE_NUM),
+    ("sep", r"[,;]"),
+    ("end", r"\."),
+)]
+
+
+def _cite_grammar_problem(text: str, comma_quote: bool) -> str | None:
+    """None if `text` is wholly citation grammar, else what is wrong."""
+    pos, kinds = 0, []  # kinds: significant tokens so far
+    saw_cite = False
+    while pos < len(text):
+        for kind, pattern in _CITE_TOKENS:
+            m = pattern.match(text, pos)
+            if m and m.end() > pos:
+                break
+        else:
+            return f"has text outside citation grammar at {text[pos:pos + 40]!r}"
+        if kind == "quote-lead" and (pos != 0 or not comma_quote):
+            return f"has a quotation mark outside the comma-quote form at {text[pos:pos + 40]!r}"
+        if kind == "number" and kinds[-2:] not in (["cite", "sep"], ["number", "sep"]):
+            # A bare number only continues a cite: "J.A. 40872, 40874".
+            return f"has a number that continues no cite at {text[pos:pos + 40]!r}"
+        if kind != "space":
+            # A sentence end inside the text must lead into another cite.
+            if kinds and kinds[-1] == "end" and kind not in ("cite", "signal"):
+                return f"runs past a sentence end at {text[pos:pos + 40]!r}"
+            kinds.append(kind)
+            saw_cite = saw_cite or kind in ("cite", "paren-cite")
+        pos = m.end()
+    if not saw_cite:
+        return "names no reporter, record or pin"
+    return None
+
+
 _REPLACEMENT_RE = re.compile(r"[.,;:\"\u201d\u2019']{0,3}")
 
 
 def _invalid_citation(entry: dict) -> str | None:
     """Why a citation audit entry is not a citation, or None if it is."""
     removed = entry.get("removed", entry.get("text", ""))
-    if not _CITE_ANCHOR_RE.search(removed):
-        return "names no reporter, record or pin"
-    prose = [w for w in _CITE_LOWER_WORD_RE.findall(removed)
-             if w.lower() not in _CITE_VOCABULARY]
-    if prose:
-        return f"contains prose words {prose[:6]}"
-    if _CITE_SENTENCE_RE.search(removed):
-        return "runs past a sentence boundary into a new sentence"
     replacement = entry.get("replacement", "")
+    problem = _cite_grammar_problem(removed, bool(replacement))
+    if problem:
+        return problem
     if replacement and (not _REPLACEMENT_RE.fullmatch(replacement)
                         or Counter(replacement) - Counter(removed)):
         return f"replacement {replacement!r} is not punctuation taken from the removed text"

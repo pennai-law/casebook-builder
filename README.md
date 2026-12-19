@@ -154,13 +154,30 @@ removal in the case's audit (`<unit>.audit.json`):
 1. **Each audit entry is checked against its class** (`invalid-removal`,
    an error). A star page must look like `*1050` or `**12`; a footnote
    marker like `[3]`, `[^3]` or `[*]`; lifted marks must be at most two
-   quotation-mark characters. A citation removal must name a reporter, the
-   record (J.A., JA, Joint Appendix, an A-page) or a star or slip pin, may
-   hold no lower-case word outside a short vocabulary (signals, pin words,
-   record-document nouns), may not run past a sentence end into a new
-   capitalised sentence, and its replacement may only be punctuation taken
-   from the removed text. An entry that fails earns no allowance below, so
-   a removal regex that grows greedy and logs prose as "removed" is caught.
+   quotation-mark characters. A citation removal is screened positively:
+   its exact removed text must tokenize completely into citation grammar
+   (`_CITE_TOKENS` in `verify.py`), with nothing left over. The grammar
+   holds record anchors (J.A., JA, Joint Appendix ("JA"), PTX/DTX/JTX,
+   Ex., A-pages, with page, page:line and range numbers, and "at ¶ N");
+   S.Ct., L.Ed. and USPQ reporter cites; star and slip-opinion pins; the
+   signals see, see also, cf., e.g., accord and supra; commas,
+   semicolons and periods; a number only where it continues a cite
+   ("J.A. 40872, 40874"); a leading comma-quote only when the entry
+   records a replacement; and parentheticals only in the shapes the
+   corpus has ("(quoting J.A. N)", "(citing J.A. N)", "(PTX N)",
+   "(JMOL Order citing PTX N)", "(JMOL Order citing several Samsung
+   documents)", "(Megace ES)" / "(Megace OS)", "(slip op. at N)"). A
+   period inside the removed text must be followed by another cite or
+   signal, or end the text. At least one anchor, reporter cite or pin
+   must be present, and a replacement may only be punctuation taken from
+   the removed text. An entry that fails earns no allowance below.
+
+   This screens what each removal *is*, not whether the stripper should
+   have taken it: a genuine J.A. cite removed from a place the spec meant
+   to keep passes. It is also deliberately narrow. A new record
+   parenthetical that assembly strips (say, a different product name)
+   will fail verify until its exact shape is added to `_CITE_TOKENS`;
+   that is the intended way to widen it.
 2. **The raw trace** (`unlogged-change`, an error) diffs the raw text of
    every kept span, after declared fixes, against the assembled case token
    by token. Every deleted token must be covered by a valid audit entry,
