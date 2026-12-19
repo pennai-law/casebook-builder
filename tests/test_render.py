@@ -180,6 +180,44 @@ def test_fence_without_label_renders(tmp_path):
     assert "Text with no label at all." in text
 
 
+def test_blank_line_in_fence_starts_a_new_paragraph(tmp_path):
+    # Regression: the whole fence body used to collapse into one paragraph, so
+    # 35 U.S.C. 112(b) ran onto the tail of 112(a) in the Part 2 build.
+    md = (
+        "# Part 0\n\n"
+        ":::statute 35 U.S.C. § 112(a)–(b)\n"
+        "(a) In General.— The specification shall contain a written description.\n"
+        "\n"
+        "(b) Conclusion.— The specification shall conclude with one or more claims.\n"
+        ":::\n"
+    )
+    from casebook.render import _fence_blocks
+
+    blocks = _fence_blocks(
+        [
+            "(a) In General.— The specification shall contain a written description.",
+            "",
+            "(b) Conclusion.— The specification shall conclude with one or more claims.",
+        ]
+    )
+    assert len(blocks) == 2
+    assert blocks[0].startswith("(a)")
+    assert blocks[1].startswith("(b)")
+
+    out = render_pdf(md, tmp_path / "u.pdf", title="Part 0", version="v1")
+    doc = fitz.open(out)
+    text = "".join(page.get_text() for page in doc)
+    doc.close()
+    assert "description. (b)" not in text
+
+
+def test_fence_wrapped_lines_stay_one_paragraph(tmp_path):
+    from casebook.render import _fence_blocks
+
+    blocks = _fence_blocks(["A sentence broken", "across two source lines."])
+    assert blocks == ["A sentence broken across two source lines."]
+
+
 def test_fence_with_empty_body_does_not_crash(tmp_path):
     md = "# Part 0\n\n:::statute empty section\n:::\n"
     out = render_pdf(md, tmp_path / "u.pdf", title="Part 0", version="v1")

@@ -462,6 +462,13 @@ def test_refuses_to_guess_when_no_opinion_carries_the_holding():
         ("Fed- eral Circuit", "Federal Circuit"),
         # The phrase this defect made unquotable.
         ('a hunting li- cense.', "a hunting license."),
+        # Broken words whose tail is itself a function word. Verbatim from
+        # rosaire.md; a follows-only guard leaves these broken.
+        ("the pri- or art", "the prior art"),
+        ("a fact- or in the analysis", "a factor in the analysis"),
+        ("with- in the statutory bar", "within the statutory bar"),
+        # A suspended compound must not suppress a real break nearby.
+        ("pre- and post-trial fact- ors", "pre- and post-trial factors"),
         # Suspended compounds: the hyphen is the author's, the space is real.
         ("pre- and post-trial motions", "pre- and post-trial motions"),
         ("co- or counter-claim", "co- or counter-claim"),
@@ -477,6 +484,42 @@ def test_line_break_hyphenation_rejoined(src, want):
 
 def test_hyphenation_repair_is_wired_into_clean():
     assert "bloodstream" in fetchmod._clean("into the blood- stream today")
+
+
+PRETTY_PRINTED_EM = '''<p id="b1371-15">
+  Where no facts are in dispute, the question is one of law.
+  <em>
+   In
+  </em>
+  re
+  <em>
+   Cronyn,
+  </em>
+  890 F.2d 1158, 1159 (Fed.Cir.1989). Reviewed de novo.
+ </p>
+<p id="b1371-16">
+  Next paragraph here.
+ </p>'''
+
+
+def test_pretty_printed_inline_tag_does_not_split_a_paragraph():
+    # Regression: xml_harvard puts each <em> on its own indented line. Removing
+    # the tag left the bracketing newlines adjacent, so every italicised case
+    # name became a standalone paragraph and citations fractured mid-sentence.
+    out = fetchmod._html_to_text(PRETTY_PRINTED_EM)
+    paragraphs = [p for p in out.split("\n\n") if p.strip()]
+    assert len(paragraphs) == 2
+    assert "In re Cronyn, 890 F.2d 1158" in paragraphs[0]
+    assert paragraphs[1] == "Next paragraph here."
+
+
+def test_block_tags_still_separate_paragraphs():
+    out = fetchmod._html_to_text("<p>First.</p><p>Second.</p>")
+    assert [p for p in out.split("\n\n") if p.strip()] == ["First.", "Second."]
+
+
+def test_block_sentinel_never_survives_into_output():
+    assert "\x00" not in fetchmod._html_to_text(PRETTY_PRINTED_EM)
 
 
 def test_control_characters_stripped(tmp_path, monkeypatch):

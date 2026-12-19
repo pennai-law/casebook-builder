@@ -251,6 +251,32 @@ def test_placeholder_text_in_unit_is_an_error():
     assert "placeholder" in codes(findings)
 
 
+def test_unpaired_emphasis_in_authored_text_is_flagged():
+    # Regression: this exact markup shipped in the Part 3 apparatus and put
+    # literal asterisks on the page. `*65 Stan.` opens like star pagination,
+    # which the renderer declines to pair -- correctly, so the author is the
+    # one who has to be told.
+    unit = {"title": "Part 3", "components": [{"kind": "apparatus", "path": "intro"}]}
+    text = "*Excerpted from Abrams and Wagner,* Poisoning, *65 Stan. L. Rev. 517 (2013).*"
+    findings = [f for f in verify_unit(unit, {"intro": text})
+                if f.check == "unpaired-emphasis"]
+    assert findings and all(f.severity == "warning" for f in findings)
+
+
+def test_balanced_emphasis_in_authored_text_is_clean():
+    unit = {"title": "Part 3", "components": [{"kind": "apparatus", "path": "intro"}]}
+    text = "Excerpted from Abrams and Wagner, *Poisoning the Next Apple*, 65 Stan. L. Rev."
+    assert not [f for f in verify_unit(unit, {"intro": text})
+                if f.check == "unpaired-emphasis"]
+
+
+def test_star_pagination_in_case_text_is_not_flagged():
+    # Case components legitimately carry `*903`; the check must not reach them.
+    unit = {"title": "Part 3", "components": [{"kind": "case", "path": "c"}]}
+    assert not [f for f in verify_unit(unit, {"c": "text *903 more text"})
+                if f.check == "unpaired-emphasis"]
+
+
 def test_missing_component_is_an_error():
     unit = {
         "title": "Part 0",

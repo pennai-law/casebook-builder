@@ -77,6 +77,12 @@ class FetchResult(NamedTuple):
 # a no-op.
 
 
+# Stands in for a block tag while layout whitespace is flattened, so the
+# paragraph break survives the flattening that removes every other newline.
+# A control character, because it must not occur in opinion text.
+_BLOCK_MARK = "\x00"
+
+
 def _split_paragraphs(text: str) -> str:
     """One paragraph per non-blank line, separated by a blank line."""
     return "\n\n".join(
@@ -104,19 +110,37 @@ def _unwrap_paragraphs(text: str) -> str:
 #
 # The guard is the suspended compound -- "pre- and post-trial", "co- or
 # counter-claim" -- where the hyphen is the author's and the space is real.
-# Those are identifiable by what follows: a conjunction or preposition,
-# never the tail of a broken word.
+# It takes BOTH halves to identify one: a genuine prefix before the hyphen
+# AND a conjunction or preposition after it.
+#
+# Testing only what follows is not enough, and the failure is silent.
+# Rosaire carries "the pri- or art"; "or" is a conjunction, so a
+# follows-only guard refuses the join and leaves broken text on the page.
+# English is full of words whose broken tail is also a function word --
+# pri|or, fact|or, maj|or, with|in, there|by.
+#
+# Both halves are anchored to this hyphen -- the prefix must end where the
+# hyphen begins, the function word must start where it ends. A window search
+# would let a suspended compound elsewhere in the sentence suppress a real
+# join a few words away.
 _HYPHEN_BREAK = re.compile(r"(?<=[a-z])- (?=[a-z])")
-_SUSPENDED_NEXT = re.compile(
-    r"- (?:and|or|nor|to|but|the|of|a|an|in|for|with|by)\b", re.IGNORECASE
+_PREFIX_BEFORE = re.compile(
+    r"(?:^|\W)(?:pre|post|non|co|anti|self|inter|intra|multi|pseudo|quasi"
+    r"|sub|super|semi|over|under|counter|cross|mid|extra|proto)$",
+    re.IGNORECASE,
+)
+_FUNCTION_AFTER = re.compile(
+    r"(?:and|or|nor|to|but|the|of|a|an|in|for|with|by)\b",
+    re.IGNORECASE,
 )
 
 
 def _rejoin_hyphenation(text: str) -> str:
     def repl(match: re.Match) -> str:
-        if _SUSPENDED_NEXT.match(text, match.start()):
-            return "- "
-        return ""
+        before = text[max(0, match.start() - 12) : match.start()]
+        after = text[match.end() : match.end() + 12]
+        suspended = _PREFIX_BEFORE.search(before) and _FUNCTION_AFTER.match(after)
+        return "- " if suspended else ""
 
     return _HYPHEN_BREAK.sub(repl, text)
 
@@ -224,15 +248,37 @@ def _html_to_text(markup: str) -> str:
 
     Block tags become a blank line, not a single newline: they are the only
     paragraph signal in the markup, and the paragraph invariant above
-    depends on the result carrying one. Any other newline in the markup is
-    HTML source formatting inside a paragraph, so `_unwrap_paragraphs`
-    folds it back into a space rather than leaving it to masquerade as a
-    line break the assembler would have to guess about.
+    depends on the result carrying one.
+
+    A BLOCK TAG IS THE ONLY THING PERMITTED TO CREATE ONE. Every other
+    newline in the markup is HTML source formatting, and `xml_harvard` is
+    pretty-printed, so an inline tag routinely sits alone on its own
+    indented line:
+
+        <em>
+         In
+        </em>
+        re
+
+    Removing the tag leaves the newlines that bracketed it adjacent, and
+    `\\n  \\n` is indistinguishable from a paragraph break -- so every
+    italicised case name, `Id.`, and emphasised phrase used to split into
+    standalone paragraphs, fracturing citations mid-sentence. That damaged
+    317 paragraph joins across Parts 2 and 3, reached the shipped Part 2
+    PDF, and additionally corrupted `assemble._crosses_paragraph`, which
+    reads blank lines to decide whether an omission's ellipsis stands alone.
+
+    The fix is to make the block tag the *only* newline source: mark block
+    tags with a sentinel, drop every other tag, flatten all remaining
+    whitespace to single spaces, and only then expand the sentinel. Layout
+    whitespace cannot survive to be mistaken for structure.
     """
     text = re.sub(r"(?is)<(script|style).*?</\1>", " ", markup)
-    text = re.sub(r"(?i)<(/?)(p|div|br|h[1-6]|blockquote)[^>]*>", "\n\n", text)
+    text = re.sub(r"(?i)<(/?)(p|div|br|h[1-6]|blockquote)[^>]*>", _BLOCK_MARK, text)
     text = re.sub(r"<[^>]+>", "", text)
     text = unescape(text)
+    text = re.sub(r"\s+", " ", text)
+    text = text.replace(_BLOCK_MARK, "\n\n")
     return _unwrap_paragraphs(_repair_cp1252(text))
 
 

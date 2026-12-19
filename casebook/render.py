@@ -592,6 +592,21 @@ def is_source(line: str) -> bool:
     return plain.startswith("source:")
 
 
+def _fence_blocks(body: list[str]) -> list[str]:
+    """Split a fence body into paragraphs on blank lines, joining wrapped lines."""
+    blocks: list[str] = []
+    current: list[str] = []
+    for line in body:
+        if line.strip():
+            current.append(line.strip())
+        elif current:
+            blocks.append(" ".join(current))
+            current = []
+    if current:
+        blocks.append(" ".join(current))
+    return blocks
+
+
 TABLE_ROW_RE = re.compile(r"^\|.*\|$")
 TABLE_SEP_RE = re.compile(r"^\|(\s*:?-{3,}:?\s*\|)+$")
 BULLET_RE = re.compile(r"^[-*]\s+(.*)$")
@@ -685,8 +700,12 @@ def build_story(markdown_text: str, base_dir: Path | None = None) -> list[Flowab
             index += 1  # consume closing fence
             if label:
                 story.append(paragraph(label, STYLES["statute_label"]))
-            text = " ".join(b.strip() for b in body if b.strip())
-            story.append(paragraph(text, STYLES["statute"]))
+            # A blank line inside the fence is a paragraph break, not filler.
+            # Joining the whole body into one paragraph ran 35 U.S.C. 112(b)
+            # onto the tail of 112(a) in Part 2; a section like 102, nested to
+            # (b)(2)(C), would be unreadable that way.
+            for block in _fence_blocks(body):
+                story.append(paragraph(block, STYLES["statute"]))
             continue
 
         image = IMAGE_RE.match(stripped)

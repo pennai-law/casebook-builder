@@ -272,6 +272,42 @@ def verify_unit(unit: dict, components: dict[str, str]) -> list[Finding]:
                 )
                 break
 
+    # 6. Unpaired emphasis in authored text.
+    #
+    # `pair_emphasis` deliberately leaves a `*` literal when it cannot be
+    # paired, because opinion text carries star pagination (`*903`) that must
+    # survive to the page. Authored components carry no star pagination, so a
+    # `*` that survives there is always an unclosed or unrecognised emphasis
+    # marker, and it reaches the PDF as a literal asterisk.
+    #
+    # This shipped twice in the Part 3 apparatus. One case was genuinely
+    # ambiguous -- `*65 Stan. L. Rev. 517` opens exactly like a star page, so
+    # the renderer was right to decline it -- which is why the author needs
+    # telling rather than the pairing rule needs loosening. The PDF
+    # content-loss check caught both, but reported them as missing text, which
+    # points at the wrong thing.
+    authored = {
+        c.get("path")
+        for c in unit.get("components", [])
+        if c.get("kind") in ("apparatus", "statute")
+    }
+    for path in sorted(p for p in authored if p in components):
+        surviving = _strip_consumed_emphasis(components[path])
+        for match in re.finditer(r"\*", surviving):
+            line = surviving.count("\n", 0, match.start()) + 1
+            context = surviving[max(0, match.start() - 40) : match.start() + 40]
+            findings.append(
+                Finding(
+                    "unpaired-emphasis",
+                    "warning",
+                    f"component {path!r} line {line}: a '*' will render "
+                    f"literally -- unclosed emphasis, or an opening marker "
+                    f"the renderer cannot distinguish from star pagination "
+                    f"(it declines `*` followed by a digit). Context: "
+                    f"...{context.strip()}...",
+                )
+            )
+
     return findings
 
 
