@@ -8,6 +8,7 @@ from typing import NamedTuple
 from casebook.assemble import (
     DELETION_NOTICE,
     ELLIPSIS,
+    QUOTE_BLOCK_MIN_WORDS,
     ROLE_FENCE_RE,
     _apply_fixes,
     _crosses_paragraph,
@@ -16,6 +17,9 @@ from casebook.assemble import (
     _renumber_footnotes,
     assemble,
     figure_markdown,
+    lift_quotation,
+    outer_quotation_marks,
+    quote_word_count,
     source_footnote_labels,
     starts_footnote_block,
     strip_citations,
@@ -111,8 +115,11 @@ def _expected_markdown(spec: dict, raw: str) -> str:
                 pending_ellipsis = False  # no ellipsis before the notes
             flush_ellipsis(join)
             role = block.get("role")
-            _append(working[start:end], "para" if role else join, role)
-            kept.append(working[start:end])
+            text = working[start:end]
+            kept.append(text)
+            if role == "quote":
+                text, _ = lift_quotation(text)
+            _append(text, "para" if role else join, role)
             cursor = end
             last_real_end = end
             gap_open = False
@@ -295,6 +302,7 @@ def verify_case(spec: dict, raw: str) -> list[Finding]:
     findings.extend(_lint_back_references(spec, raw))
     findings.extend(_lint_role_spans(spec, raw))
     findings.extend(_lint_caption_before_judge(spec, result.markdown))
+    findings.extend(_lint_quotations(result.markdown, spec["id"]))
 
     return findings
 
@@ -441,6 +449,10 @@ def _lint_role_spans(spec: dict, raw: str) -> list[Finding]:
         cursor = end
         if block["type"] != "keep" or not block.get("role"):
             continue
+        if block["role"] == "quote":
+            # An inline quotation lifted out of its paragraph starts and
+            # ends mid-line by design.
+            continue
         # Blank space inside the anchors is trimmed by the fence; judge the
         # span by its first and last visible characters.
         text = working[start:end]
@@ -453,6 +465,111 @@ def _lint_role_spans(spec: dict, raw: str) -> list[Finding]:
                 f"{spec['id']}: role {block['role']!r} span {text.strip()[:60]!r} "
                 f"does not begin and end on a line boundary; fencing it will "
                 f"split the surrounding paragraph",
+            ))
+    return findings
+
+
+def _top_level_quotations(paragraph: str) -> list[str]:
+    """The text inside each outermost pair of double quotation marks in one
+    paragraph. Curly marks pair by nesting depth, so a quotation inside a
+    quotation does not start a new one; single quotes never count. Straight
+    marks pair in order, and only when there is an even number of them and
+    no curly marks to confuse them. A paragraph whose marks do not pair
+    cleanly yields nothing: a quotation that runs on into the next paragraph
+    is not judged by half."""
+    if "\u201c" in paragraph or "\u201d" in paragraph:
+        found: list[str] = []
+        depth = 0
+        start = 0
+        for i, ch in enumerate(paragraph):
+            if ch == "\u201c":
+                if depth == 0:
+                    start = i + 1
+                depth += 1
+            elif ch == "\u201d":
+                if depth == 0:
+                    return []
+                depth -= 1
+                if depth == 0:
+                    found.append(paragraph[start:i])
+        return found if depth == 0 else []
+    if paragraph.count('"') % 2:
+        return []
+    parts = paragraph.split('"')
+    return parts[1::2]
+
+
+def _quotation_units(text: str) -> list[tuple[str, str]]:
+    """Split markdown into ("para" | "quote-role" | "blockquote", text)
+    units for the quotation lint. Headings, figures, other role fences and
+    their lines are not quotations; a `::: quote` fence and a run of `>`
+    lines are block quotes."""
+    units: list[tuple[str, str]] = []
+    lines = text.splitlines()
+    i = 0
+    para: list[str] = []
+
+    def flush() -> None:
+        if para:
+            units.append(("para", " ".join(para)))
+            para.clear()
+
+    while i < len(lines):
+        s = lines[i].strip()
+        if s == "::: quote":
+            flush()
+            body: list[str] = []
+            i += 1
+            while i < len(lines) and lines[i].strip() != ":::":
+                body.append(lines[i])
+                i += 1
+            units.append(("quote-role", "\n".join(body).strip()))
+        elif s.startswith(">"):
+            flush()
+            body = []
+            while i < len(lines) and lines[i].strip().startswith(">"):
+                body.append(lines[i].strip()[1:].lstrip())
+                i += 1
+            units.append(("blockquote", "\n".join(body).strip()))
+            continue
+        elif not s or ROLE_FENCE_RE.match(s) or s.startswith(("#", "![")):
+            flush()
+        else:
+            para.append(s)
+        i += 1
+    flush()
+    return units
+
+
+def _lint_quotations(text: str, label: str) -> list[Finding]:
+    """Companion rule 27, as warnings: a quotation of QUOTE_BLOCK_MIN_WORDS
+    or more words belongs in a block quote; a shorter block quote belongs
+    inline; and a block quote carries no outer quotation marks."""
+    findings = []
+    for kind, unit in _quotation_units(text):
+        if kind == "para":
+            for quotation in _top_level_quotations(unit):
+                words = quote_word_count(quotation)
+                if words >= QUOTE_BLOCK_MIN_WORDS:
+                    findings.append(Finding(
+                        "long-inline-quote", "warning",
+                        f"{label}: inline quotation of {words} words "
+                        f"(block-quote threshold is {QUOTE_BLOCK_MIN_WORDS}): "
+                        f"{quotation.strip()[:60]!r}",
+                    ))
+            continue
+        words = quote_word_count(unit)
+        first = unit[:60]
+        if words < QUOTE_BLOCK_MIN_WORDS:
+            findings.append(Finding(
+                "short-block-quote", "warning",
+                f"{label}: block quote of {words} words "
+                f"(under {QUOTE_BLOCK_MIN_WORDS}; set it inline): {first!r}",
+            ))
+        if outer_quotation_marks(unit, strict=False) is not None:
+            findings.append(Finding(
+                "quoted-block-quote", "warning",
+                f"{label}: block quote still wrapped in quotation marks: {first!r}",
             ))
     return findings
 
@@ -555,6 +672,13 @@ def verify_unit(unit: dict, components: dict[str, str]) -> list[Finding]:
                     f"...{context.strip()}...",
                 )
             )
+
+    # 7. Lint (warnings only): block-quote rule 27 in authored apparatus.
+    apparatus = {
+        c.get("path") for c in unit.get("components", []) if c.get("kind") == "apparatus"
+    }
+    for path in sorted(p for p in apparatus if p in components):
+        findings.extend(_lint_quotations(components[path], path))
 
     return findings
 

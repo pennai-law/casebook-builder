@@ -98,7 +98,7 @@ def test_licensed_rights_requires_a_note():
 
 
 def test_schema_accepts_role():
-    for role in ("claim", "subdivision", "disposition"):
+    for role in ("claim", "subdivision", "disposition", "quote"):
         good = json.loads(json.dumps(VALID))
         good["blocks"][1]["role"] = role
         validate_spec(good)

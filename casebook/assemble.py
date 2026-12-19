@@ -16,9 +16,68 @@ ELLIPSIS = ". . ."
 DELETION_NOTICE = "[Justice {author}'s {kind} opinion is omitted.]"
 
 # A structural-role fence line: the opening `::: claim` / `::: subdivision` /
-# `::: disposition` or the closing `:::`, each on a line of its own. Task 4's
-# converter and verify_pdf's `_sentences` use this to strip or read fences.
-ROLE_FENCE_RE = re.compile(r"^:::(?: (?:claim|subdivision|disposition))?[ \t]*$", re.MULTILINE)
+# `::: disposition` / `::: quote` or the closing `:::`, each on a line of its
+# own. Task 4's converter and verify_pdf's `_sentences` use this to strip or
+# read fences.
+ROLE_FENCE_RE = re.compile(
+    r"^:::(?: (?:claim|subdivision|disposition|quote))?[ \t]*$", re.MULTILINE
+)
+
+# Companion rule 27: a quotation of this many words or more is a block quote
+# (no outer quotation marks); a shorter one stays inline in quotation marks.
+QUOTE_BLOCK_MIN_WORDS = 50
+
+_FOOTNOTE_TAIL_RE = re.compile(r"(?:\[\^[^\]\s]+\])+\Z")
+
+
+def quote_word_count(text: str) -> int:
+    """Words in a quotation: whitespace-separated tokens that carry a
+    letter or digit, so a bare ellipsis dot or dash is not a word."""
+    return sum(1 for token in text.split() if any(c.isalnum() for c in token))
+
+
+def outer_quotation_marks(text: str, strict: bool = True) -> tuple[int, int] | None:
+    """Offsets (open, close) in `text` of one quotation's outermost marks,
+    or None. The marks must be the first and last visible characters, apart
+    from footnote references after the closing mark, and must pair with
+    each other: curly marks by nesting depth (a mark between them closes
+    nothing early), straight marks by there being exactly two. `strict=False`
+    relaxes the straight-mark rule to "starts and ends with a straight mark",
+    which the lint uses to notice a wrapper assembly declined to strip."""
+    lead = len(text) - len(text.lstrip())
+    body = text.strip()
+    tail = _FOOTNOTE_TAIL_RE.search(body)
+    core = body[: tail.start()] if tail else body
+    if len(core) < 2:
+        return None
+    first, last = core[0], core[-1]
+    if first == "\u201c" and last == "\u201d":
+        depth = 0
+        for i, ch in enumerate(core):
+            if ch == "\u201c":
+                depth += 1
+            elif ch == "\u201d":
+                depth -= 1
+                if depth == 0 and i != len(core) - 1:
+                    return None
+        if depth != 0:
+            return None
+    elif first == '"' and last == '"':
+        if strict and core.count('"') != 2:
+            return None
+    else:
+        return None
+    return lead, lead + len(core) - 1
+
+
+def lift_quotation(text: str) -> tuple[str, bool]:
+    """Remove the outermost pair of quotation marks from a span lifted out
+    as a block quote. Returns (text, whether a pair was removed)."""
+    found = outer_quotation_marks(text)
+    if found is None:
+        return text, False
+    open_at, close_at = found
+    return text[:open_at] + text[open_at + 1 : close_at] + text[close_at + 1 :], True
 
 
 def wrap_role(text: str, role: str) -> str:
@@ -551,6 +610,7 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
         "omissions": [],
         "problems": [],
         "fixes": fixes_applied,
+        "quotations_lifted": [],
     }
     dropped_footnotes: set[str] = set()
     kept: list[str] = []  # keep-block texts, for figure anchor resolution
@@ -611,10 +671,20 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
                 drop_ellipsis()
             flush_ellipsis(join)
             role = block.get("role")
+            kept.append(text)
+            if role == "quote":
+                # Rule 27: a block quote carries no outer quotation marks.
+                text, removed = lift_quotation(text)
+                audit["quotations_lifted"].append(
+                    {
+                        "words": quote_word_count(text),
+                        "marks_removed": removed,
+                        "text": text.strip(),
+                    }
+                )
             # A role block always opens on its own line, even after an
             # inline omission; the ellipsis above keeps the natural join.
             _append(text, "para" if role else join, role)
-            kept.append(text)
             audit["kept_chars"] += len(text)
             cursor = end
             last_real_end = end

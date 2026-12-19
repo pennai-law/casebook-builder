@@ -182,11 +182,12 @@
           "minLength": 1
         },
         "role": {
-          "description": "Structural role of the kept span, for the typesetter. 'claim': a patent claim reproduced in the opinion. 'subdivision': an opinion subdivision heading line (I., II., A.). 'disposition': the court's disposition (AFFIRMED, REVERSED and the like). Assembly wraps the span in a '::: role' / ':::' fence on their own lines; the kept text itself is unchanged.",
+          "description": "Structural role of the kept span, for the typesetter. 'claim': a patent claim reproduced in the opinion. 'subdivision': an opinion subdivision heading line (I., II., A.). 'disposition': the court's disposition (AFFIRMED, REVERSED and the like). 'quote': a quotation of 50 or more words, set as a block quote (companion rule 27). Assembly wraps the span in a '::: role' / ':::' fence on their own lines; the kept text itself is unchanged, except that a 'quote' span loses its outermost pair of quotation marks.",
           "enum": [
             "claim",
             "subdivision",
-            "disposition"
+            "disposition",
+            "quote"
           ]
         }
       }

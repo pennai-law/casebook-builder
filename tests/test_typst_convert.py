@@ -128,6 +128,14 @@ def test_role_disposition():
     assert "#disposition([AFFIRMED])" in out
 
 
+def test_convert_quote_fence_to_blockquote():
+    md = "::: quote\nFirst paragraph \u2018inner\u2019 here.\n\nSecond paragraph.\n:::"
+    out = conv(md)
+    assert out.strip().startswith("#blockquote([")
+    assert "First paragraph \u2018inner\u2019 here." in out and "Second paragraph." in out
+    assert "#quote" not in out
+
+
 def test_figure_inside_role_fence(tmp_path):
     _png(tmp_path / "figures" / "f.png")
     md = ("::: claim\n7. A device comprising:\n\n"

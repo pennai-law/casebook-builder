@@ -7,7 +7,13 @@ with the spec.
 
 from __future__ import annotations
 
-from casebook.assemble import AnchorError, _apply_fixes, _find, figure_markdown
+from casebook.assemble import (
+    AnchorError,
+    _apply_fixes,
+    _find,
+    figure_markdown,
+    outer_quotation_marks,
+)
 from casebook.specs import validate_spec
 
 # CriticMarkup-style insertion marks. Struck source keeps the `~~` it has
@@ -58,6 +64,12 @@ def render_preview(spec: dict, raw: str) -> str:
                 # insertion mark; the line breaks around them stay plain.
                 fences.append((start, _mark(f"::: {block['role']}") + "\n"))
                 fences.append((end, "\n" + _mark(":::")))
+                if block["role"] == "quote":
+                    # Rule 27: the outermost quotation marks come off.
+                    marks = outer_quotation_marks(working[start:end])
+                    if marks:
+                        spans.append((start + marks[0], start + marks[0] + 1))
+                        spans.append((start + marks[1], start + marks[1] + 1))
             cursor = end
         elif kind == "insert" and block["class"] == "figure":
             figures.append(block)

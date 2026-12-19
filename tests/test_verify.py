@@ -850,3 +850,137 @@ def test_verify_does_not_warn_on_whole_line_role_span():
         {"type": "keep", "start": "[^1]:", "end": "footnote body."},
     ])
     assert not [f for f in verify_case(spec, RAW) if f.check == "role-span"]
+
+
+def _quote_words(n):
+    return " ".join(["word"] * n)
+
+
+def _lint_checks(findings):
+    return {f.check for f in findings}
+
+
+def test_quote_role_no_mid_line_warning():
+    raw = "He said \u201cAlpha beta gamma.\u201d and left.\n"
+    spec = base_spec([
+        {"type": "keep", "start": "He said", "end": "said"},
+        {"type": "keep", "start": "\u201cAlpha", "end": "gamma.\u201d", "role": "quote"},
+        {"type": "keep", "start": "and left.", "end": "left."},
+    ])
+    assert not [f for f in verify_case(spec, raw) if f.check == "role-span"]
+
+
+def test_verify_case_accepts_quote_role():
+    raw = "He said \u201cAlpha \u2018b\u2019 gamma.\u201d and left.\n"
+    spec = base_spec([
+        {"type": "keep", "start": "He said", "end": "said"},
+        {"type": "keep", "start": "\u201cAlpha", "end": "gamma.\u201d", "role": "quote"},
+        {"type": "keep", "start": "and left.", "end": "left."},
+    ])
+    findings = verify_case(spec, raw)
+    assert not [f for f in findings if f.severity == "error"], findings
+
+
+def test_verify_case_rejects_quote_role_with_marks_left_on():
+    # The expectation strips the outer marks; an assembly that kept them
+    # would be a provenance error.
+    import casebook.verify as v
+    raw = "He said \u201cAlpha beta.\u201d and left.\n"
+    spec = base_spec([
+        {"type": "keep", "start": "He said", "end": "said"},
+        {"type": "keep", "start": "\u201cAlpha", "end": "beta.\u201d", "role": "quote"},
+    ])
+    assert "::: quote\nAlpha beta.\n:::" in v._expected_markdown(spec, raw)
+
+
+def _inline_case(n, straight=False):
+    o, c = ('"', '"') if straight else ("\u201c", "\u201d")
+    raw = f"He wrote, {o}{_quote_words(n)}{c} Done.\n"
+    return base_spec([{"type": "keep", "start": "He wrote", "end": "Done."}]), raw
+
+
+def test_lint_long_inline_quote():
+    spec, raw = _inline_case(50)
+    found = [f for f in verify_case(spec, raw) if f.check == "long-inline-quote"]
+    assert len(found) == 1 and found[0].severity == "warning"
+    assert "50 words" in found[0].message and "word word" in found[0].message
+    spec, raw = _inline_case(49)
+    assert "long-inline-quote" not in _lint_checks(verify_case(spec, raw))
+
+
+def test_lint_long_inline_quote_with_straight_marks():
+    spec, raw = _inline_case(50, straight=True)
+    assert "long-inline-quote" in _lint_checks(verify_case(spec, raw))
+
+
+def test_lint_inline_nested_single_quotes_do_not_open_a_new_quotation():
+    inner = _quote_words(30)
+    raw = f"He wrote, \u201c{inner} \u2018{inner}\u2019 end.\u201d Done.\n"
+    spec = base_spec([{"type": "keep", "start": "He wrote", "end": "Done."}])
+    found = [f for f in verify_case(spec, raw) if f.check == "long-inline-quote"]
+    assert len(found) == 1 and "61 words" in found[0].message
+
+
+def test_lint_skips_paragraphs_whose_marks_do_not_pair():
+    raw = f"He wrote, \u201c{_quote_words(60)} and never closed. Done.\n"
+    spec = base_spec([{"type": "keep", "start": "He wrote", "end": "Done."}])
+    assert "long-inline-quote" not in _lint_checks(verify_case(spec, raw))
+    raw = f'He wrote, "{_quote_words(60)}" and "never closed. Done.\n'
+    assert "long-inline-quote" not in _lint_checks(verify_case(spec, raw))
+
+
+def test_lint_does_not_flag_a_block_quote_as_inline():
+    raw = f"He said \u201c{_quote_words(60)}\u201d and left.\n"
+    spec = base_spec([
+        {"type": "keep", "start": "He said", "end": "said"},
+        {"type": "keep", "start": "\u201cword", "end": "word\u201d", "role": "quote"},
+        {"type": "keep", "start": "and left.", "end": "left."},
+    ])
+    found = _lint_checks(verify_case(spec, raw))
+    assert not found & {"long-inline-quote", "short-block-quote", "quoted-block-quote"}
+
+
+def test_lint_short_block_quote():
+    for words, expect in ((49, True), (50, False)):
+        raw = f"He said \u201c{_quote_words(words)}\u201d and left.\n"
+        spec = base_spec([
+            {"type": "keep", "start": "He said", "end": "said"},
+            {"type": "keep", "start": "\u201cword", "end": "word\u201d", "role": "quote"},
+        ])
+        assert ("short-block-quote" in _lint_checks(verify_case(spec, raw))) is expect
+
+
+def test_lint_quoted_block_quote():
+    # Ambiguous straight marks are not stripped by assembly, so the block
+    # keeps its wrapper and the lint says so.
+    inner = _quote_words(55)
+    raw = f'He said "{inner} "x" end." and left.\n'
+    spec = base_spec([
+        {"type": "keep", "start": "He said", "end": "said"},
+        {"type": "keep", "start": '"word', "end": 'end."', "role": "quote"},
+    ])
+    assert "quoted-block-quote" in _lint_checks(verify_case(spec, raw))
+
+
+def _apparatus(text):
+    unit = {"title": "Part 4", "components": [{"kind": "apparatus", "path": "intro"}]}
+    return verify_unit(unit, {"intro": text})
+
+
+def test_lint_runs_on_apparatus():
+    long_inline = f"Note: the court held \u201c{_quote_words(50)}\u201d here."
+    assert "long-inline-quote" in _lint_checks(_apparatus(long_inline))
+    short_block = "> " + _quote_words(10)
+    assert "short-block-quote" in _lint_checks(_apparatus(short_block))
+    quoted_block = f"> \u201c{_quote_words(60)}\u201d"
+    found = _lint_checks(_apparatus(quoted_block))
+    assert "quoted-block-quote" in found and "short-block-quote" not in found
+    fine_block = "> " + _quote_words(60) + "\n>\n> " + _quote_words(5)
+    assert not _lint_checks(_apparatus(fine_block)) & {
+        "long-inline-quote", "short-block-quote", "quoted-block-quote"}
+
+
+def test_lint_does_not_run_on_case_components_in_verify_unit():
+    unit = {"title": "Part 4", "components": [{"kind": "case", "path": "c"}]}
+    text = f"He wrote \u201c{_quote_words(60)}\u201d."
+    assert "long-inline-quote" not in _lint_checks(verify_unit(unit, {"c": text}))

@@ -421,7 +421,8 @@ class _Converter:
         else:
             raise ValueError(f"unterminated ::: {role} role fence opened at "
                              f"line {start + 1}")
-        return f"#{role}([" + "\n\n".join(parts) + "])", i + 1
+        call = "blockquote" if role == "quote" else role
+        return f"#{call}([" + "\n\n".join(parts) + "])", i + 1
 
     # -- main loop ------------------------------------------------------------
     def convert(self) -> Conversion:

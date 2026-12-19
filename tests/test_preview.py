@@ -138,3 +138,13 @@ def test_preview_shows_role_marker():
     out = render_preview(spec, RAW)
     assert "{++::: disposition++}\nThe judgment is affirmed.\n{++:::++}" in out
     assert out.count("{++::: ") == 1
+
+
+def test_preview_strikes_the_outer_quotation_marks_of_a_quote_role():
+    raw = "He said \u201cAlpha beta.\u201d and left.\n"
+    spec = base_spec([
+        {"type": "keep", "start": "He said", "end": "said"},
+        {"type": "keep", "start": "\u201cAlpha", "end": "beta.\u201d", "role": "quote"},
+    ])
+    out = render_preview(spec, raw)
+    assert "{++::: quote++}\n~~\u201c~~Alpha beta.~~\u201d~~\n{++:::++}" in out

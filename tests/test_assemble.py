@@ -813,6 +813,7 @@ def test_role_fence_regex_matches_open_and_close_only():
     assert ROLE_FENCE_RE.fullmatch("::: claim")
     assert ROLE_FENCE_RE.fullmatch("::: subdivision")
     assert ROLE_FENCE_RE.fullmatch("::: disposition")
+    assert ROLE_FENCE_RE.fullmatch("::: quote")
     assert ROLE_FENCE_RE.fullmatch(":::")
     assert not ROLE_FENCE_RE.fullmatch("::: holding")
     assert not ROLE_FENCE_RE.search("see ::: claim in text")
@@ -856,3 +857,68 @@ def test_figure_in_non_final_paragraph_of_role_span_sits_inside_fence():
     md = assemble(spec, raw).markdown
     fig = md.index("![A figure]")
     assert md.index("::: claim") < fig < md.index("Second para of claim.") < md.rindex("\n:::")
+
+
+QUOTE_RAW = (
+    "The court said \u201cAlpha beta gamma \u2018inner words\u2019 delta.\u201d and went on.\n"
+)
+
+
+def _quote_spec(raw_start="\u201cAlpha", raw_end="delta.\u201d"):
+    return spec_with([
+        {"type": "keep", "start": "The court said", "end": "said"},
+        {"type": "keep", "start": raw_start, "end": raw_end, "role": "quote"},
+        {"type": "keep", "start": "and went", "end": "on."},
+    ])
+
+
+def test_quote_role_lifts_inline_quotation():
+    out = assemble(_quote_spec(), QUOTE_RAW)
+    assert out.markdown == (
+        "The court said\n\n::: quote\nAlpha beta gamma \u2018inner words\u2019 delta.\n:::"
+        "\n\nand went on."
+    )
+
+
+def test_quote_role_strips_outer_quotation_marks_only():
+    md = assemble(_quote_spec(), QUOTE_RAW).markdown
+    assert "\u2018inner words\u2019" in md
+    assert "\u201c" not in md and "\u201d" not in md
+
+
+def test_quote_role_handles_straight_and_curly_marks():
+    from casebook.assemble import lift_quotation
+    assert lift_quotation('"Alpha beta."') == ("Alpha beta.", True)
+    assert lift_quotation("\u201cAlpha beta.\u201d") == ("Alpha beta.", True)
+    # a closing footnote reference after the mark does not hide the pair
+    assert lift_quotation("\u201cAlpha beta.\u201d[^3]") == ("Alpha beta.[^3]", True)
+    # two quotations in one span are not one wrapped quotation
+    two = "\u201cAlpha\u201d and \u201cBeta\u201d"
+    assert lift_quotation(two) == (two, False)
+    # no marks, one mark, or ambiguous straight marks: untouched
+    for text in ("Alpha beta.", "\u201cAlpha beta.", 'Alpha "x" beta."', '"A "x" b."'):
+        assert lift_quotation(text) == (text, False)
+
+
+def test_quote_role_records_each_lifted_quotation_in_the_audit():
+    audit = assemble(_quote_spec(), QUOTE_RAW).audit
+    assert audit["quotations_lifted"] == [
+        {"words": 6, "marks_removed": True, "text": "Alpha beta gamma \u2018inner words\u2019 delta."}
+    ]
+
+
+def test_quote_role_without_marks_is_fenced_and_recorded():
+    raw = "As follows: Alpha beta gamma delta. End.\n"
+    spec = spec_with([
+        {"type": "keep", "start": "As follows:", "end": "follows:"},
+        {"type": "keep", "start": "Alpha", "end": "delta.", "role": "quote"},
+        {"type": "keep", "start": "End.", "end": "End."},
+    ])
+    out = assemble(spec, raw)
+    assert "::: quote\nAlpha beta gamma delta.\n:::" in out.markdown
+    assert out.audit["quotations_lifted"][0]["marks_removed"] is False
+
+
+def test_quote_word_count_ignores_bare_punctuation():
+    from casebook.assemble import quote_word_count
+    assert quote_word_count("Alpha . . . beta \u2014 gamma") == 3

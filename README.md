@@ -57,6 +57,7 @@ is, so the typesetter can set it apart. The text itself is never changed.
 | `claim`       | a patent claim reproduced in the opinion                      |
 | `subdivision` | an opinion subdivision line (`I.`, `II.`, `A.`)               |
 | `disposition` | the court's disposition (`AFFIRMED`, `REVERSED`, and the like) |
+| `quote`       | a quotation of 50 or more words, set as a block quote          |
 
 ```json
 {"type": "keep", "start": "It is so ordered.", "end": "It is so ordered.", "role": "disposition"}
@@ -81,6 +82,31 @@ A figure may sit inside a fence (anchored in a non-final paragraph of a
 multi-paragraph role span), so the converter must handle a figure line
 inside `::: ... :::`. `verify` warns when a role span begins or ends
 mid-line, and blank lines at the edges of a role span are trimmed.
+
+### Block quotes (the `quote` role)
+
+Companion rule 27: a quotation of 50 or more words is a block quote, with no
+outer quotation marks; 49 or fewer stays inline in quotation marks. Mark the
+quotation with `"role": "quote"`. The span may start or end mid-paragraph, the
+normal case for an inline quotation being lifted out, so `verify` does not
+give `quote` the mid-line role-span warning. Assembly removes only the
+outermost pair of quotation marks (curly or straight) at the span's two ends,
+if they pair with each other, and keeps any inner marks. `verify` re-derives
+the same text, `casebook preview` strikes the two marks, and the assembly
+audit lists each span under `quotations_lifted` with its word count and whether
+marks came off. The typesetter reads `::: quote` as `#blockquote`; a markdown
+`>` block quote keeps working.
+
+`verify` and `verify_unit` also warn, never fail, when:
+
+- `long-inline-quote`: an inline quotation of 50 or more words, in kept
+  opinion text or apparatus;
+- `short-block-quote`: a `::: quote` or `>` block of 49 or fewer words;
+- `quoted-block-quote`: a block quote still wrapped in quotation marks.
+
+Words are counted between a matched opening and closing double quotation
+mark (curly or straight); single quotes never open a quotation. A paragraph
+whose marks do not pair cleanly is skipped.
 
 ## Figures
 
