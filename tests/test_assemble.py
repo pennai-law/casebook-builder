@@ -499,7 +499,7 @@ from casebook.assemble import strip_citations
      "Bilski,supra, at 601-602; see also"),
     # CourtListener's HTML sometimes leaves a space before each comma.
     ("Festo, 535 U.S. 722 , 730, 122 S.Ct. 1831 , 152 L.Ed.2d 944 (2002).",
-     "Festo, 535 U.S. 722 , 730 (2002)."),
+     "Festo, 535 U.S. 722, 730 (2002)."),
     # Nominative reports are official U.S. reports.
     ("O'Reilly v. Morse, 15 How. 62, 112-120, 14 L.Ed. 601 (1854);",
      "O'Reilly v. Morse, 15 How. 62, 112-120 (1854);"),
@@ -712,7 +712,7 @@ def test_pins_removed(before, after):
     "a slip of the pen at 5 o'clock",
     "wherein * marks claim 1 at * positions",
     # A broken range (Helsinn's "at *51-") is not a whole pin.
-    "the critical date. Id ., at ---- - ----, at *51-.",
+    "the critical date. Id., at ---- - ----, at *51-.",
 ])
 def test_pins_leave_non_pins_alone(text):
     assert strip_citations(text, ["pins"]) == (text, [])
@@ -1312,3 +1312,20 @@ def test_declared_keep_must_be_the_quoting_parenthetical():
                               "keep": "Flook, supra, at 593"}]
     with pytest.raises(Exception):
         assemble(spec, raw)
+
+
+def test_stray_spaces_before_punctuation_removed():
+    from casebook.assemble import strip_citations
+    text = ('See 715 F.3d 891 , 898 (2013) ; Helsinn Healthcare S . A . v. Dr . Reddy\'s Labs . Ltd ., '
+            'id., at 41 . Cf. ( "quoted") and (CA Fed. 2005) ).\n')
+    out, _ = strip_citations(text, [])
+    assert out == ('See 715 F.3d 891, 898 (2013); Helsinn Healthcare S. A. v. Dr. Reddy\'s Labs. Ltd., '
+                   'id., at 41. Cf. ("quoted") and (CA Fed. 2005)).\n')
+
+
+def test_stray_space_rule_leaves_ellipses_and_claims():
+    from casebook.assemble import strip_citations
+    text = ("any person skilled in the art . . . to make and use . . . .\n\n"
+            "::: claim\n1. A widget , comprising a part .\n:::\n")
+    out, _ = strip_citations(text, [])
+    assert out == text

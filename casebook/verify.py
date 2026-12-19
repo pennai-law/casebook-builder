@@ -944,7 +944,7 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> li
         findings.append(Finding("provenance-ledger", "error", "independently reconstructed base text does not match assembly base"))
     for batch in candidate.audit.get("edit_batches", []):
         stage = batch.get("stage")
-        ranks = {"star": 0, "parallel": 1, "pins": 2, "record": 3, "declared": 3.5, "italic": 4}
+        ranks = {"star": 0, "parallel": 1, "pins": 2, "record": 3, "declared": 3.5, "spacing": 3.7, "italic": 4}
         if stage not in ranks or ranks[stage] < previous:
             return findings + [Finding("provenance-ledger", "error", f"invalid or out-of-order transformation stage {stage!r}")]
         if stage in ("parallel", "pins", "record") and stage not in spec.get("strip_citations", []):
@@ -979,6 +979,19 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> li
                         problem = "database pin or numerical expression, not reporter pagination"
                     if re.search(r"\bclaims?\s+\d+(?:\s*[,–-]\s*\d+)*\s*(?:,?\s*(?:and|or))?$", left, re.I):
                         problem = "claim enumeration, not reporter pagination"
+            elif stage == "spacing":
+                # One stray space before punctuation, never in an ellipsis
+                # or in claim text.
+                left, right = current[start - 1:start], current[end:end + 3]
+                ok = old == " " and new == "" and (
+                    (re.match(r"[A-Za-z0-9)\]]", left) and re.match(r"[,;](?:\s|$)", right + " "))
+                    or (re.match(r"[A-Za-z0-9)\]]", left) and re.match(r"\.(?:[,;]|\s(?! ?\.)|$)", right + "  ") and not right.startswith(". ."))
+                    or (left == "(" and right[:1] in "\"\u201c'\u2018" and right[:1] != "")
+                    or (left == ")" and right[:1] == ")"))
+                if not ok:
+                    problem = "spacing edit is not a stray space before punctuation"
+                elif any(m.start() <= start < m.end() for m in re.finditer(r"(?ms)^::: claim\s*\n.*?^:::[ \t]*$", current)):
+                    problem = "spacing edit intersects protected claim text"
             elif stage == "italic":
                 if old or new != "*":
                     problem = "emphasis may only insert an asterisk"

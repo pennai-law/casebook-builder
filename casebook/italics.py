@@ -54,7 +54,7 @@ _REPORTER = (
     r"|USPQ|U\.S\.P\.Q\.)"
 )
 _CITE = (
-    rf"(?=,? (?:{_REPORTER}|\d{{1,4}} [A-Z][\w. ']{{1,20}} \d|No\. |supra"
+    rf"(?=,? (?:{_REPORTER}|-{{2,4}} ?(?:F\. ?|U\. ?S\.|S\. ?Ct\.)|\d{{1,4}} [A-Z][\w. ']{{1,20}} \d|No\. |supra"
     rf"|\d{{4}} WL ))"
 )
 _VS = r",? v\. "
@@ -122,7 +122,7 @@ Comm’n Dep't Dep’t Bd Univ Sec Chem Gen Nat'l Nat’l Ins Mut Fed Hosp
 Med Mgmt Commc'ns Commc’ns Inv Invs Enters Grp Distrib Mktg Res Sols
 No Nos Envtl Fin Auth Admin Adm'r Ctr Cty Twp Gov't Gov’t Dev
 Transp Tel Prop Props Rd Ref Sch Soc'y Soc’y Sur Sav Indem
-rel Atl All Auto Off Cnty Electrs Pat Cont'l Cont’l Eng'g Eng’g
+rel Atl All Auto Off Cnty Electrs Pat Cont'l Cont’l Eng'g Eng’g Dr
 """.split())
 
 

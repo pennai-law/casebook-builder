@@ -833,6 +833,20 @@ def _citation_protected(text: str, start: int, end: int) -> bool:
             or any(a < end and start < b for a, b in _claim_fence_spans(text)))
 
 
+# Stray spaces some source texts leave around citations: "891 , 898",
+# "Inc . v.", "Ltd .,", "( \"[A]", "2005) )". Each match is one space to
+# delete. An ellipsis (". . .") is never touched: a period followed by
+# another spaced period is left alone.
+_STRAY_SPACE_RE = re.compile(
+    r"(?<=[A-Za-z0-9)\]]) (?=[,;](?:\s|$))"
+    r"|(?<=[A-Za-z0-9)\]]) (?=\.(?:[,;]|\s(?! ?\.)|$))"
+    r"|(?<=\() (?=[\"\u201c'\u2018])"
+    r"|(?<=\)) (?=\))",
+    re.M,
+)
+_FENCED_CLAIM_RE = re.compile(r"(?ms)^::: claim\s*\n.*?^:::[ \t]*$")
+
+
 def strip_citations(markdown: str, kinds, cuts=()) -> tuple[str, list[dict]]:
     """Remove parallel, pin and/or record citations (companion rule 25).
 
@@ -955,6 +969,20 @@ def strip_citations(markdown: str, kinds, cuts=()) -> tuple[str, list[dict]]:
             removed.append(entry)
             out.append(markdown[last:start] + kept)
             last = end
+        out.append(markdown[last:])
+        markdown = "".join(out)
+
+    # Stray spaces before punctuation, outside claim text (always on).
+    claims = [m.span() for m in _FENCED_CLAIM_RE.finditer(markdown)]
+    spots = [m.start() for m in _STRAY_SPACE_RE.finditer(markdown)
+             if not any(a <= m.start() < b for a, b in claims)]
+    if spots:
+        removed.begin("spacing")
+        out, last = [], 0
+        for at in spots:
+            removed.edit(markdown, at, at + 1)
+            out.append(markdown[last:at])
+            last = at + 1
         out.append(markdown[last:])
         markdown = "".join(out)
 
