@@ -2294,6 +2294,25 @@ def _exact_text(text: str, vocabulary: frozenset[str], *, markdown=False) -> str
     return re.sub(r"\s+", " ", text.translate(_QUOTE_FOLD)).strip()
 
 
+
+def _exact_rendered(text: str, expected: str, vocabulary: frozenset[str]) -> str:
+    """Unwrap only source-identical URLs across physical PDF line breaks.
+
+    Typst allows URL breaks after a period or other URL punctuation. An
+    ordinary added space inside a URL must still fail comparison. Matching
+    the complete approved URL, with optional newlines at punctuation, also
+    preserves the exact host and path (including case and digits).
+    """
+    for url in dict.fromkeys(re.findall(r"https?://[^\s]+", expected)):
+        parts = [part for part in re.split(r"(?<=[./?&=:_-])", url) if part]
+        if len(parts) < 2:
+            continue
+        match = r"(?<!\w)" + r"(?:[ \t]*\n[ \t]*)?".join(map(re.escape, parts))
+        match += r"(?=$|\s|[)\],.;])"
+        text = re.sub(match, lambda item: url if "\n" in item.group() else item.group(), text)
+    return _exact_text(text, vocabulary)
+
+
 def _ordered_text_findings(expected: str, actual: str, stream: str) -> list[Finding]:
     """A bidirectional, ordered check. Report a bounded local context;
     sequence equality itself does not depend on the diff heuristic."""
@@ -2345,7 +2364,7 @@ def _verify_note_links(doc, markdown: str, vocabulary: frozenset[str], links: li
         rendered = "\n".join(text for page, y, text in actual_lines if destination <= (page, y) < stop)
         body = "\n".join([f"{note.label} {note.text}", *(lines[i] for i in note.continuation)])
         expected = _exact_text(body, vocabulary, markdown=True)
-        if expected != _exact_text(rendered, vocabulary):
+        if expected != _exact_rendered(rendered, expected, vocabulary):
             results.append(Finding("footnote-binding", "error",
                 f"marker {note.marker!r} at markdown line {note.line + 1} links to the wrong note; "
                 f"PDF page {destination[0] + 1}, expected {expected[:150]!r}, got {rendered[:150]!r}"))
@@ -2369,7 +2388,7 @@ def _verify_typst(doc, markdown: str, vocabulary: frozenset[str], base_dir=None,
         findings.extend(_verify_note_links(doc, markdown, vocabulary, links))
     for stream in ("body", "footnotes", "figures"):
         source_text = _exact_text(exact[stream], vocabulary, markdown=True)
-        page_text = _exact_text(linked_streams[stream], vocabulary)
+        page_text = _exact_rendered(linked_streams[stream], source_text, vocabulary)
         findings.extend(_ordered_text_findings(source_text, page_text, stream))
     findings.extend(_verify_table_cells(doc, markdown, vocabulary))
     findings.extend(_verify_images(doc, markdown, base_dir, asset_bytes))

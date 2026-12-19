@@ -105,6 +105,7 @@ def _run_build(args: list[str]) -> int:
 
     if pdf_path is not None:
         print(f"built {pdf_path.resolve()}")
+        print(f"current PDF copy: {(out_dir / pdf_path.name).resolve()}")
     else:
         print("build failed verification (see errors and the last-attempt manifest)")
 

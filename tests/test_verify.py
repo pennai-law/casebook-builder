@@ -1801,3 +1801,15 @@ def test_ambiguous_repeated_note_with_mixed_retention_fails():
                       {"type": "omit", "start": "[1] Majority citation.", "end": "citation.", "notice": "ellipsis"},
                       {"type": "keep", "start": "[1] Dissent citation.", "end": "citation."}])
     assert _errors(verify_case(spec, raw), "footnote-integrity")
+
+
+def test_rendered_url_wrap_requires_known_url_at_physical_line_break():
+    from casebook.verify import _exact_rendered
+
+    expected = "https://www.dictionary.com/browse/individual (definition)"
+    assert _exact_rendered("https://www.dictionary.\ncom/browse/individual (definition)",
+                           expected, frozenset()) == expected
+    assert _exact_rendered("https://www.dictionary. com/browse/individual (definition)",
+                           expected, frozenset()) != expected
+    assert _exact_rendered("https://www.dictionary.\ncom/browse/Individual (definition)",
+                           expected, frozenset()) != expected

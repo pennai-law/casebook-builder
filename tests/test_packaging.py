@@ -129,7 +129,12 @@ def test_a_build_runs_from_an_installed_wheel(wheel, tmp_path):
         directory = str(Path(dependency.origin).resolve().parent.parent)
         if directory not in dependency_paths:
             dependency_paths.append(directory)
-    (Path(purelib) / "test-dependencies.pth").write_text("\n".join(dependency_paths) + "\n")
+    # Preserve the test interpreter's module search order (for example,
+    # native modules available in system site-packages must precede a
+    # pure-Python compatibility directory for another interpreter).
+    ordered_paths = list(dict.fromkeys(str(Path(path).resolve()) for path in sys.path
+                                      if path and str(Path(path).resolve()) in dependency_paths))
+    (Path(purelib) / "test-dependencies.pth").write_text("\n".join(ordered_paths) + "\n")
     subprocess.run(
         [str(interpreter), "-m", "pip", "install", "--force-reinstall", "--no-deps",
          "--no-index", str(wheel)],
