@@ -359,7 +359,8 @@ def build_unit(
 
         with stage("verify_pdf", unit_id, log_path=timing_log, run_id=run_id):
             findings.extend(verify_pdf(out_path, markdown, renderer=renderer,
-                                       base_dir=content_dir, asset_bytes=assets))
+                                       base_dir=content_dir, asset_bytes=assets,
+                                       require_footnote_links=renderer == "typst"))
             if kdp and not any(f.severity == "error" for f in findings):
                 # Verify live note links before removing them for print, then
                 # recheck the actual stripped artifact that will be delivered.
