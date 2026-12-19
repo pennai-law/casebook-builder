@@ -209,9 +209,12 @@ def test_chained_footnote_renumber_keeps_markers_distinct():
         "Justice NELSON delivered the opinion.[^1] "
         "The court also cites another case.[^2] "
         "A third footnote follows here.[^3]\n"
+        "\n[^1]: One.\n\n[^2]: Two.\n\n[^3]: Three.\n"
     )
+    # The definitions are kept: a marker with no kept definition is an
+    # orphan and is stripped at assembly (companion rule 20).
     spec = spec_with([
-        {"type": "keep", "start": "Justice NELSON", "end": "follows here.[^3]"},
+        {"type": "keep", "start": "Justice NELSON", "end": "[^3]: Three."},
         {"type": "footnote", "label": "1", "action": "renumber", "new_label": "2"},
         {"type": "footnote", "label": "2", "action": "renumber", "new_label": "3"},
         {"type": "footnote", "label": "3", "action": "renumber", "new_label": "1"},
@@ -225,6 +228,7 @@ def test_chained_footnote_renumber_keeps_markers_distinct():
     assert "opinion.[^2]" in out.markdown
     assert "another case.[^3]" in out.markdown
     assert "follows here.[^1]" in out.markdown
+    assert "[^2]: One." in out.markdown and "[^1]: Three." in out.markdown
 
 
 def test_out_of_order_keep_block_raises():
@@ -268,3 +272,118 @@ def test_bare_string_fix_still_requires_exactly_one_match():
     with pytest.raises(AnchorError) as excinfo:
         _apply_fixes(raw, {"reeliner": "recliner"})
     assert "exactly one occurrence" in str(excinfo.value)
+
+
+# --- companion rule 20: star pagination and cut footnote markers ------------
+
+from casebook.assemble import strip_orphan_footnote_markers, strip_star_pages
+
+
+def test_star_page_removed_with_one_space():
+    assert strip_star_pages("megestrol *1189 acetate") == ("megestrol acetate", ["*1189"])
+
+
+def test_star_page_at_paragraph_start():
+    assert strip_star_pages("*1332 Here, the")[0] == "Here, the"
+    assert strip_star_pages("First.\n\n*1332 Here, the")[0] == "First.\n\nHere, the"
+
+
+def test_star_page_before_punctuation():
+    assert strip_star_pages("claims *27, and")[0] == "claims, and"
+
+
+def test_double_star_page_removed():
+    assert strip_star_pages("the L. Ed. page **1189 begins")[0] == "the L. Ed. page begins"
+
+
+def test_star_page_after_closing_punctuation_keeps_the_space():
+    # CourtListener glues a star page to the footnote marker before it.
+    assert strip_star_pages("novelty.[13]*190 The question")[0] == "novelty.[13] The question"
+
+
+def test_star_page_after_opening_parenthesis():
+    assert strip_star_pages("(see Appendix, *27 Fig. 3)")[0] == "(see Appendix, Fig. 3)"
+
+
+def test_star_page_glued_to_the_next_word():
+    # CourtListener sometimes glues the marker to the word after it (Alice:
+    # "ideas, *2355id., at"). Three or more digits after whitespace.
+    assert strip_star_pages("ideas, *2355id., at")[0] == "ideas, id., at"
+    assert strip_star_pages("See, e.g., *2360Diehr, 450")[0] == "See, e.g., Diehr, 450"
+
+
+def test_emphasis_untouched():
+    text = "*35 U.S.C.* and **1.** and [*]"
+    assert strip_star_pages(text) == (text, [])
+
+
+def test_star_page_not_confused_by_later_emphasis():
+    text = "megestrol *1189 acetate, as *Graham* holds"
+    assert strip_star_pages(text)[0] == "megestrol acetate, as *Graham* holds"
+
+
+def test_westlaw_pin_cites_are_not_star_pages():
+    text = "Post-Trial Order, at *11, *13-14. Id. at *14."
+    assert strip_star_pages(text) == (text, [])
+
+
+def test_claim_asterisks_untouched():
+    text = "wherein * denotes a wildcard and claim 1* is marked"
+    assert strip_star_pages(text) == (text, [])
+
+
+def test_anchor_containing_star_still_resolves():
+    raw = "Justice X delivered it. The megestrol *1189 acetate formulation works.\n"
+    spec = spec_with([
+        {"type": "keep", "start": "megestrol *1189", "end": "works."},
+    ])
+    out = assemble(spec, raw)
+    assert out.markdown == "megestrol acetate formulation works."
+    assert "*1189" not in out.markdown
+
+
+FN_RAW = (
+    "The court held so.[4] It also held more.[5] And *12 finally this.\n"
+    "\n"
+    "[4] Kept footnote body.\n"
+    "\n"
+    "[5] Cut footnote body.\n"
+)
+
+
+def test_orphan_marker_removed_kept_footnote_stays():
+    spec = spec_with([
+        {"type": "keep", "start": "The court held", "end": "finally this."},
+        {"type": "keep", "start": "[4] Kept", "end": "body."},
+    ])
+    out = assemble(spec, FN_RAW)
+    assert out.markdown == (
+        "The court held so.[4] It also held more. And finally this.\n\n"
+        "[4] Kept footnote body."
+    )
+
+
+def test_caret_form_orphan_marker_removed():
+    text = "Held.[^1] More.[^2]\n\n[^1]: Kept."
+    assert strip_orphan_footnote_markers(text) == ("Held.[^1] More.\n\n[^1]: Kept.", ["[^2]"])
+
+
+def test_orphan_marker_spacing():
+    assert strip_orphan_footnote_markers("patent[14] involved")[0] == "patent involved"
+    assert strip_orphan_footnote_markers("a word [3] and")[0] == "a word and"
+    assert strip_orphan_footnote_markers("a word [3].")[0] == "a word."
+
+
+def test_markdown_link_label_is_not_a_footnote_marker():
+    text = "see [1](https://example.com)"
+    assert strip_orphan_footnote_markers(text) == (text, [])
+
+
+def test_audit_lists_removals():
+    spec = spec_with([
+        {"type": "keep", "start": "The court held", "end": "finally this."},
+        {"type": "keep", "start": "[4] Kept", "end": "body."},
+    ])
+    out = assemble(spec, FN_RAW)
+    assert out.audit["star_pages_removed"] == ["*12"]
+    assert out.audit["footnote_markers_removed"] == ["[5]"]

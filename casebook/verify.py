@@ -15,6 +15,8 @@ from casebook.assemble import (
     _renumber_footnotes,
     assemble,
     figure_markdown,
+    strip_orphan_footnote_markers,
+    strip_star_pages,
 )
 from casebook.render import (
     BOTTOM_MARGIN,
@@ -149,7 +151,12 @@ def _expected_markdown(spec: dict, raw: str) -> str:
     flush_ellipsis(_join_for(cursor))
     markdown = _join_pieces(pieces, joins)
     markdown = _expected_with_figures(markdown, kept, figures)
-    return _renumber_footnotes(markdown, renamed_footnotes)
+    markdown = _renumber_footnotes(markdown, renamed_footnotes)
+    # Companion rule 20, in assemble()'s order: last, after every anchor and
+    # figure has resolved against the raw text.
+    markdown, _ = strip_star_pages(markdown)
+    markdown, _ = strip_orphan_footnote_markers(markdown)
+    return markdown
 
 
 def _expected_with_figures(markdown: str, kept: list[str], figures: list[dict]) -> str:

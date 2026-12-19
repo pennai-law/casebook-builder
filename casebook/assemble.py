@@ -78,6 +78,142 @@ def figure_markdown(block: dict) -> str:
     return line
 
 
+# --- companion rule 20: star pagination and cut footnote markers ----------
+#
+# Both strips run as assemble()'s last step, on the finished markdown. Spec
+# anchors and fixes are written against the raw text, star markers included
+# (about 39 specs carry one), so every anchor has to resolve before a single
+# marker is removed. verify._expected_markdown applies the same two
+# functions in the same place, or provenance would fail on every case.
+
+# A star page: one or two asterisks and one to five digits, standing alone.
+# Not preceded by a word character, another asterisk or "[" (so "[*]" never
+# matches); not followed by a word character, an asterisk, or a digit range
+# or decimal ("*13-14", "*8.1" are Westlaw pin forms, not reporter pages).
+_STAR_PAGE_RE = re.compile(
+    r"(?<![\w*\[])\*{1,2}\d{1,5}(?![\w*])(?![-\u2013.]\d)"
+    # CourtListener sometimes glues the marker to the next word ("ideas,
+    # *2355id., at"): after whitespace, three to five digits, then a letter.
+    r"|(?<=\s)\*{1,2}\d{3,5}(?=[A-Za-z])"
+)
+
+# Westlaw pin cites -- "at *14", "at *11, *13-14" -- cite a page of a
+# database copy and must survive. Every star inside such a run is protected.
+_WESTLAW_PIN_RE = re.compile(
+    r"\bat \*{1,2}\d+(?:[-\u2013]\d+)?(?:,\s*\*{1,2}\d+(?:[-\u2013]\d+)?)*"
+)
+
+# Characters after which a star page sits at the start of a phrase, so the
+# space after it is the one to remove: "(*27 Fig." -> "(Fig.".
+_OPENING_PUNCT = "([{\u201c\u2018\u2014\u2013-"
+
+
+def _closes_as_emphasis(text: str, end: int) -> bool:
+    """True if the `*`-digits token ending at `end` opens an emphasis span
+    rather than marking a page: the next `*` in the same paragraph is a
+    closer -- preceded by a non-space character and not itself followed by
+    a digit -- as in `*35 U.S.C.*` or `**1.**`. A next star that opens
+    something else (`*Graham*`, another star page) or no star at all means
+    the token is a star page. A `[*]` footnote symbol is skipped over."""
+    para_end = text.find("\n\n", end)
+    if para_end == -1:
+        para_end = len(text)
+    j = text.find("*", end, para_end)
+    while j != -1:
+        if text[j - 1 : j] == "[" and text[j + 1 : j + 2] == "]":
+            j = text.find("*", j + 1, para_end)
+            continue
+        if text[j - 1].isspace():
+            return False
+        nxt = text[j + 1 : j + 2]
+        return not nxt.isdigit()
+    return False
+
+
+def strip_star_pages(markdown: str) -> tuple[str, list[str]]:
+    """Remove star pagination (companion rule 20), with one adjoining space.
+
+    Returns the cleaned text and the markers removed, in order. The space
+    removed is the one after the marker when the marker opens a phrase
+    (start of a line, after whitespace or opening punctuation), and the one
+    before it when punctuation follows ("claims *27, and" -> "claims, and").
+    After closing punctuation the following space stays, so a marker glued
+    to a footnote reference ("novelty.[13]*190 The") leaves "novelty.[13]
+    The". Emphasis that begins with a digit (`*35 U.S.C.*`, `**1.**`),
+    `[*]`, bare asterisks and Westlaw pin cites are left alone.
+    """
+    protected = [m.span() for m in _WESTLAW_PIN_RE.finditer(markdown)]
+    out: list[str] = []
+    removed: list[str] = []
+    last = 0
+    for match in _STAR_PAGE_RE.finditer(markdown):
+        start, end = match.span()
+        if start < last or any(a <= start < b for a, b in protected):
+            continue
+        if _closes_as_emphasis(markdown, end):
+            continue
+        before = markdown[start - 1] if start > 0 else "\n"
+        after = markdown[end] if end < len(markdown) else "\n"
+        opens_phrase = (
+            before.isspace()
+            or before in _OPENING_PUNCT
+            or (before in "\"'" and (start < 2 or markdown[start - 2].isspace()))
+        )
+        if after.isalpha():
+            pass  # glued to the next word: the marker alone goes
+        elif after in " \t":
+            if opens_phrase:
+                end += 1
+        elif before in " \t":
+            start = max(start - 1, last)
+        out.append(markdown[last:start])
+        removed.append(match.group(0))
+        last = end
+    out.append(markdown[last:])
+    return "".join(out), removed
+
+
+# A footnote definition: a line that starts with the marker -- CourtListener
+# writes "[4] text", markdown "[^4]: text".
+_FN_DEFINITION_RE = re.compile(r"(?m)^\[\^?(\d+)\]:?[ \t]")
+# A footnote reference anywhere else. Not a markdown link label "[1](...)".
+_FN_MARKER_RE = re.compile(r"\[\^?(\d+)\](?!\()")
+
+
+def strip_orphan_footnote_markers(markdown: str) -> tuple[str, list[str]]:
+    """Remove footnote markers whose definition the case did not keep.
+
+    A marker `[n]` or `[^n]` survives only if the same case's markdown
+    retains a definition for label n: a line beginning `[n] ` or `[^n]: `,
+    which is how a kept footnote stands after assembly (keep blocks copy
+    the raw definition paragraph; `_renumber_footnotes` has already applied
+    any renumbering to definitions and references alike). The two forms
+    share a label space -- a case uses one or the other. Definitions are
+    never touched. The marker is removed silently, with a space only where
+    it stood between two spaces or before punctuation.
+    """
+    defined = {m.group(1) for m in _FN_DEFINITION_RE.finditer(markdown)}
+    definition_starts = {m.start() for m in _FN_DEFINITION_RE.finditer(markdown)}
+    out: list[str] = []
+    removed: list[str] = []
+    last = 0
+    for match in _FN_MARKER_RE.finditer(markdown):
+        start, end = match.span()
+        if start in definition_starts or match.group(1) in defined:
+            continue
+        before = markdown[start - 1] if start > 0 else "\n"
+        after = markdown[end] if end < len(markdown) else "\n"
+        if before.isspace() and after in " \t":
+            end += 1
+        elif before in " \t" and not after.isalnum():
+            start = max(start - 1, last)
+        out.append(markdown[last:start])
+        removed.append(match.group(0))
+        last = end
+    out.append(markdown[last:])
+    return "".join(out), removed
+
+
 class AnchorError(ValueError):
     """Raised when an anchor or fix string is not found in the raw text."""
 
@@ -357,6 +493,10 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
     # matched against the text as it stands in the raw source.
     markdown = _place_figures(markdown, kept, figures)
     markdown = _renumber_footnotes(markdown, renamed_footnotes)
+    # Last: anchors, fixes and figures above all resolve against raw text,
+    # star markers included.
+    markdown, audit["star_pages_removed"] = strip_star_pages(markdown)
+    markdown, audit["footnote_markers_removed"] = strip_orphan_footnote_markers(markdown)
 
     audit["retention"] = (
         audit["kept_chars"] / raw_chars if raw_chars else 0.0

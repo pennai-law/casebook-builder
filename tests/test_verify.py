@@ -43,7 +43,10 @@ def test_duplicate_anchor_warns():
 
 def test_kept_text_referencing_dropped_footnote_is_an_error():
     spec = base_spec([
-        {"type": "keep", "start": "Justice NELSON", "end": "of the court.[^1]"},
+        # The definition is kept too: a marker with no kept definition is
+        # stripped at assembly (companion rule 20), so only a dropped label
+        # whose definition still sits in kept text can dangle.
+        {"type": "keep", "start": "Justice NELSON", "end": "A footnote body."},
         {"type": "footnote", "label": "1", "action": "drop"},
     ])
     findings = verify_case(spec, RAW)
@@ -87,7 +90,10 @@ def test_footnote_integrity_catches_dangling_reference_even_if_audit_is_wrong(mo
 
     monkeypatch.setattr(v, "assemble", fake)
     spec = base_spec([
-        {"type": "keep", "start": "Justice NELSON", "end": "of the court.[^1]"},
+        # The definition is kept too: a marker with no kept definition is
+        # stripped at assembly (companion rule 20), so only a dropped label
+        # whose definition still sits in kept text can dangle.
+        {"type": "keep", "start": "Justice NELSON", "end": "A footnote body."},
         {"type": "footnote", "label": "1", "action": "drop"},
     ])
     findings = verify_case(spec, RAW)
@@ -581,3 +587,29 @@ def test_lost_table_cell_is_detected(tmp_path):
     pdf = render_pdf(rendered, tmp_path / "t.pdf", title="Unit", version="v1")
     findings = verify_pdf(pdf, TABLE_DOC)
     assert [f for f in findings if f.check == "content-loss"]
+
+
+# --- companion rule 20: verify mirrors the assembly-time strip --------------
+
+STRIP_RAW = (
+    "Justice X delivered the opinion of the court.\n"
+    "\n"
+    "The megestrol *1189 acetate claim is obvious.[1] See *1190 the record.[2]\n"
+    "\n"
+    "[1] A kept footnote.\n"
+    "\n"
+    "[2] A cut footnote.\n"
+)
+
+
+def test_verify_case_passes_after_strip():
+    spec = base_spec([
+        {"type": "keep", "start": "Justice X", "end": "of the court."},
+        {"type": "keep", "start": "The megestrol *1189", "end": "the record.[2]"},
+        {"type": "keep", "start": "[1] A kept", "end": "footnote."},
+    ])
+    from casebook.assemble import assemble
+
+    markdown = assemble(spec, STRIP_RAW).markdown
+    assert "*1189" not in markdown and "[2]" not in markdown
+    assert verify_case(spec, STRIP_RAW) == []
