@@ -1989,3 +1989,14 @@ def test_declared_keep_cannot_hide_prose():
                               "replacement": " Mayo, 566 U.S., at 72"})
     assert _invalid_citation({"kind": "declared", "removed": " Id., at 23 (quoting Mayo, 566 U.S., at 71)",
                               "replacement": " Mayo, 566 U.S., at 71"}) is None
+
+
+def test_declared_oral_argument_cut_with_link_and_trailing_signal():
+    from casebook.verify import _invalid_citation
+    ok = {"kind": "declared",
+          "removed": " Oral Argument at 1:00-2:15 http://example.gov/ default.aspx?fl=2015-1244.mp3; see also"}
+    assert _invalid_citation(ok) is None
+    prose = {"kind": "declared", "removed": " Oral Argument at 1:00-2:15 http://example.gov/ and the court agreed"}
+    assert _invalid_citation(prose)
+    no_brief = {"kind": "declared", "removed": " http://example.gov/x.mp3; see also"}
+    assert _invalid_citation(no_brief)

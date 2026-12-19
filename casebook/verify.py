@@ -807,6 +807,7 @@ _CITE_TOKENS: list[tuple[str, re.Pattern]] = [(kind, re.compile(rx)) for kind, r
 )]
 
 
+_BRIEF_URL_RE = re.compile(r" ?https?://[^\s;]+(?: [^\s;]*[/?=][^\s;]*)*")
 _BALANCED_PAREN_RE = re.compile(r"\((?:[^()]|\([^()]*\))*\)")
 
 
@@ -817,9 +818,21 @@ def _cite_grammar_problem(text: str, comma_quote: bool, brief_paren: bool = Fals
     brief cite. Only an editor's declared cut sets it: the editor has read
     the parenthetical, and it must still hang on a brief cite.
     """
+    if brief_paren:
+        # A declared cut may end on the next cite's signal ("...; see also"),
+        # leaving the sentence's own "See" to introduce that cite.
+        text = re.sub(r"; (?:[Ss]ee also|[Ss]ee|[Cc]f\.)$", ";", text)
     pos, kinds = 0, []  # kinds: significant tokens so far
     saw_cite = False
     while pos < len(text):
+        if brief_paren and kinds and kinds[-1] == "brief":
+            # The recording link an oral-argument cite gives, even one the
+            # source breaks with a space; each later piece must look like URL.
+            m = _BRIEF_URL_RE.match(text, pos)
+            if m:
+                kinds.append("url")
+                pos = m.end()
+                continue
         if brief_paren and kinds and kinds[-1] == "brief" and text[pos] == "(":
             m = _BALANCED_PAREN_RE.match(text, pos)
             if m:
