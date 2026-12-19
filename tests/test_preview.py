@@ -75,7 +75,7 @@ def test_exactly_adjacent_omit_blocks_both_struck_with_no_gap():
     assert out.replace("~~", "") == raw
 
 
-def test_trailing_remainder_after_last_block_is_preserved_unstruck():
+def test_trailing_remainder_after_last_block_is_shown_as_unselected():
     spec = base_spec([
         {"type": "omit", "start": "Justice NELSON", "end": "of the court.",
          "notice": "ellipsis"},
@@ -83,11 +83,7 @@ def test_trailing_remainder_after_last_block_is_preserved_unstruck():
     out = render_preview(spec, RAW)
     # Everything after the single omitted block -- two full sentences --
     # survives untouched and unstruck.
-    assert out.endswith(
-        "The suit was brought against the defendants for infringement.\n"
-        "The judgment is affirmed.\n"
-    )
-    assert "~~The suit" not in out
+    assert "~~\nThe suit was brought against the defendants for infringement.\nThe judgment is affirmed.\n~~" in out
 
 
 def test_spec_with_zero_omit_blocks_has_no_strikethrough():
@@ -121,11 +117,13 @@ def test_render_preview_agrees_with_assemble_after_fixes():
         fixes={"opinoin": "opinion"},
     )
 
-    preview_text = render_preview(spec, raw).replace("~~", "").strip()
+    preview = render_preview(spec, raw)
+    preview_text = preview.split("\n\n---\n\n")[0].replace("~~", "").strip()
     assembled_text = assemble(spec, raw).markdown
 
     assert preview_text == assembled_text
     assert "opinoin" not in preview_text
+    assert "~~opinoin~~{++opinion++}" in preview
     assert "opinoin" not in assembled_text
 
 

@@ -11,6 +11,8 @@ from casebook.assemble import (
     AnchorError,
     _apply_fixes,
     _find,
+    assemble,
+    source_spans,
     figure_markdown,
     outer_quotation_marks,
 )
@@ -47,6 +49,7 @@ def render_preview(spec: dict, raw: str) -> str:
     """
     validate_spec(spec)
     working, _ = _apply_fixes(raw, spec.get("fixes", {}))
+    result = assemble(spec, raw)
     spans: list[tuple[int, int]] = []
     additions: list[tuple[int, str]] = []
     fences: list[tuple[int, str]] = []
@@ -81,6 +84,15 @@ def render_preview(spec: dict, raw: str) -> str:
             )
         elif kind == "heading":
             additions.append((cursor, "#" * block["level"] + " " + block["text"]))
+
+    # Show uncovered source text too. A preview must never make skipped
+    # text appear to be retained. Whitespace itself remains unchanged.
+    for span in source_spans(spec, working):
+        if span["kind"] == "gap" and working[span["start"]:span["end"]].strip():
+            spans.append((span["start"], span["end"]))
+    for note in result.audit.get("footnote_plan", []):
+        if note["remove"]:
+            spans.append((note["start"], note["end"]))
 
     # A figure is anchored, not positional. The preview marks it right after
     # its anchor -- the first occurrence outside every struck span, i.e. in
@@ -126,4 +138,25 @@ def render_preview(spec: dict, raw: str) -> str:
             out.append(_mark(payload[1]))
             last = pos
     out.append(working[last:])
-    return "".join(out)
+    # The raw preview already shows structural selection and exact note
+    # references. Changes on assembled text have stage-local offsets; list
+    # them separately rather than misrepresenting fixed-source offsets.
+    review = []
+    for fix in result.audit.get("fixes", []):
+        review.append(f'- Declared correction at {fix["offsets"]}: '
+                      f'~~{fix["source"]}~~' + _mark(fix["replacement"]))
+    for batch in result.audit.get("edit_batches", []):
+        if batch["stage"] == "italic":
+            continue
+        for edit in batch["edits"]:
+            before, after = edit.get("before", ""), edit.get("after", "")
+            review.append(f'- {batch["stage"]} {edit["start"]}:{edit["end"]}: '
+                          + repr(before) + " ~~" + repr(edit["old"]) + "~~ "
+                          + (_mark(repr(edit["new"])) if edit["new"] else "")
+                          + repr(after))
+    for entry in result.audit.get("italicized", []):
+        review.append(f'- Emphasis ({entry["kind"]}): ' + _mark("*" + entry["text"] + "*"))
+    preview = "".join(out)
+    if review:
+        preview += "\n\n---\n\n## Automatic edits and declared corrections (review only)\n\n" + "\n".join(review) + "\n"
+    return preview

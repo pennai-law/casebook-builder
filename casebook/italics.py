@@ -44,10 +44,10 @@ from casebook.inline import _is_emphasis_delimiter, paired_emphasis_positions
 # lower-case particles names carry.
 _W = (
     r"(?:[A-Z][\w'\u2019.&-]*|[a-z]+[A-Z][\w'\u2019.&-]*|&|of|de|du|la|the|for"
-    r"|ex rel\.|[A-Z]\.)"
+    r"|and|ex rel\.|[A-Z]\.)"
 )
 _PARTY = rf"{_W}(?:,? {_W}){{0,9}}?"
-_TAIL = r"(?:,? (?:Inc|Co|Corp|Ltd|LLC|L\.P|S\.A|S\.L|N\.A|P\.C)\.?)*"
+_TAIL = r"(?:,? (?:Inc|Co|Corp|Ltd|LLC|L\.P|S\.A|S\.L|N\.A|P\.C)(?: ?\.)?)*"
 _REPORTER = (
     r"\d{1,4} (?:U\. ?S\.|S\. ?Ct\.|F\. ?(?:2d|3d|4th)|F\. ?Supp\.(?: ?[23]d)?"
     r"|F\. App'x|Fed\. ?Appx\.|How\.|Wall\.|Pet\.|Wheat\.|C\.C\.P\.A\.|CCPA"
@@ -158,6 +158,11 @@ def _clean_case_span(text: str, start: int, end: int, bare: bool = False) -> tup
         if cut:
             start += cut
             name = text[start:end]
+    if v:
+        # A reporter-era court identifier is citation information, not a party.
+        court_tail = re.search(r",\s*C\.\s*C\.(?:[A-Za-z. ]*)$", text[start:end])
+        if court_tail:
+            end = start + court_tail.start()
     if v and bare:
         # A bare name (no citation to end it) stops at an interior sentence
         # end on the defendant's side -- a period after a word that is not

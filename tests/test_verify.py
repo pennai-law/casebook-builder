@@ -612,7 +612,7 @@ def test_verify_case_passes_after_strip():
 
     markdown = assemble(spec, STRIP_RAW).markdown
     assert "*1189" not in markdown and "[2]" not in markdown
-    assert verify_case(spec, STRIP_RAW) == []
+    assert not [f for f in verify_case(spec, STRIP_RAW) if f.severity == "error"]
 
 
 # --- addendum: verify mirrors ellipsis suppression --------------------------
@@ -646,8 +646,9 @@ def test_verify_agrees_on_suppressed_ellipsis(blocks):
 
     # The expectation must suppress the ellipsis on its own account: an
     # assemble() that still printed it is a provenance mismatch.
-    assert ". . ." not in v.assemble(base_spec(blocks), ELLIPSIS_RAW).markdown
-    assert ". . ." not in v._expected_markdown(base_spec(blocks), ELLIPSIS_RAW)
+    expected_marker = any(b["type"] == "heading" for b in blocks)
+    assert (". . ." in v.assemble(base_spec(blocks), ELLIPSIS_RAW).markdown) == expected_marker
+    assert (". . ." in v._expected_markdown(base_spec(blocks), ELLIPSIS_RAW)) == expected_marker
     assert [f for f in verify_case(base_spec(blocks), ELLIPSIS_RAW) if f.severity == "error"] == []
 
 
@@ -1589,9 +1590,9 @@ def test_validate_removals_rejects_misshapen_entries():
     assert valid["star_pages_removed"] == ["*1050", "**12"]
     assert valid["footnote_markers_removed"] == ["[3]", "[^*]"]
     assert len(valid["quotations_lifted"]) == 1 and valid["claim_quotes_lifted"] == []
-    assert len(valid["citations_removed"]) == 6
+    assert len(valid["citations_removed"]) == 3
     assert valid["italicized"] == audit["italicized"]  # other keys pass through
-    assert len(problems) == 7
+    assert len(problems) == 10
 
 
 def test_typst_expected_splits_lines_like_the_converter():
@@ -1643,11 +1644,10 @@ def test_citation_grammar_accepts_corpus_shapes():
         ", 86 S.Ct. 684, 15 L.Ed.2d 545", ", at *5-12", " at *13.",
         " (quoting J.A. 20743)", " (citing J.A. 10640-52)", "J.A. 55 ",
         " J.A. 40872, 40874.", " J.A. 11982:23-11983:2.", " J.A. 1150-1151 at \u00b6 32.",
-        " J.A. 66, 345-51.", "See J.A. 56-57 (JMOL Order citing several Samsung documents). ",
-        " See supra J.A. 50950 (PTX 119); J.A. 51028, 51084 (PTX 120); J.A. 57 "
-        "(JMOL Order citing PTX 157); J.A. 51603 (PTX 219).",
-        " Joint Appendix (\u201cJA\u201d) 5957 (Megace ES); JA5970 (Megace OS).",
-        ", J.A. 57 (JMOL Order citing PTX 157)",
+        " J.A. 66, 345-51.",
+        " See supra J.A. 50950 (PTX 119); J.A. 51028, 51084 (PTX 120)",
+        " Joint Appendix (\u201cJA\u201d) 5957", " J.A. 3958 at 6:27-36.",
+        ", *10–*13", " App. to Pet. for Cert. 195a.",
     ]
     for removed in corpus:
         assert _invalid_citation({"kind": "record", "removed": removed}) is None, removed
@@ -1725,3 +1725,79 @@ def test_typst_required_links_cannot_silently_disappear(tmp_path):
         doc.save(changed)
     assert verify_pdf(changed, md) == []  # intentional KDP stripping
     assert any(f.check == 'footnote-binding' for f in verify_pdf(changed, md, require_footnote_links=True))
+
+
+# Candidate and source-level provenance regressions. The raw and spec are
+# synthetic and are assembled through the public API.
+
+def test_verify_exact_candidate_rejects_changed_first_assembly():
+    from casebook.assemble import assemble, AssembleResult
+    raw = "The court held the claim was not obvious. We affirm."
+    spec = base_spec([{"type": "keep", "start": "The court", "end": "We affirm."}])
+    actual = assemble(spec, raw)
+    changed = AssembleResult(actual.markdown.replace("not obvious", "obvious"), actual.audit)
+    assert _errors(verify_case(spec, raw, candidate=changed), "provenance-ledger")
+
+
+def test_fix_regression_is_detected_from_independent_raw(monkeypatch):
+    import casebook.assemble as a
+    import casebook.verify as v
+    raw = "The court held the claim was not obvious. We affirm."
+    spec = base_spec([{"type": "keep", "start": "The court", "end": "We affirm."}])
+    real = a._apply_fixes
+    def bad_fix(text, fixes):
+        fixed, audit = real(text, fixes)
+        return fixed.replace("not obvious", "obvious"), audit
+    monkeypatch.setattr(a, "_apply_fixes", bad_fix)
+    monkeypatch.setattr(v, "_apply_fixes", bad_fix)
+    assert _errors(verify_case(spec, raw), "provenance")
+
+
+def test_material_internal_gap_is_an_error():
+    raw = "The panel held the claim was not invalid and affirmed. We agree."
+    spec = base_spec([{"type": "keep", "start": "The panel", "end": "was"},
+                      {"type": "keep", "start": "invalid", "end": "We agree."}])
+    assert _errors(verify_case(spec, raw), "source-gap")
+
+
+@pytest.mark.parametrize("category", ["reporter-page-number", "caption-citation", "source-statement",
+                                       "counsel-block", "judge-block", "parallel-citation",
+                                       "paragraph-number", "footnote-body", "footnote-reference"])
+def test_silent_category_requires_source_form(category):
+    raw = "The panel held the claim was not invalid because the product worked. We agree."
+    spec = base_spec([{"type": "keep", "start": "The panel", "end": "was"},
+                      {"type": "omit", "start": "not", "end": "because", "notice": "none", "category": category},
+                      {"type": "keep", "start": "the product", "end": "We agree."}])
+    assert _errors(verify_case(spec, raw), "silent-omission")
+
+
+def test_substantive_bracket_quantity_is_never_cut_as_footnote():
+    from casebook.assemble import assemble
+    raw = "The claim requires [3] teeth. We affirm.\n\n[3] An unrelated procedural note."
+    spec = base_spec([{"type": "keep", "start": "The claim", "end": "We affirm."},
+                      {"type": "omit", "start": "[3] An unrelated", "end": "note.", "notice": "ellipsis"}])
+    actual = assemble(spec, raw)
+    assert "requires [3] teeth" in actual.markdown
+    assert not _errors(verify_case(spec, raw, actual), "provenance")
+
+
+def test_retained_dissent_note_does_not_attach_to_removed_majority_note():
+    from casebook.assemble import assemble
+    raw = "Majority rejects obviousness.[1]\n\nDissent would affirm.[1]\n\n[1] Majority citation.\n\n[1] Dissent citation."
+    spec = base_spec([{"type": "keep", "start": "Majority", "end": "Dissent would affirm.[1]"},
+                      {"type": "omit", "start": "[1] Majority citation.", "end": "citation.", "notice": "ellipsis"},
+                      {"type": "keep", "start": "[1] Dissent citation.", "end": "citation."}])
+    actual = assemble(spec, raw)
+    assert "Majority rejects obviousness.[1]" not in actual.markdown
+    assert "Dissent would affirm.[1]" in actual.markdown
+    assert not [f for f in verify_case(spec, raw, actual) if f.severity == "error"]
+    assert actual.audit["footnote_plan"][0]["remove"]
+    assert not actual.audit["footnote_plan"][1]["remove"]
+
+
+def test_ambiguous_repeated_note_with_mixed_retention_fails():
+    raw = "Majority rejects obviousness.[1]\n\nDissent agrees.[1] It repeats.[1]\n\n[1] Majority citation.\n\n[1] Dissent citation."
+    spec = base_spec([{"type": "keep", "start": "Majority", "end": "repeats.[1]"},
+                      {"type": "omit", "start": "[1] Majority citation.", "end": "citation.", "notice": "ellipsis"},
+                      {"type": "keep", "start": "[1] Dissent citation.", "end": "citation."}])
+    assert _errors(verify_case(spec, raw), "footnote-integrity")

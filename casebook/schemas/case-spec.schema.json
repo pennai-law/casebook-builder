@@ -68,6 +68,7 @@
       "description": "OCR/encoding repairs applied to the raw text before extraction. Both the matched string and its replacement are capped at 40 characters: `fixes` is the one channel in a spec that rewrites source text, and an uncapped replacement can silently reverse a holding without tripping any check (verify.py applies the same fixes when re-deriving its expectation, so it cannot detect it). 40 is roughly twice the longest repair the Graham pilot needed (21 characters, all character-level em-dash and quote repairs) and far below sentence length, so it admits real repairs and excludes prose rewriting. Every applied fix is additionally reported as a warning-severity finding by verify_case.",
       "type": "object",
       "propertyNames": {
+        "minLength": 1,
         "maxLength": 40
       },
       "additionalProperties": {
@@ -250,7 +251,9 @@
             "caption-citation",
             "parallel-citation",
             "paragraph-number",
-            "source-statement"
+            "source-statement",
+            "footnote-body",
+            "footnote-reference"
           ]
         },
         "author": {
@@ -311,6 +314,7 @@
           "enum": [
             "editorial",
             "deletion-notice",
+            "source-table",
             "star-page",
             "heading",
             "figure"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import json
 from collections import Counter
 from difflib import SequenceMatcher
 from typing import NamedTuple
@@ -14,6 +15,10 @@ from casebook.assemble import (
     QUOTE_BLOCK_MIN_WORDS,
     ROLE_FENCE_RE,
     _apply_fixes,
+    AssembleResult,
+    remove_source_footnotes,
+    source_footnote_plan,
+    text_hash,
     _crosses_paragraph,
     _find,
     _join_pieces,
@@ -60,7 +65,213 @@ class Finding(NamedTuple):
     message: str
 
 
-def _expected_markdown(spec: dict, raw: str) -> str:
+def _independent_fixes(raw: str, fixes: dict) -> tuple[str, list[dict]]:
+    """Apply declared replacements independently using exact occurrence ranges."""
+    applied = []
+    for source, value in fixes.items():
+        if not source:
+            raise ValueError("empty source fix")
+        replacement, expected = (value["to"], value["count"]) if isinstance(value, dict) else (value, 1)
+        offsets = [m.start() for m in re.finditer(re.escape(source), raw)]
+        if len(offsets) != expected:
+            raise ValueError(f"declared fix {source!r} expected {expected} occurrences, found {len(offsets)}")
+        pieces = []
+        cursor = 0
+        for offset in offsets:
+            pieces.extend((raw[cursor:offset], replacement))
+            cursor = offset + len(source)
+        pieces.append(raw[cursor:])
+        raw = "".join(pieces)
+        applied.append({"source": source, "replacement": replacement, "count": expected,
+                        "offsets": offsets})
+    return raw, applied
+
+
+def _independent_spans(spec: dict, working: str) -> list[dict]:
+    """Resolve each anchored block by ordered exact source offsets."""
+    spans = []
+    cursor = 0
+    for index, block in enumerate(spec["blocks"]):
+        kind = block["type"]
+        if kind not in ("keep", "omit"):
+            continue
+        start = working.find(block["start"], cursor)
+        if start < 0:
+            raise ValueError(f"{kind} start not found after {cursor}: {block['start']!r}")
+        end = working.find(block["end"], start)
+        if end < 0:
+            raise ValueError(f"{kind} end not found after {start}: {block['end']!r}")
+        end += len(block["end"])
+        if start < cursor or end <= start:
+            raise ValueError(f"invalid or overlapping anchor range at block {index}")
+        if start > cursor:
+            spans.append({"kind": "gap", "start": cursor, "end": start})
+        spans.append({"kind": kind, "start": start, "end": end, "block": index})
+        cursor = end
+    if cursor < len(working):
+        spans.append({"kind": "gap", "start": cursor, "end": len(working)})
+    return spans
+
+
+_MANUAL_CITE = (
+    r"\d{1,4} (?:U\. ?S\.|S\. ?Ct\.|L\. ?Ed\.(?: ?2d)?|F\. ?(?:2d|3d|4th)|"
+    r"U\. ?S\. ?P\. ?Q\.(?: ?2d)?|USPQ(?: ?2d)?|CCPA|C\.C\.P\.A\.|USLW|"
+    r"How\.|Wall\.|Pet\.|Wheat\.|Cranch|Black|Dall\.|WL|LEXIS) (?:at )?\d+"
+)
+_MANUAL_CITE_PART = rf"(?:{_MANUAL_CITE}|(?:at )?\d+(?:[-–]\d+)?(?: n\. \d+)?|n\. \d+)"
+
+
+def _valid_silent_category(category: str, text: str, raw: str, start: int, end: int, leading: bool) -> bool:
+    """Recognizer for declared silent categories. Broad editorial claims
+    about body prose are not sufficient to authorize its omission."""
+    raw_start = start + len(raw[start:end]) - len(raw[start:end].lstrip())
+    raw_end = end - (len(raw[start:end]) - len(raw[start:end].rstrip()))
+    line_before = raw.rfind("\n", 0, raw_start) + 1
+    line_after = raw.find("\n", raw_end)
+    standalone = (not raw[line_before:raw_start].strip()
+                  and not raw[raw_end:line_after if line_after >= 0 else len(raw)].strip())
+    if category == "reporter-page-number":
+        if re.fullmatch(r"\*{1,2}\d{1,5}", text):
+            return standalone or not re.search(r"(?:\b[a-zA-Z]|[=+×÷*/]|\bclaims? \d+ (?:and|or))$", raw[:raw_start].rstrip())
+        return standalone and bool(re.fullmatch(r"\d+", text))
+    if category == "paragraph-number":
+        return standalone and bool(re.fullmatch(r"\d+", text))
+    if category == "footnote-reference":
+        return bool(re.fullmatch(r"\d{1,3}", text) and re.search(rf"(?m)^{re.escape(text)}\s*$", raw))
+    if category == "footnote-body":
+        return bool(re.match(r"\[\^?(?:\d+|\*)\]:?\s", text) or (
+            re.match(r"[—-]{4,}\s", text) and re.search(r"(?:Opinion of the Court|GORSUCH, J\., dissenting)$", text)))
+    if category == "parallel-citation":
+        return bool(re.search(_MANUAL_CITE, text) and re.fullmatch(rf"[ ,]*{_MANUAL_CITE_PART}(?:[ ,]+{_MANUAL_CITE_PART})*\.?", text))
+    if category == "judge-block":
+        return bool(re.fullmatch(r"Before [A-Za-z.,'’ -]+, (?:Circuit|Chief|District) Judges?\.", text)
+                    or re.fullmatch(r"MR\. JUSTICE [A-Z]+ took no part in the (?:consideration or )?decision of this case\.", text)
+                    or re.fullmatch(r"Concurring in the result without opinion Circuit Judge [A-Z]+\.", text))
+    if category == "source-statement":
+        if text in ("NOTES", "[[Image here]]"):
+            return True
+        if re.fullmatch(r"The syllabus constitutes no part of the opinion of the Court but has been prepared by the Reporter of Decisions for the convenience of the reader\. See United States v\. Detroit Timber & Lumber Co\., [0-9A-Za-z., }]+\.", text):
+            return True
+        if re.fullmatch(r"Cite as:\s*\d+ U\. S\. _+\s*\(\d{4}\) \d+ Opinion of the Court NOTICE: This opinion is subject to formal revision before publication in the United States Reports\. Readers are requested to notify the Reporter of Decisions, Supreme Court of the United States, Washington, D\. C\. 20543, pio@supremecourt\.gov, of any typographical or other formal errors\.", text):
+            return True
+        return leading and text.startswith("(Slip Opinion) OCTOBER TERM,") and "Syllabus NOTE: Where it is feasible, a syllabus (headnote)" in text
+    if category == "caption-citation":
+        if not leading:
+            return bool(re.fullmatch(r"(?:Cite as:\s*\d+ U\. S\. _+\s*\(\d{4}\) \d+ [A-Z, .]+, dissenting )?SUPREME COURT OF THE UNITED STATES _+ No\. [\d–-]+ _+ [A-Z ,.’'&-]+ v\. [A-Z ,.’'&-]+ ON WRIT OF CERTIORARI TO THE UNITED STATES COURT OF APPEALS FOR THE FEDERAL CIRCUIT \[[A-Za-z]+ \d+, \d{4}\]", text))
+        return bool(re.search(_MANUAL_CITE, text) or re.search(r"(?:^|\n)(?:v\.|In re |Nos?\. |Supreme Court|United States (?:Court|Supreme)|Circuit Court|Argued |Decided )", text))
+    if category == "counsel-block":
+        return leading and bool(re.search(r"\b(?:argued(?: the cause)?(?: for| by)|on the brief|filed a brief|of counsel|for (?:the )?(?:appellants?|appellees?|petitioners?|respondents?|plaintiffs?|defendants?|amicus))\b", text, re.I))
+    return False
+
+
+def _check_source_ranges(spec: dict, working: str, spans: list[dict]) -> list[Finding]:
+    """Classify every interval; require declarations for non-whitespace
+    internal gaps, and surface pre/post-excerpt material for editorial review.
+    """
+    findings = []
+    kept = [span for span in spans if span["kind"] == "keep"]
+    if not kept:
+        return findings
+    first, last = kept[0]["start"], kept[-1]["end"]
+    for span in spans:
+        start, end = span["start"], span["end"]
+        text = working[start:end].strip()
+        interior = first <= start and end <= last
+        if not text:
+            continue
+        if span["kind"] == "gap":
+            severity = "error" if interior else "warning"
+            check = "source-gap" if interior else "source-boundary"
+            findings.append(Finding(check, severity, f"{spec['id']}: uncovered {'internal' if interior else 'boundary'} source interval {start}:{end}: {text[:100]!r}; declare an omit/keep span or review excerpt boundary"))
+        elif span["kind"] == "omit":
+            block = spec["blocks"][span["block"]]
+            if block["notice"] != "none":
+                continue
+            category = block["category"]
+            if not _valid_silent_category(category, text, working, start, end, end <= first):
+                findings.append(Finding("silent-omission", "error", f"{spec['id']}: {category} cannot silently remove {text[:100]!r} at {start}:{end}"))
+    return findings
+
+
+def _independent_note_plan(working: str, spans: list[dict]) -> tuple[list[dict], list[str]]:
+    """Inspect the immutable fixed source, never the assembly's note ledger.
+
+    A duplicate identifier is resolved only by matching ordered source
+    occurrences to ordered definitions, or by proving every possible
+    definition was cut. All other mixed/kept possibilities fail closed.
+    """
+    kept = [(e["start"], e["end"]) for e in spans if e["kind"] == "keep"]
+    def is_kept(start: int, end: int) -> bool:
+        return any(a <= start and end <= b for a, b in kept)
+    definitions = {}
+    references = {}
+    for m in re.finditer(r"(?m)^\[\^?(\d+|\*)\]:?[ \t]", working):
+        definitions.setdefault(m.group(1), []).append(m.start())
+    all_defs = {offset for offsets in definitions.values() for offset in offsets}
+    for m in re.finditer(r"\[\^?(\d+|\*)\](?!\()", working):
+        label = m.group(1)
+        if label not in definitions or m.start() in all_defs:
+            continue
+        prefix = working[:m.start()]
+        if not m.group(0).startswith("[^"):
+            if not prefix or prefix[-1].isspace() or re.search(r"(?:\d+\.\d+|\bmc)$", prefix[-20:], re.I):
+                continue
+        references.setdefault(label, []).append(m)
+    results = []
+    errors = []
+    for label, refs in references.items():
+        defs = definitions[label]
+        if len(defs) == 1:
+            pairs = [defs[0]] * len(refs)
+        elif len(defs) == len(refs):
+            pairs = defs
+        elif not any(is_kept(offset, offset + 1) for offset in defs):
+            pairs = [None] * len(refs)
+        else:
+            if any(is_kept(m.start(), m.end()) for m in refs):
+                errors.append(f"ambiguous [{label}] source footnote identity; {len(defs)} definitions, {len(refs)} references")
+            continue
+        for m, linked in zip(refs, pairs):
+            if not is_kept(m.start(), m.end()):
+                continue
+            if linked is not None and len(defs) > 1 and m.start() >= linked:
+                errors.append(f"[{label}] source reference at {m.start()} follows its proposed definition at {linked}")
+            results.append({"label": label, "start": m.start(), "end": m.end(),
+                            "definition": linked, "definitions": defs,
+                            "remove": linked is None or not is_kept(linked, linked + 1),
+                            "text": m.group(0)})
+    return sorted(results, key=lambda item: item["start"]), errors
+
+
+def _independent_note_cuts(text: str, offset: int, plan: list[dict]) -> str:
+    cuts = []
+    for note in plan:
+        a, b = note["start"] - offset, note["end"] - offset
+        if note["remove"] and 0 <= a < b <= len(text):
+            if text[a:b] != note["text"]:
+                raise ValueError("footnote marker differs from raw source")
+            if a and text[a - 1].isspace() and b < len(text) and text[b] in " \t":
+                b += 1
+            elif a and text[a - 1] in " \t" and (b == len(text) or not text[b].isalnum()):
+                a -= 1
+            cuts.append((a, b))
+    for a, b in reversed(cuts):
+        text = text[:a] + text[b:]
+    return text
+
+
+def _independent_join(pieces: list[str], joins: list[str]) -> str:
+    sections = []
+    for index, piece in enumerate(pieces):
+        if not piece.strip():
+            continue
+        if sections:
+            sections.append(" " if index and joins[index - 1] == "inline" else "\n\n")
+        sections.append(piece.strip())
+    return "".join(sections)
+
+
+def _expected_markdown(spec: dict, raw: str, *, transform: bool = True) -> str:
     """Independently re-derive the markdown the spec entails from raw text.
 
     Mirrors assemble()'s block walk, but is a separate implementation so the
@@ -70,8 +281,11 @@ def _expected_markdown(spec: dict, raw: str) -> str:
     advance, ellipsis flushing, insert/heading formatting, footnote
     renumbering -- is re-derived here rather than delegated to assemble().
     """
-    working, _ = _apply_fixes(raw, spec.get("fixes", {}))
+    working, _ = _independent_fixes(raw, spec.get("fixes", {}))
     source_labels = source_footnote_labels(working)
+    spans = _independent_spans(spec, working)
+    anchored = {span["block"]: span for span in spans if span["kind"] != "gap"}
+    footnote_plan, _ = _independent_note_plan(working, spans)
     pieces: list[str] = []
     joins: list[str] = []  # joins[i] is the join before pieces[i + 1]: "para" or "inline"
     renamed_footnotes: dict[str, str] = {}
@@ -110,12 +324,11 @@ def _expected_markdown(spec: dict, raw: str) -> str:
             _append(ELLIPSIS, join)
             pending_ellipsis = False
 
-    for block in spec["blocks"]:
+    for index, block in enumerate(spec["blocks"]):
         kind = block["type"]
 
         if kind == "keep":
-            start = _find(working, block["start"], cursor, "keep start")
-            end = _find(working, block["end"], start, "keep end") + len(block["end"])
+            start, end = anchored[index]["start"], anchored[index]["end"]
             join = _join_for(start)
             if starts_footnote_block(working[start:end], source_labels):
                 pending_ellipsis = False  # no ellipsis before the notes
@@ -123,6 +336,7 @@ def _expected_markdown(spec: dict, raw: str) -> str:
             role = block.get("role")
             text = working[start:end]
             kept.append(text)
+            text = _independent_note_cuts(text, start, footnote_plan)
             if role in ("quote", "claim"):
                 text, _ = lift_quotation(text)
             _append(text, "para" if role else join, role)
@@ -131,8 +345,7 @@ def _expected_markdown(spec: dict, raw: str) -> str:
             gap_open = False
 
         elif kind == "omit":
-            start = _find(working, block["start"], cursor, "omit start")
-            end = _find(working, block["end"], start, "omit end") + len(block["end"])
+            start, end = anchored[index]["start"], anchored[index]["end"]
             notice = block["notice"]
             gap_open = True
             if notice == "ellipsis":
@@ -164,7 +377,7 @@ def _expected_markdown(spec: dict, raw: str) -> str:
             gap_open = False
 
         elif kind == "heading":
-            pending_ellipsis = False  # no ellipsis directly before a heading
+            flush_ellipsis("para")
             _append("#" * block["level"] + " " + block["text"], "para")
             last_real_end = cursor
             gap_open = False
@@ -174,15 +387,14 @@ def _expected_markdown(spec: dict, raw: str) -> str:
                 renamed_footnotes[block["label"]] = block["new_label"]
 
     # No ellipsis as the excerpt's last block: a pending one is dropped.
-    markdown = _join_pieces(pieces, joins)
+    markdown = _independent_join(pieces, joins)
     markdown = _expected_with_figures(markdown, kept, figures)
     markdown = _renumber_footnotes(markdown, renamed_footnotes)
     # Companion rule 20, in assemble()'s order: last, after every anchor and
     # figure has resolved against the raw text.
+    if not transform:
+        return markdown
     markdown, _ = strip_star_pages(markdown)
-    markdown, _ = strip_orphan_footnote_markers(
-        markdown, {renamed_footnotes.get(label, label) for label in source_labels}
-    )
     markdown, _ = strip_citations(markdown, spec.get("strip_citations", []))
     markdown, _ = italicize_citations(markdown, spec)
     return markdown
@@ -228,7 +440,26 @@ def _first_mismatch(expected: str, actual: str) -> tuple[int, str, str] | None:
     return None
 
 
-def verify_case(spec: dict, raw: str) -> list[Finding]:
+def _lint_citation_policy(spec: dict, markdown: str) -> list[Finding]:
+    """Report retained candidate record/database locators for rule 25 review.
+
+    A warning identifies source context requiring an editor's classification;
+    it does not authorize another deletion. An unresolved official reporter
+    page can legitimately require a slip locator.
+    """
+    patterns = (
+        ("record", r"(?<![\w.])(?:J\.\s?A\.\s*|Joint Appendix |(?:Supp\. )?App\. (?:to Pet\. for Cert\. )?(?:at )?)\d+"),
+        ("pins", r"(?:\bat |\b(?:WL|LEXIS)\s+\d+\s*,\s*)\*\d+(?:[-–]\*?\d+)?|[Ss]lip [Oo]p\.,? at \d+"),
+        ("parallel", r"\b\d+ (?:U\. ?S\.|F\. ?(?:2d|3d|4th)|How\.|Pet\.)[,]? (?:at )?\d+(?:[-–]\d+)?(?: *, ?(?:\d+(?:[-–]\d+)?|n\. \d+))* *[,;] *\d+ (?:S\. ?Ct\.|L\. ?Ed\.|USPQ|U\. ?S\. ?P\. ?Q\.)"),
+    )
+    findings = []
+    for kind, pattern in patterns:
+        for match in re.finditer(pattern, markdown):
+            findings.append(Finding("citation-policy", "warning", f"{spec['id']}: remaining {kind} locator candidate {match.group(0)!r}; review rule 25 and preserve any necessary authority identifier"))
+    return findings
+
+
+def verify_case(spec: dict, raw: str, candidate: AssembleResult | None = None) -> list[Finding]:
     findings: list[Finding] = []
 
     # 1. Schema validation.
@@ -237,7 +468,46 @@ def verify_case(spec: dict, raw: str) -> list[Finding]:
     except SpecError as exc:
         return [Finding("schema", "error", str(exc))]
 
-    result = assemble(spec, raw)
+    result = candidate if candidate is not None else assemble(spec, raw)
+    try:
+        working, fixes = _independent_fixes(raw, spec.get("fixes", {}))
+        spans = _independent_spans(spec, working)
+    except ValueError as exc:
+        return [Finding("provenance", "error", str(exc))]
+    findings.extend(_check_source_ranges(spec, working, spans))
+    checks = {
+        "raw_sha256": text_hash(raw), "fixed_sha256": text_hash(working),
+        "spec_sha256": text_hash(json.dumps(spec, sort_keys=True, ensure_ascii=False)),
+        "markdown_sha256": text_hash(result.markdown), "fixes": fixes, "spans": spans,
+    }
+    for key, expected_value in checks.items():
+        if result.audit.get(key) != expected_value:
+            findings.append(Finding("provenance-audit", "error", f"{spec['id']}: {key} does not match the independently checked source/candidate"))
+    footnotes, problems = _independent_note_plan(working, spans)
+    if result.audit.get("footnote_plan") != footnotes:
+        findings.append(Finding("provenance-audit", "error", f"{spec['id']}: source footnote plan differs from independent source ranges"))
+    for problem in problems:
+        findings.append(Finding("footnote-integrity", "error", f"{spec['id']}: {problem}"))
+    for index, block in enumerate(spec["blocks"]):
+        if block["type"] != "insert":
+            continue
+        cls, text = block["class"], block.get("text", "")
+        if cls == "deletion-notice" and not re.fullmatch(r"\[[^\[\]\n]+(?:omitted|deleted)[^\[\]\n]*\]", text, re.I):
+            findings.append(Finding("authored-insert", "error", f"{spec['id']}: a deletion notice must be bracketed and identify the omission"))
+        elif cls == "star-page" and not re.fullmatch(r"\*{1,2}\d{1,5}", text.strip()):
+            findings.append(Finding("authored-insert", "error", f"{spec['id']}: invalid inserted star page"))
+        elif cls == "source-table":
+            rows = text.splitlines()
+            context = spec["blocks"][max(0, index - 2):index]
+            table_ok = (len(rows) >= 3 and all(row.startswith("|") and row.endswith("|") for row in rows)
+                        and len({row.count("|") for row in rows}) == 1
+                        and bool(re.fullmatch(r"\|(?:\s*:?-+:?\s*\|)+", rows[1])))
+            disclosure = (len(context) == 2 and context[0]["type"] == "omit"
+                          and context[1]["type"] == "insert" and context[1].get("class") == "editorial")
+            if not table_ok or not disclosure:
+                findings.append(Finding("authored-insert", "error", f"{spec['id']}: a source-table must have rectangular Markdown rows, an adjacent raw omission and a bracketed editorial explanation"))
+        elif cls == "heading" and not text.startswith("#"):
+            findings.append(Finding("authored-insert", "error", f"{spec['id']}: inserted heading must use heading markup"))
 
     # 0. Fix visibility. `fixes` is the one channel in a spec that rewrites
     #    source text before extraction, and it is structurally invisible to
@@ -308,6 +578,7 @@ def verify_case(spec: dict, raw: str) -> list[Finding]:
         )
 
     # 2b. Raw trace: independent of every removal helper (Rex Major 1).
+    findings.extend(_verify_edit_batches(spec, _expected_markdown(spec, raw, transform=False), result))
     findings.extend(_lint_unlogged_changes(spec, raw, result.markdown, result.audit))
 
     # Star-page rejoins (rule 20): every one is listed, since a join can
@@ -326,6 +597,7 @@ def verify_case(spec: dict, raw: str) -> list[Finding]:
     findings.extend(_lint_role_spans(spec, raw))
     findings.extend(_lint_caption_before_judge(spec, result.markdown))
     findings.extend(_lint_quotations(result.markdown, spec["id"]))
+    findings.extend(_lint_citation_policy(spec, result.markdown))
 
     return findings
 
@@ -375,29 +647,31 @@ _QUOTE_MARKS = frozenset("\u201c\u201d\u2018\u2019\"'")
 _CITE_NUM = r"\d+(?::\d+)?(?:[-\u2013]\d+(?::\d+)?)?"
 _CITE_ANCHOR = (
     rf"(?:J\.\s?A\.\s?{_CITE_NUM}|JA\s?{_CITE_NUM}"
-    rf"|Joint Appendix \(\u201cJA\u201d\) {_CITE_NUM}"
+    rf"|Joint Appendix (?:\((?:\u201cJ\.?A\.?\u201d|\"J\.?A\.?\")\) )?{_CITE_NUM}"
+    rf"|(?:(?:\d+ )?(?:Supp\. |Supplemental )?App\. (?:to Pet\. for Cert\. )?(?:at )?){_CITE_NUM}a?"
+    rf"|R\., pp?\. {_CITE_NUM}"
     rf"|(?:PTX|DTX|JTX|Ex\.) ?{_CITE_NUM}|A{_CITE_NUM})"
 )
 _CITE_REPORTER = (
     r"\d{1,4} (?:S\.\s?Ct\.|L\.\s?Ed\.(?:\s?2d)?|U\.\s?S\.\s?P\.\s?Q\.(?:\s?2d)?"
     rf"|USPQ(?:\s?2d)?),? (?:at )?{_CITE_NUM}"
 )
-_CITE_STAR = r"\*\d+(?:[-\u2013]\d+)?"
+_CITE_STAR = r"\*\d+(?:[-\u2013]\*?\d+)?"
 _CITE_TOKENS: list[tuple[str, re.Pattern]] = [(kind, re.compile(rx)) for kind, rx in (
     ("space", r"\s+"),
     ("quote-lead", r",[\u201d\"]"),  # comma-quote form; position 0 only
     # Parentheticals, whole, in the shapes the corpus has.
     ("paren-cite", rf"\((?:quoting|citing) {_CITE_ANCHOR}(?:, {_CITE_NUM})*\)"),
     ("paren", r"\((?:PTX|DTX|JTX) \d+\)"),
-    ("paren", r"\(JMOL Order citing PTX \d+\)"),
-    ("paren", r"\(JMOL Order citing several Samsung documents\)"),
-    ("paren", r"\(Megace [EO]S\)"),
     ("paren", rf"\((?:at _{{2,}} ?)?[Ss]lip [Oo]p\.,? at {_CITE_NUM}\)"),
     ("cite", _CITE_REPORTER),
     ("cite", _CITE_ANCHOR),
-    ("cite", rf"at {_CITE_STAR}(?:, {_CITE_STAR})*(?:(?: &)? nn?\. ?{_CITE_NUM})?"),
+    ("cite", rf"(?:at )?{_CITE_STAR}(?:, {_CITE_STAR})*(?:(?: &)? nn?\. ?{_CITE_NUM})?"),
     ("cite", rf"(?:at _{{2,}} ?)?[Ss]lip [Oo]p\.,? at {_CITE_NUM}"),
     ("pin", r"at \u00b6 ?\d+(?:[-\u2013]\d+)?"),
+    ("pin", r"at \d+:\d+(?:[-\u2013]\d+)?"),
+    ("pin", r"ll?\. \d+(?:[-\u2013]\d+)?"),
+    ("pin", r"at _{2,}"),
     ("signal", r"(?:[Ss]ee also|[Ss]ee|[Cc]f\.|e\.g\.,?|[Aa]ccord|supra)(?=\s)"),
     ("number", _CITE_NUM),
     ("sep", r"[,;]"),
@@ -481,8 +755,87 @@ def _validate_removals(audit: dict) -> tuple[dict, list[str]]:
     return valid, problems
 
 
+def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> list[Finding]:
+    """Independently replay source-authorized exact edits in ordered batches.
+
+    Each batch's offsets address its immediate input and cannot overlap.
+    Edits must pass narrow grammar checks and may never alter unspecified
+    punctuation or whitespace. Replay proves exact candidate equality even
+    when a shared transformation helper incorrectly predicts its own output.
+    """
+    findings = []
+    current = base
+    previous = 0
+    seen_stages = []
+    if candidate.audit.get("base_sha256") != text_hash(base):
+        findings.append(Finding("provenance-ledger", "error", "independently reconstructed base text does not match assembly base"))
+    for batch in candidate.audit.get("edit_batches", []):
+        stage = batch.get("stage")
+        ranks = {"star": 0, "parallel": 1, "pins": 2, "record": 3, "italic": 4}
+        if stage not in ranks or ranks[stage] < previous:
+            return findings + [Finding("provenance-ledger", "error", f"invalid or out-of-order transformation stage {stage!r}")]
+        if stage in ("parallel", "pins", "record") and stage not in spec.get("strip_citations", []):
+            return findings + [Finding("provenance-ledger", "error", f"undeclared citation transformation {stage!r}")]
+        previous = ranks[stage]
+        seen_stages.append(stage)
+        pieces = []
+        cursor = 0
+        italic_offsets = []
+        for edit in batch.get("edits", []):
+            start, end = edit.get("start"), edit.get("end")
+            old, new = edit.get("old"), edit.get("new")
+            if (not isinstance(start, int) or not isinstance(end, int) or
+                    not isinstance(new, str) or not (cursor <= start <= end <= len(current)) or
+                    current[start:end] != old):
+                return findings + [Finding("provenance-ledger", "error", f"{stage} edit does not match its exact source range: {edit!r}")]
+            problem = None
+            if stage == "star":
+                if not re.fullmatch(r"\s*\*{1,2}\d{1,5}(?:\s+\*{1,2}\d{1,5})*\s*", old) or new not in ("", " ", "\n\n"):
+                    problem = "not reporter marker/adjacent whitespace"
+                else:
+                    left = current[:start].rstrip()
+                    # Database pins and mathematical/claim enumeration syntax
+                    # are never reporter pagination, including bare database pins.
+                    if re.search(r"(?:\bat|\b(?:WL|LEXIS)\s+\d+\s*,|\b[A-Za-z]|[=+×÷*/])$", left, re.I) and not old.startswith("\n"):
+                        problem = "database pin or numerical expression, not reporter pagination"
+                    if re.search(r"\bclaims?\s+\d+(?:\s*[,–-]\s*\d+)*\s*(?:,?\s*(?:and|or))?$", left, re.I):
+                        problem = "claim enumeration, not reporter pagination"
+            elif stage == "italic":
+                if old or new != "*":
+                    problem = "emphasis may only insert an asterisk"
+                italic_offsets.append(start)
+            else:
+                problem = _invalid_citation({"kind": stage, "removed": old, "replacement": new})
+                claim_ranges = [m.span() for m in re.finditer(r"(?ms)^::: claim\s*\n.*?^:::[ \t]*$", current)]
+                if any(a < end and start < b for a, b in claim_ranges):
+                    problem = "citation removal intersects protected claim text"
+                if stage == "parallel" and not re.search(_CITE_REPORTER, old):
+                    problem = "parallel deletion does not identify a parallel reporter"
+                elif stage == "pins" and not re.search(r"\*\d|[Ss]lip [Oo]p\.", old):
+                    problem = "pin deletion does not identify a star/slip pin"
+                elif stage == "record" and not re.search(_CITE_ANCHOR, old):
+                    problem = "record deletion identifies no record locator"
+            if problem:
+                findings.append(Finding("invalid-removal", "error", f"{spec['id']}: {stage} at {start}:{end} {old!r}: {problem}"))
+            pieces.extend((current[cursor:start], new))
+            cursor = end
+        if stage == "italic":
+            texts = [current[a:b] for a, b in zip(italic_offsets[::2], italic_offsets[1::2])]
+            logged = [entry.get("text") for entry in candidate.audit.get("italicized", [])]
+            if len(italic_offsets) % 2 or texts != logged:
+                findings.append(Finding("provenance-ledger", "error", "emphasis pairs do not match logged exact spans"))
+        pieces.append(current[cursor:])
+        current = "".join(pieces)
+    if not seen_stages or seen_stages[0] != "star" or seen_stages[-1] != "italic":
+        findings.append(Finding("provenance-ledger", "error", "missing required source transformation stages"))
+    if current != candidate.markdown:
+        mismatch = _first_mismatch(current, candidate.markdown)
+        findings.append(Finding("provenance-ledger", "error", f"exact edit replay disagrees with assembled candidate: {mismatch!r}"))
+    return findings
+
+
 def _lint_unlogged_changes(spec: dict, raw: str, markdown: str, audit: dict) -> list[Finding]:
-    working, _ = _apply_fixes(raw, spec.get("fixes", {}))
+    working, _ = _independent_fixes(raw, spec.get("fixes", {}))
     kept: list[str] = []
     allowed_in: Counter = Counter()
     renamed: dict[str, str] = {}

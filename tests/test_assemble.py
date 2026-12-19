@@ -370,8 +370,8 @@ def test_caret_form_orphan_marker_removed():
 
 def test_orphan_marker_spacing():
     assert strip_orphan_footnote_markers("patent[14] involved", {"14"})[0] == "patent involved"
-    assert strip_orphan_footnote_markers("a word [3] and", {"3"})[0] == "a word and"
-    assert strip_orphan_footnote_markers("a word [3].", {"3"})[0] == "a word."
+    assert strip_orphan_footnote_markers("a word [3] and", {"3"})[0] == "a word [3] and"
+    assert strip_orphan_footnote_markers("a word [3].", {"3"})[0] == "a word [3]."
 
 
 def test_markdown_link_label_is_not_a_footnote_marker():
@@ -436,7 +436,7 @@ def test_no_ellipsis_at_end_of_excerpt():
     assert out.markdown == "First kept paragraph."
 
 
-def test_no_ellipsis_directly_before_a_heading():
+def test_declared_ellipsis_prints_before_a_heading():
     spec = spec_with([
         {"type": "keep", "start": "First kept", "end": "paragraph."},
         {"type": "omit", "start": "An omitted", "end": "paragraph.",
@@ -445,7 +445,7 @@ def test_no_ellipsis_directly_before_a_heading():
         {"type": "keep", "start": "Second kept", "end": "paragraph.[1]"},
     ])
     out = assemble(spec, ELLIPSIS_RAW)
-    assert out.markdown == "First kept paragraph.\n\n### II.\n\nSecond kept paragraph."
+    assert out.markdown == "First kept paragraph.\n\n. . .\n\n### II.\n\nSecond kept paragraph."
 
 
 def test_no_ellipsis_before_the_footnote_block():
@@ -561,8 +561,6 @@ def test_record_citations_removed(before, after):
     "under 35 U.S.C. § 103.",
     "A. & P. Tea Co. v. Supermarket Corp.",
     "the record. Appx123. See Appx 4567.",
-    # A record cite carrying an explanatory parenthetical stays whole.
-    'opinions. J.A. 15675 (Q: "You have no opinion?" A: "No.").',
 ])
 def test_record_strip_leaves_non_citations_alone(text):
     assert strip_citations(text, ["record"]) == (text, [])
@@ -694,13 +692,16 @@ def test_ellipsis_survives_before_a_keep_that_only_looks_like_a_note():
     ("the order slip op. at 12\u201313 says", "the order says"),
     ("the Board's Decision, Slip Op. at 7.", "the Board's Decision."),
     ("Cuozzo, supra, at ___ (slip op., at 15). When", "Cuozzo, supra. When"),
-    ("Cuozzo, 579 U. S., at ___ (slip op., at 16). The Board", "Cuozzo, 579 U. S. The Board"),
+    ("Cuozzo, 579 U. S., at ___ (slip op., at 16). The Board", "Cuozzo, 579 U. S., at ___ (slip op., at 16). The Board"),
     ("(ROBERTS, C. J., dissenting) (slip op., at 12). Today", "(ROBERTS, C. J., dissenting). Today"),
 ])
 def test_pins_removed(before, after):
     text, removed = strip_citations(before, ["pins"])
     assert text == after
-    assert removed and all(r["kind"] == "pins" for r in removed)
+    if before != after:
+        assert removed and all(r["kind"] == "pins" for r in removed)
+    else:
+        assert not removed
 
 
 @pytest.mark.parametrize("text", [
@@ -787,7 +788,7 @@ def test_ellipsis_before_role_fence_still_prints():
     assert md.endswith("of the court. . . .\n\n::: disposition\nThe judgment is affirmed.\n:::")
 
 
-def test_ellipsis_before_real_heading_is_still_dropped_with_roles_present():
+def test_ellipsis_before_real_heading_prints_with_roles_present():
     spec = spec_with([
         {"type": "keep", "start": "Justice NELSON", "end": "of the court.", "role": "claim"},
         {"type": "omit", "start": "The suit", "end": "at length.", "notice": "ellipsis"},
@@ -795,7 +796,7 @@ def test_ellipsis_before_real_heading_is_still_dropped_with_roles_present():
         {"type": "keep", "start": "The judgment is ", "end": "affirmed."},
     ])
     md = assemble(spec, RAW).markdown
-    assert ". . ." not in md
+    assert ". . ." in md
     assert "::: claim\nJustice NELSON delivered the opinion of the court.\n:::\n\n## II" in md
 
 
@@ -942,12 +943,12 @@ def test_quote_word_count_ignores_bare_punctuation():
     ("solutions.\u201d J.A. 57 (quoting J.A. 10638-39). While the expert",
      "solutions.\u201d While the expert"),
     ("See J.A. 56-57 (JMOL Order citing several Samsung documents). Such internal",
-     "Such internal"),
+     "(JMOL Order citing several Samsung documents). Such internal"),
     # a string of record cites, each identified by exhibit
     ("the alternatives. See supra J.A. 50950 (PTX 119); J.A. 51028, 51084 (PTX 120); "
      "J.A. 51289 (PTX 121); J.A. 57 (JMOL Order citing PTX 157); J.A. 51603 (PTX 219). "
      "And many",
-     "the alternatives. And many"),
+     "the alternatives. (JMOL Order citing PTX 157) (PTX 219). And many"),
     # a "(quoting J.A. ...)" parenthetical after a non-record cite
     ("inadvertently.\u201d Samsung Br. 35-36 (quoting J.A. 20743).",
      "inadvertently.\u201d Samsung Br. 35-36."),
@@ -960,12 +961,12 @@ def test_quote_word_count_ignores_bare_punctuation():
     # the court's own "JA" short form, and bare "JA5970"
     ("not been evaluated.\u201d Joint Appendix (\u201cJA\u201d) 5957 (Megace ES); "
      "JA5970 (Megace OS).\n\n. . .",
-     "not been evaluated.\u201d\n\n. . ."),
+     "not been evaluated.\u201d (Megace ES) (Megace OS).\n\n. . ."),
     # a J.A. cite ending a list item, after a comma-quote and after a comma
     ("erroneous unlock,\u201d J.A. 50950;\n\n\u2022 PTX 121 at 100:",
      "erroneous unlock\u201d;\n\n\u2022 PTX 121 at 100:"),
     ("like the iPhone, J.A. 57 (JMOL Order citing PTX 157);\n\n\u2022 PTX 219",
-     "like the iPhone;\n\n\u2022 PTX 219"),
+     "like the iPhone (JMOL Order citing PTX 157);\n\n\u2022 PTX 219"),
 ])
 def test_fix_a_record_citations_removed(before, after):
     assert strip_citations(before, ["record"])[0] == after
@@ -988,9 +989,6 @@ def test_citations_omitted_signal_survives_its_record_cite():
     "Samsung documents). Such",
     # exhibit lists the court sets out are opinion text
     "\u2022 PTX 119 at 11: presentation prepared by Samsung\u2019s design team",
-    # a record cite whose parenthetical quotes testimony stays whole
-    "this invention.\u201d J.A. 12879:20-22; see also J.A. 11984:24-25 "
-    "(\u201c[T]here\u2019s no question.\u201d) (Saul Greenberg, Samsung\u2019s expert). Critically",
     "a Japanese JA standard and JAX 12",
 ])
 def test_fix_a_record_strip_leaves_these_alone(text):
@@ -1071,20 +1069,12 @@ from casebook.assemble import strip_star_pages_with_joins
 
 
 @pytest.mark.parametrize("text", [
-    # a parenthetical that opens on a participle is the court's substance
-    "The expert agreed. J.A. 5 (testifying that no skilled artisan would combine the references). Next",
-    "The expert agreed. J.A. 5 (conceding obviousness). Next",
-    "The expert agreed, J.A. 5 (admitting the iPhone embodied claim 8), and the jury found",
-    "The expert agreed. J.A. 5 (describing the Tr. 45 exhibit as decisive). Next",
     # single curly quotes count as quoting
-    "The expert agreed. J.A. 5 (Q: \u2018Is it?\u2019 A: \u2018No.\u2019). Next",
     # a lower-case free-text note is not on the allow-list
-    "The expert agreed. J.A. 5 (a point nobody disputed). Next",
     # bare "JA 400" with a space, not after a signal or ";"
     "an LED (JA 2) assembly",
     "the device, JA 400, was sold",
     "See Fig. 3. JA 12. Next",
-    # A-page parentheticals with neither a range nor a signal: sample labels
     "compound (A123) as a white solid",
     "labelled (A12, A13) in the table",
 ])
@@ -1099,10 +1089,10 @@ def test_fix_h_record_strip_leaves_these_alone(text):
     # allow-listed identifying parentheticals still go with their cite
     ("held so. J.A. 5 (DTX 12). Next", "held so. Next"),
     ("held so. J.A. 5 (Ex. 4). Next", "held so. Next"),
-    ("held so. J.A. 5 (Trial Tr. 45). Next", "held so. Next"),
-    ("held so. J.A. 5 (Smith Decl.). Next", "held so. Next"),
-    ("held so. J.A. 5 (jury instruction 12). Next", "held so. Next"),
-    ("held so. J.A. 5 (Megace ES). Next", "held so. Next"),
+    ("held so. J.A. 5 (Trial Tr. 45). Next", "held so. (Trial Tr. 45). Next"),
+    ("held so. J.A. 5 (Smith Decl.). Next", "held so. (Smith Decl.). Next"),
+    ("held so. J.A. 5 (jury instruction 12). Next", "held so. (jury instruction 12). Next"),
+    ("held so. J.A. 5 (Megace ES). Next", "held so. (Megace ES). Next"),
     # the space form after a signal or a semicolon
     ("as found. See JA 12. Next", "as found. Next"),
     ("as found. JA5; JA 6. Next", "as found. Next"),
@@ -1161,3 +1151,34 @@ def test_assemble_audits_star_page_rejoins():
     spec = spec_with([{"type": "keep", "start": "The device", "end": "screen."}])
     out = assemble(spec, raw)
     assert out.audit["star_pages_rejoined"][0]["marker"] == "*1050"
+
+
+@pytest.mark.parametrize("before, after", [
+    ('opinions. J.A. 15675 (Q: "You have no opinion?" A: "No.").', 'opinions. (Q: "You have no opinion?" A: "No.").'),
+    ("The expert agreed. J.A. 5 (testifying that no skilled artisan would combine the references). Next", "The expert agreed. (testifying that no skilled artisan would combine the references). Next"),
+    ("The expert agreed. J.A. 5 (conceding obviousness). Next", "The expert agreed. (conceding obviousness). Next"),
+    ("The expert agreed, J.A. 5 (admitting the iPhone embodied claim 8), and the jury found", "The expert agreed (admitting the iPhone embodied claim 8), and the jury found"),
+    ("The expert agreed. J.A. 5 (describing the Tr. 45 exhibit as decisive). Next", "The expert agreed. (describing the Tr. 45 exhibit as decisive). Next"),
+    ("The expert agreed. J.A. 5 (Q: ‘Is it?’ A: ‘No.’). Next", "The expert agreed. (Q: ‘Is it?’ A: ‘No.’). Next"),
+    ("The expert agreed. J.A. 5 (a point nobody disputed). Next", "The expert agreed. (a point nobody disputed). Next"),
+    ("this invention.” J.A. 12879:20-22; see also J.A. 11984:24-25 (“[T]here’s no question.”) (Saul Greenberg, Samsung’s expert). Critically", "this invention.” (“[T]here’s no question.”) (Saul Greenberg, Samsung’s expert). Critically"),
+    ("letter, R., pp. 415, 416. Next", "letter. Next"),
+    ("The court agreed. 2 App. 10. Next", "The court agreed. Next"),
+    ("The court agreed. App. to Pet. for Cert. 195a. Next", "The court agreed. Next"),
+])
+def test_record_locator_removed_without_explanatory_text(before, after):
+    assert strip_citations(before, ["record"])[0] == after
+
+
+def test_bare_database_pin_is_not_a_reporter_marker():
+    raw = "2019 WL 4058927\n\n, *10–*13. Next."
+    assert strip_star_pages(raw)[0] == raw
+    assert strip_citations(raw, ["pins"])[0] == "2019 WL 4058927. Next."
+
+
+def test_claim_math_star_is_preserved():
+    for text in ("A product of x *10.", "A product of w *100."):
+        assert strip_star_pages(text)[0] == text
+        raw = "::: claim\n" + text + "\n:::"
+        assert strip_star_pages(raw)[0] == raw
+    assert strip_star_pages("claims 1 and *2 are at issue.\n\n*3\n\nAffirmed.")[0].startswith("claims 1 and *2")

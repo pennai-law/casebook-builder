@@ -12,10 +12,30 @@ without calling any of these passes.
 from __future__ import annotations
 
 import re
+import hashlib
+import json
+from collections import defaultdict
 from typing import NamedTuple
 
 from casebook.italics import italicize_citations
 from casebook.specs import validate_spec
+
+class RemovalLog(list):
+    """Public audit entries plus exact sequential edit batches for replay."""
+
+    def __init__(self):
+        super().__init__()
+        self.batches: list[dict] = []
+
+    def begin(self, stage: str) -> None:
+        self.batches.append({"stage": stage, "edits": []})
+
+    def edit(self, text: str, start: int, end: int, replacement: str = "") -> None:
+        self.batches[-1]["edits"].append({"start": start, "end": end,
+                                           "old": text[start:end], "new": replacement,
+                                           "before": text[max(0, start - 120):start],
+                                           "after": text[end:end + 120]})
+
 
 ELLIPSIS = ". . ."
 DELETION_NOTICE = "[Justice {author}'s {kind} opinion is omitted.]"
@@ -177,7 +197,8 @@ _STAR_PAGE_RE = re.compile(
 # Westlaw pin cites -- "at *14", "at *11, *13-14" -- cite a page of a
 # database copy and must survive. Every star inside such a run is protected.
 _WESTLAW_PIN_RE = re.compile(
-    r"\bat \*{1,2}\d+(?:[-\u2013]\d+)?(?:,\s*\*{1,2}\d+(?:[-\u2013]\d+)?)*"
+    r"(?:\bat |\b(?:WL|LEXIS)\s+\d+\s*,\s*)\*{1,2}\d+(?:[-\u2013]\*?\d+)?"
+    r"(?:,\s*\*{1,2}\d+(?:[-\u2013]\*?\d+)?)*"
 )
 
 # Characters after which a star page sits at the start of a phrase, so the
@@ -266,12 +287,19 @@ def _is_star_page(markdown: str, start: int, end: int, numbers: list[int]) -> bo
     marker alone on its line, or with two or more digits, needs no
     corroboration."""
     token = markdown[start:end].lstrip("*")
-    if len(token) > 1:
-        return True
     line_start = markdown.rfind("\n", 0, start) + 1
     line_end = markdown.find("\n", end)
     line = markdown[line_start : len(markdown) if line_end == -1 else line_end]
     if _STANDALONE_STAR_RE.fullmatch(line):
+        return True
+    # A numerical expression and a list of numbered claims cannot acquire
+    # pagination status simply because another page marker occurs nearby.
+    prior = markdown[line_start:start].rstrip()
+    if re.search(r"\bclaims?\s+\d+(?:\s*[,–-]\s*\d+)*\s*(?:,?\s*(?:and|or))?$", prior, re.I):
+        return False
+    if re.search(r"(?:\b[A-Za-z]|[=+×÷*/]|\b\d+(?:\.\d+)?|\b(?:length|width|height|product|factor|ratio|value|frequency))$", prior, re.I):
+        return False
+    if len(token) > 1:
         return True
     n = int(token)
     return sum(1 for m in numbers if abs(m - n) <= 15) > 1
@@ -290,7 +318,8 @@ def strip_star_pages_with_joins(
     ]
     numbers = [int(re.sub(r"\D", "", m.group(0))) for m in candidates]
     out: list[str] = []
-    removed: list[str] = []
+    removed = RemovalLog()
+    removed.begin("star")
     joins: list[dict] = []
     last = 0
     for match in candidates:
@@ -301,6 +330,14 @@ def strip_star_pages_with_joins(
             continue
         if not _is_star_page(markdown, start, end, numbers):
             continue
+        if any(a <= start < b for a, b in claims):
+            line_start = markdown.rfind("\n", 0, start) + 1
+            line_end = markdown.find("\n", end)
+            line = markdown[line_start:line_end if line_end != -1 else len(markdown)]
+            # A standalone reporter token in a claim remains ordinary
+            # pagination. Inline claim tokens can instead be mathematics.
+            if not _STANDALONE_STAR_RE.fullmatch(line):
+                continue
         before = markdown[start - 1] if start > 0 else "\n"
         after = markdown[end] if end < len(markdown) else "\n"
         if before == "\n" and after == "\n":
@@ -325,6 +362,7 @@ def strip_star_pages_with_joins(
                 and _star_page_split_sentence(markdown[:left], markdown[right:])
             ):
                 out.append(markdown[last:left] + " ")
+                removed.edit(markdown, left, right, " ")
                 removed.extend(chain)
                 joins.append({
                     "marker": chain[0] if len(chain) == 1 else " ".join(chain),
@@ -336,6 +374,7 @@ def strip_star_pages_with_joins(
             if len(chain) > 1:
                 # Not a join: the whole run goes, leaving one paragraph break.
                 out.append(markdown[last:left] + "\n\n")
+                removed.edit(markdown, left, right, "\n\n")
                 removed.extend(chain)
                 last = right
                 continue
@@ -352,6 +391,7 @@ def strip_star_pages_with_joins(
         elif before in " \t":
             start = max(start - 1, last)
         out.append(markdown[last:start])
+        removed.edit(markdown, start, end)
         removed.append(match.group(0))
         last = end
     out.append(markdown[last:])
@@ -431,7 +471,7 @@ def strip_orphan_footnote_markers(
     for match in _FN_MARKER_RE.finditer(markdown):
         start, end = match.span()
         label = match.group(1)
-        if start in definition_starts or label in defined or label not in source_labels:
+        if start in definition_starts or label in defined or label not in source_labels or not _source_reference(markdown, match):
             continue
         before = markdown[start - 1] if start > 0 else "\n"
         after = markdown[end] if end < len(markdown) else "\n"
@@ -445,6 +485,114 @@ def strip_orphan_footnote_markers(
     out.append(markdown[last:])
     return "".join(out), removed
 
+
+
+def _source_reference(text: str, match: re.Match) -> bool:
+    """Positive source context for an ordinary bracketed footnote reference.
+
+    CourtListener references are attached to the preceding word or closing
+    punctuation. A caret reference explicitly declares a note. A spaced
+    `[3]` before a noun is often a court alteration or claim quantity;
+    a decimal followed by `[n]` is often a treatise subdivision.
+    """
+    start, end = match.span()
+    if match.group(0).startswith("[^"):
+        return True
+    if not start or text[start - 1].isspace():
+        return False
+    if re.search(r"(?:\d+\.\d+|\bmc)$", text[max(0, start - 20):start], re.I):
+        return False
+    return True
+
+
+def source_footnote_plan(text: str, keeps: list[tuple[int, int]]) -> tuple[list[dict], list[str]]:
+    """Resolve bracketed references against source definition occurrences.
+
+    Raw opinions may collect majority and dissent footnotes at the end of
+    all opinions. Where numbers repeat, ordered references and definitions
+    must pair one-to-one before omitting either scope. A partial retained
+    label set with other multiplicities is ambiguous and cannot be trusted.
+    """
+    definitions: dict[str, list[int]] = defaultdict(list)
+    for match in _FN_DEFINITION_RE.finditer(text):
+        definitions[match.group(1)].append(match.start())
+    definition_starts = {p for positions in definitions.values() for p in positions}
+    references: dict[str, list[re.Match]] = defaultdict(list)
+    for match in _FN_MARKER_RE.finditer(text):
+        if (match.start() not in definition_starts and match.group(1) in definitions
+                and _source_reference(text, match)):
+            references[match.group(1)].append(match)
+
+    def kept(pos: int, end: int | None = None) -> bool:
+        return any(a <= pos < b and (end is None or end <= b) for a, b in keeps)
+
+    plan = []
+    issues = []
+    for label, refs in references.items():
+        defs = definitions[label]
+        selected = [kept(pos) for pos in defs]
+        if len(defs) == 1:
+            linked = [defs[0]] * len(refs)
+        elif len(defs) == len(refs):
+            linked = defs
+        elif not any(selected):
+            # All potential definitions are cut. The individual association
+            # is unknown but the removal decision is identical for all.
+            linked = [None] * len(refs)
+        else:
+            if any(kept(m.start(), m.end()) for m in refs):
+                issues.append(f"number [{label}] has {len(refs)} source references and {len(defs)} definitions with mixed retention; identify the opinion/footnote explicitly")
+            continue
+        for match, definition in zip(refs, linked):
+            if kept(match.start(), match.end()):
+                plan.append({"label": label, "start": match.start(), "end": match.end(),
+                             "definition": definition, "definitions": defs,
+                             "remove": definition is None or not kept(definition),
+                             "text": match.group(0)})
+    return sorted(plan, key=lambda e: e["start"]), issues
+
+
+def remove_source_footnotes(text: str, offset: int, plan: list[dict]) -> str:
+    """Remove only source-identified cut notes from a kept raw slice."""
+    out = []
+    last = 0
+    for entry in plan:
+        if not entry["remove"]:
+            continue
+        start, end = entry["start"] - offset, entry["end"] - offset
+        if not (0 <= start < end <= len(text)):
+            continue
+        before, after = text[start - 1:start], text[end:end + 1]
+        if before.isspace() and after in (" ", "\t"):
+            end += 1
+        elif before in (" ", "\t") and not after.isalnum():
+            start = max(start - 1, last)
+        out.append(text[last:start])
+        last = end
+    out.append(text[last:])
+    return "".join(out)
+
+
+def source_spans(spec: dict, working: str) -> list[dict]:
+    """Anchored ranges plus uncovered intervals, in source order."""
+    spans = []
+    cursor = 0
+    for index, block in enumerate(spec["blocks"]):
+        if block["type"] not in ("keep", "omit"):
+            continue
+        start = _find(working, block["start"], cursor, f'{block["type"]} start')
+        end = _find(working, block["end"], start, f'{block["type"]} end') + len(block["end"])
+        if cursor < start:
+            spans.append({"kind": "gap", "start": cursor, "end": start})
+        spans.append({"kind": block["type"], "start": start, "end": end, "block": index})
+        cursor = end
+    if cursor < len(working):
+        spans.append({"kind": "gap", "start": cursor, "end": len(working)})
+    return spans
+
+
+def text_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 # --- companion rule 25: optional citation stripping ------------------------
 #
@@ -491,8 +639,9 @@ _JA_PAGE = r"\d+(?::\d+)?(?:[-\u2013]\d+(?::\d+)?)?"
 _JA = (
     r"(?:J\.\s?A\.\s?|(?<![\w.])JA(?=\d)"
     r"|(?:(?<=[Ss]ee )|(?<=[Cc]f\. )|(?<=also )|(?<=; ))JA "
-    r"|Joint Appendix (?:\((?:\u201cJA\u201d|\"JA\")\) )?)"
-    + _JA_PAGE
+    r"|Joint Appendix (?:\((?:\u201cJ\.?A\.?\u201d|\"J\.?A\.?\")\) )?"
+    r"|(?<![\w.])(?:\d+ )?(?:Supp\. |Supplemental )?App\. (?:to Pet\. for Cert\. )?(?:at )?|R\., pp?\.\s+)"
+    + _JA_PAGE + r"a?"
     + r"(?: at \d+:" + _RANGE + r")?(?: at \u00b6{1,2} ?" + _RANGE + r")?"
     r"(?: ll?\. " + _RANGE + r")?"
     r"(?:, \d+(?::" + _RANGE + r"|[-\u2013]\d+)?(?= *[,;.)(]))*"
@@ -521,8 +670,6 @@ _DOC_NAME = (
 _ID_BODY = (
     rf"(?:quoting|citing) J\.\s?A\.\s?{_JA_PAGE}(?:[;,] (?:J\.\s?A\.\s?)?{_JA_PAGE})*"
     rf"|{_EXHIBIT}(?:(?: at [\d, -]+)?(?:[,;] {_EXHIBIT})*)"
-    rf"|(?![a-z]+ing\b){_NO_QUOTES}{{0,60}}(?<![\w.]){_DOC_NAME}(?![\w]){_NO_QUOTES}{{0,60}}"
-    r"|[A-Z][\w-]*(?: [A-Z0-9][\w-]*){0,3}"
 )
 _ID_PAREN = rf" \((?![^()]*{_ALTERATION})(?:{_ID_BODY})\)"
 _JA_ID = rf"{_JA}(?:{_ID_PAREN})*"
@@ -581,8 +728,26 @@ _RECORD_QUOTE_CLAUSE_RE = re.compile(
 # A J.A. clause set off by commas, "applications, J.A. 13036:13-20, and",
 # or ending a list item, "like the iPhone, J.A. 57 (JMOL Order);".
 _RECORD_CLAUSE_RE = re.compile(
-    rf", {_SIGNAL}{_chain(_JA_ID)}(?=,|;[ \t]*$)", re.MULTILINE
+    rf", {_SIGNAL}{_chain(_JA_ID)}(?=,(?! \d)|;[ \t]*$|\.(?:\s|$))", re.MULTILINE
 )
+
+# A record-only chain before a descriptive parenthetical: remove the record
+# locators, preserving the explanatory words, quotation, or product name.
+_RECORD_BEFORE_PAREN_RE = re.compile(
+    rf"{_SENTENCE_END} {_SIGNAL}{_chain(_JA_ID)}(?= \()"
+    rf"|(?m:^){_SIGNAL}{_chain(_JA_ID)} (?=\()"
+    rf"|(?<=,[\u201d\"]) {_SIGNAL}{_chain(_JA_ID)}(?= \()"
+    rf"|, {_SIGNAL}{_chain(_JA_ID)}(?= \()"
+    rf"|(?<=\)); {_SIGNAL}{_chain(_JA_ID)}(?= \()"
+)
+# Record-only prefix of a mixed citation sentence. The unrelated authority
+# after the semicolon stays. A record-only chain is handled first above.
+_RECORD_MIXED_HEAD_RE = re.compile(
+    rf"{_SENTENCE_END} {_SIGNAL}{_chain(_JA)};(?= [’'A-Za-z])"
+    rf"|(?m:^){_SIGNAL}{_chain(_JA)}; (?=[’'A-Za-z])"
+)
+_RECORD_MIXED_TAIL_RE = re.compile(rf"; {_SIGNAL}{_chain(_JA_ID)}(?=\.)(?!\.\s*\d)")
+_RECORD_HISTORICAL_RE = re.compile(rf", (?:Supplemental App\.|R\., pp?\.) {_JA_PAGE}(?:, {_JA_PAGE})*(?=\s*[.);,]| \()")
 
 
 # "Pins": Westlaw/LEXIS star pins and slip-opinion page cites. The case
@@ -592,7 +757,7 @@ _RECORD_CLAUSE_RE = re.compile(
 # "n. N" or "& n. N" attached; the comma or space before it goes too.
 # Reporter pages ("at 1195") and bare "n." references are never touched;
 # star pages are strip_star_pages's job.
-_STAR_PIN = r"\*\d+(?:[-\u2013]\d+)?(?![\d*\-\u2013])"
+_STAR_PIN = r"\*\d+(?:[-\u2013]\*?\d+)?(?![\d*\-\u2013])"
 _PIN_NOTE = r"(?: &)? nn?\. ?\d+(?:[-\u2013]\d+)?"
 _STAR_PIN_RE = re.compile(
     rf",? at {_STAR_PIN}(?:, {_STAR_PIN})*(?:{_PIN_NOTE})?"
@@ -601,6 +766,9 @@ _SLIP_PAGE = r"[Ss]lip [Oo]p\.,? at \d+(?:[-\u2013]\d+)?(?!\d)"
 # "at ___ (slip op., at 15)": the blank U.S. page and the parenthetical go
 # together, with the space before them.
 _SLIP_PAREN_RE = re.compile(rf"(?:,? at _{{2,}})? ?\({_SLIP_PAGE}\)")
+_BARE_DB_PIN_RE = re.compile(
+    rf"(?P<database>\b(?:WL|LEXIS)\s+\d+)(?P<pin>\s*,\s*{_STAR_PIN}(?:,\s*{_STAR_PIN})*(?:{_PIN_NOTE})?)"
+)
 _SLIP_RE = re.compile(rf",? {_SLIP_PAGE}")
 
 
@@ -612,13 +780,24 @@ def _remove_pins(pattern: re.Pattern, text: str, removed: list[dict]) -> str:
     last = 0
     for match in pattern.finditer(text):
         start, end = match.span()
+        if _citation_protected(text, start, end):
+            continue
+        if re.search(r"\b\d{1,4} (?:U\. ?S\.|F\. ?(?:2d|3d|4th))$", text[:start]):
+            continue  # this slip pin may be the only page identifier
         if text[start - 1 : start] == "." and text[end : end + 1] == ".":
             end += 1
+        removed.edit(text, start, end)
         removed.append({"kind": "pins", "text": match.group(0), "removed": text[start:end]})
         out.append(text[last:start])
         last = end
     out.append(text[last:])
     return "".join(out)
+
+
+def _citation_protected(text: str, start: int, end: int) -> bool:
+    line_start = text.rfind("\n", 0, start) + 1
+    return (text[line_start:line_start + 4] == "    "
+            or any(a < end and start < b for a, b in _claim_fence_spans(text)))
 
 
 def strip_citations(markdown: str, kinds) -> tuple[str, list[dict]]:
@@ -639,10 +818,14 @@ def strip_citations(markdown: str, kinds) -> tuple[str, list[dict]]:
     its cite; one that quotes something keeps the cite whole, and a
     "(citations omitted)"-type signal stays when its cite goes.
     """
-    removed: list[dict] = []
+    removed = RemovalLog()
 
     if "parallel" in kinds:
+        removed.begin("parallel")
         def _parallel(match: re.Match) -> str:
+            if _citation_protected(markdown, match.start(), match.end()):
+                return match.group(0)
+            removed.edit(markdown, match.start("parallel"), match.end("parallel"))
             removed.append({
                 "kind": "parallel",
                 "text": match.group("parallel").lstrip(" ,"),
@@ -653,11 +836,24 @@ def strip_citations(markdown: str, kinds) -> tuple[str, list[dict]]:
         markdown = _PARALLEL_RE.sub(_parallel, markdown)
 
     if "pins" in kinds:
+        removed.begin("pins")
+        def _database_pin(match: re.Match) -> str:
+            if _citation_protected(markdown, match.start(), match.end()):
+                return match.group(0)
+            removed.edit(markdown, match.start("pin"), match.end("pin"))
+            removed.append({"kind": "pins", "text": match.group("pin").strip(),
+                            "removed": match.group("pin")})
+            return match.group("database")
+        markdown = _BARE_DB_PIN_RE.sub(_database_pin, markdown)
         for pattern in (_SLIP_PAREN_RE, _SLIP_RE, _STAR_PIN_RE):
+            removed.begin("pins")
             markdown = _remove_pins(pattern, markdown, removed)
 
     if "record" in kinds:
         def _record(match: re.Match) -> str:
+            if _citation_protected(markdown, match.start(), match.end()):
+                return match.group(0)
+            removed.edit(markdown, match.start(), match.end())
             removed.append({
                 "kind": "record", "text": match.group(0).strip(" ,"),
                 "removed": match.group(0),
@@ -665,22 +861,43 @@ def strip_citations(markdown: str, kinds) -> tuple[str, list[dict]]:
             return ""
 
         def _comma_quote(match: re.Match) -> str:
+            if _citation_protected(markdown, match.start(), match.end()):
+                return match.group(0)
             quote, end = match.group("q"), match.group("end")
             replacement = "." + quote if end == "." else quote + end
+            removed.edit(markdown, match.start(), match.end(), replacement)
             removed.append({
                 "kind": "record", "text": match.group(0)[3:].rstrip(".;"),
                 "removed": match.group(0), "replacement": replacement,
             })
             return replacement
 
-        markdown = _RECORD_PAREN_RE.sub(_record, markdown)
-        markdown = _RECORD_BEFORE_SIGNAL_RE.sub(_record, markdown)
-        markdown = _RECORD_SENTENCE_RE.sub(_record, markdown)
-        markdown = _RECORD_COMMA_QUOTE_RE.sub(_comma_quote, markdown)
-        markdown = _RECORD_QUOTE_CLAUSE_RE.sub(_record, markdown)
-        markdown = _RECORD_CLAUSE_RE.sub(_record, markdown)
+        for pattern in (_RECORD_PAREN_RE, _RECORD_BEFORE_SIGNAL_RE, _RECORD_SENTENCE_RE,
+                        _RECORD_COMMA_QUOTE_RE, _RECORD_QUOTE_CLAUSE_RE, _RECORD_CLAUSE_RE,
+                        _RECORD_BEFORE_PAREN_RE, _RECORD_MIXED_HEAD_RE,
+                        _RECORD_MIXED_TAIL_RE, _RECORD_HISTORICAL_RE):
+            removed.begin("record")
+            rewrite = _comma_quote if pattern is _RECORD_COMMA_QUOTE_RE else _record
+            markdown = pattern.sub(rewrite, markdown)
 
     return markdown, removed
+
+
+def emphasis_edits(before: str, after: str) -> list[dict]:
+    """Exact offsets of added emphasis, or an empty ledger on wrong output.
+
+    Verify independently replays these insertions, including whitespace.
+    """
+    edits = []
+    cursor = 0
+    for char in after:
+        if cursor < len(before) and before[cursor] == char:
+            cursor += 1
+        elif char == "*":
+            edits.append({"start": cursor, "end": cursor, "old": "", "new": "*"})
+        else:
+            return []
+    return edits if cursor == len(before) else []
 
 
 class AnchorError(ValueError):
@@ -759,8 +976,10 @@ def _apply_fixes(raw: str, fixes: dict) -> tuple[str, list[dict]]:
                 f"fix source string {source!r} occurs {count} times in raw "
                 f"text; {detail}"
             )
+        offsets = [match.start() for match in re.finditer(re.escape(source), raw)]
         raw = raw.replace(source, replacement)
-        applied.append({"source": source, "replacement": replacement, "count": count})
+        applied.append({"source": source, "replacement": replacement, "count": count,
+                        "offsets": offsets})
     return raw, applied
 
 
@@ -847,11 +1066,20 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
     raw_chars = len(raw)
     working, fixes_applied = _apply_fixes(raw, spec.get("fixes", {}))
     source_labels = source_footnote_labels(working)
+    spans = source_spans(spec, working)
+    footnote_plan, note_problems = source_footnote_plan(
+        working, [(e["start"], e["end"]) for e in spans if e["kind"] == "keep"])
 
     pieces: list[str] = []
     joins: list[str] = []  # joins[i] is the join before pieces[i + 1]: "para" or "inline"
     audit = {
         "raw_chars": raw_chars,
+        "raw_sha256": text_hash(raw),
+        "spec_sha256": text_hash(json.dumps(spec, sort_keys=True, ensure_ascii=False)),
+        "fixed_sha256": text_hash(working),
+        "spans": spans,
+        "footnote_plan": footnote_plan,
+        "footnote_problems": note_problems,
         "kept_chars": 0,
         "retention": 0.0,
         "inserts": [],
@@ -902,9 +1130,9 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
             pending_ellipsis = False
 
     def drop_ellipsis() -> None:
-        # An omission marker never prints as the excerpt's last block,
-        # directly before a heading, or before the footnote block: there
-        # it marks nothing the reader can use.
+        # Trailing omissions and omissions immediately before endnotes have
+        # no further opinion body text to delimit. Internal topic headings
+        # preserve a declared ellipsis.
         nonlocal pending_ellipsis
         pending_ellipsis = False
 
@@ -921,6 +1149,7 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
             flush_ellipsis(join)
             role = block.get("role")
             kept.append(text)
+            text = remove_source_footnotes(text, start, footnote_plan)
             if role in ("quote", "claim"):
                 found = outer_quotation_marks(text)
                 marks = text[found[0]] + text[found[1]] if found else ""
@@ -1004,7 +1233,7 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
             gap_open = False
 
         elif kind == "heading":
-            drop_ellipsis()
+            flush_ellipsis("para")
             _append("#" * block["level"] + " " + block["text"], "para")
             last_real_end = cursor
             gap_open = False
@@ -1024,17 +1253,20 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
     markdown = _renumber_footnotes(markdown, renamed_footnotes)
     # Last: anchors, fixes and figures above all resolve against raw text,
     # star markers included.
+    audit["base_sha256"] = text_hash(markdown)
     (
         markdown, audit["star_pages_removed"], audit["star_pages_rejoined"]
     ) = strip_star_pages_with_joins(markdown)
-    markdown, audit["footnote_markers_removed"] = strip_orphan_footnote_markers(
-        markdown, {renamed_footnotes.get(label, label) for label in source_labels}
-    )
+    audit["edit_batches"] = list(getattr(audit["star_pages_removed"], "batches", []))
+    audit["footnote_markers_removed"] = [entry["text"] for entry in footnote_plan if entry["remove"]]
     markdown, audit["citations_removed"] = strip_citations(
         markdown, spec.get("strip_citations", [])
     )
+    audit["edit_batches"].extend(getattr(audit["citations_removed"], "batches", []))
     # After citation stripping, so a removed cite never leaves a stray pair.
+    before_italics = markdown
     markdown, italics = italicize_citations(markdown, spec)
+    audit["edit_batches"].append({"stage": "italic", "edits": emphasis_edits(before_italics, markdown)})
     audit["italicized"] = [e for e in italics if e["kind"] != "skipped"]
     audit["italics_skipped"] = [e for e in italics if e["kind"] == "skipped"]
 
@@ -1042,4 +1274,5 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
         audit["kept_chars"] / raw_chars if raw_chars else 0.0
     )
     audit["dropped_footnotes"] = sorted(dropped_footnotes)
+    audit["markdown_sha256"] = text_hash(markdown)
     return AssembleResult(markdown, audit)
