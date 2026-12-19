@@ -23,8 +23,9 @@ ROLE_FENCE_RE = re.compile(r"^:::(?: (?:claim|subdivision|disposition))?[ \t]*$"
 
 def wrap_role(text: str, role: str) -> str:
     """Fence a kept span for the typesetter: opening and closing fence on
-    their own lines, the span itself untouched between them."""
-    return f"::: {role}\n{text}\n:::"
+    their own lines, the span between them with surrounding blank lines
+    trimmed so a fence is never next to a blank line."""
+    return f"::: {role}\n{text.strip()}\n:::"
 
 
 _FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]\s]+)\]")

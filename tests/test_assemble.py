@@ -831,3 +831,28 @@ def test_specs_without_roles_assemble_byte_identically():
         {"type": "keep", "start": "The judgment", "end": "affirmed."},
     ])
     assert assemble(spec, RAW).markdown == GOLDEN_NO_ROLES
+
+
+def test_role_span_with_blank_lines_in_anchors_keeps_fences_tight():
+    raw = "Intro.\n\nClaim text.\n\nOutro.\n"
+    spec = spec_with([
+        {"type": "keep", "start": "Intro.", "end": "Intro."},
+        {"type": "keep", "start": "\n\nClaim", "end": "text.\n\n", "role": "claim"},
+        {"type": "keep", "start": "Outro.", "end": "Outro."},
+    ])
+    md = assemble(spec, raw).markdown
+    assert md == "Intro.\n\n::: claim\nClaim text.\n:::\n\nOutro."
+
+
+def test_figure_in_non_final_paragraph_of_role_span_sits_inside_fence():
+    raw = "Intro.\n\nFirst para of claim.\n\nSecond para of claim.\n\nOutro.\n"
+    spec = spec_with([
+        {"type": "keep", "start": "Intro.", "end": "Intro."},
+        {"type": "keep", "start": "First para", "end": "Second para of claim.", "role": "claim"},
+        {"type": "insert", "class": "figure", "after": "First para of claim.",
+         "src": "fig.png", "alt": "A figure"},
+        {"type": "keep", "start": "Outro.", "end": "Outro."},
+    ])
+    md = assemble(spec, raw).markdown
+    fig = md.index("![A figure]")
+    assert md.index("::: claim") < fig < md.index("Second para of claim.") < md.rindex("\n:::")

@@ -77,6 +77,11 @@ from the spec, and `casebook preview` shows them as `{++::: role++}` and
 `{++:::++}`. Specs without `role` assemble exactly as before. Other tools
 find fence lines with `casebook.assemble.ROLE_FENCE_RE`.
 
+A figure may sit inside a fence (anchored in a non-final paragraph of a
+multi-paragraph role span), so the converter must handle a figure line
+inside `::: ... :::`. `verify` warns when a role span begins or ends
+mid-line, and blank lines at the edges of a role span are trimmed.
+
 ## Figures
 
 A figure is a markdown image line on its own paragraph. Paths resolve from

@@ -831,3 +831,22 @@ def test_verify_case_flags_role_fences_that_differ_from_spec():
 def json_copy(x):
     import json
     return json.loads(json.dumps(x))
+
+
+def test_verify_warns_on_role_span_that_starts_or_ends_mid_line():
+    spec = base_spec([
+        {"type": "keep", "start": "Justice NELSON", "end": "delivered", "role": "claim"},
+        {"type": "keep", "start": " the opinion", "end": "court.[^1]"},
+        {"type": "keep", "start": "[^1]:", "end": "footnote body."},
+    ])
+    found = [f for f in verify_case(spec, RAW) if f.check == "role-span"]
+    assert len(found) == 1 and found[0].severity == "warning"
+
+
+def test_verify_does_not_warn_on_whole_line_role_span():
+    spec = base_spec([
+        {"type": "keep", "start": "Justice NELSON", "end": "of the court.[^1]", "role": "claim"},
+        {"type": "keep", "start": "The suit", "end": "doorknobs."},
+        {"type": "keep", "start": "[^1]:", "end": "footnote body."},
+    ])
+    assert not [f for f in verify_case(spec, RAW) if f.check == "role-span"]

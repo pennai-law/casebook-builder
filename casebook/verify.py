@@ -293,6 +293,7 @@ def verify_case(spec: dict, raw: str) -> list[Finding]:
     # 7. Lint (warnings only): back-references whose antecedent was cut
     #    (rule 22) and caption material kept before the judge line (rule 26).
     findings.extend(_lint_back_references(spec, raw))
+    findings.extend(_lint_role_spans(spec, raw))
     findings.extend(_lint_caption_before_judge(spec, result.markdown))
 
     return findings
@@ -424,6 +425,36 @@ def _looks_like_caption(paragraph: str) -> bool:
     letters = [c for c in paragraph if c.isalpha()]
     return len(letters) >= 10 and sum(c.isupper() for c in letters) / len(letters) > 0.6 \
         and " v. " in paragraph
+
+
+def _lint_role_spans(spec: dict, raw: str) -> list[Finding]:
+    """A role span is a whole-line unit: warn when one begins or ends
+    mid-line, since fencing it splits the surrounding paragraph."""
+    working, _ = _apply_fixes(raw, spec.get("fixes", {}))
+    findings = []
+    cursor = 0
+    for block in spec["blocks"]:
+        if block["type"] not in ("keep", "omit"):
+            continue
+        start = _find(working, block["start"], cursor, "keep start")
+        end = _find(working, block["end"], start, "keep end") + len(block["end"])
+        cursor = end
+        if block["type"] != "keep" or not block.get("role"):
+            continue
+        # Blank space inside the anchors is trimmed by the fence; judge the
+        # span by its first and last visible characters.
+        text = working[start:end]
+        lead = len(text) - len(text.lstrip())
+        trail = len(text) - len(text.rstrip())
+        s, e = start + lead, end - trail
+        if (s > 0 and working[s - 1] != "\n") or (e < len(working) and working[e] != "\n"):
+            findings.append(Finding(
+                "role-span", "warning",
+                f"{spec['id']}: role {block['role']!r} span {text.strip()[:60]!r} "
+                f"does not begin and end on a line boundary; fencing it will "
+                f"split the surrounding paragraph",
+            ))
+    return findings
 
 
 def _lint_caption_before_judge(spec: dict, markdown: str) -> list[Finding]:
