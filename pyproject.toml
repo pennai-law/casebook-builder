@@ -9,7 +9,7 @@ dependencies = ["requests", "jsonschema", "pyyaml", "reportlab", "pymupdf"]
 casebook = "casebook.cli:main"
 
 [tool.setuptools]
-packages = ["casebook"]
+packages = ["casebook", "casebook.typst"]
 
 # Without these a built wheel ships a broken engine: validate_spec dies on
 # its first call (no schemas) and register_fonts raises (no fonts). Tests
