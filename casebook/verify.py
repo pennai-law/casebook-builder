@@ -16,8 +16,6 @@ from casebook.assemble import (
     ROLE_FENCE_RE,
     _apply_fixes,
     AssembleResult,
-    remove_source_footnotes,
-    source_footnote_plan,
     text_hash,
     _crosses_paragraph,
     _find,
@@ -276,10 +274,11 @@ def _expected_markdown(spec: dict, raw: str, *, transform: bool = True) -> str:
 
     Mirrors assemble()'s block walk, but is a separate implementation so the
     provenance check does not trust assemble's own bookkeeping (its audit
-    dict) -- only the spec and the raw text it was given. Anchor resolution
-    reuses `_find` (a shared primitive); the rest of the walk -- cursor
-    advance, ellipsis flushing, insert/heading formatting, footnote
-    renumbering -- is re-derived here rather than delegated to assemble().
+    dict). It resolves declared fixes, source intervals, source note
+    identities, ordered joins and figures independently. With transform=False
+    it yields the pre-formatting text for validation and exact ledger replay.
+    With transform=True it also makes a comparison using the formatting
+    helpers, a supplemental deterministic check.
     """
     working, _ = _independent_fixes(raw, spec.get("fixes", {}))
     source_labels = source_footnote_labels(working)

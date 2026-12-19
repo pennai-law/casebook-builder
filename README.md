@@ -133,83 +133,74 @@ Words are counted between a matched opening and closing double quotation
 mark (curly or straight); single quotes never open a quotation. A paragraph
 whose marks do not pair cleanly is skipped.
 
-## Text removal and the raw trace
+## Source coverage and reproducible assembly
 
-Assembly removes some source text after the block walk, and logs every
-removal in the case's audit (`<unit>.audit.json`):
+The build verifies the exact `AssembleResult` that it renders. Callers of
+`verify_case(spec, raw)` may still request standalone verification. Callers
+that already assembled the text pass `candidate=result`.
 
-- **Star pages** (companion rule 20, always on): `star_pages_removed`. A
-  one-digit marker inside a line ("claims 1 and *2 are") counts only when
-  another marker within 15 pages corroborates it. A marker alone on its line
-  that interrupted a sentence (no terminal punctuation before it, and either
-  a lower-case next line or a comma or function word before it; never inside
-  a claim fence) rejoins the sentence: `star_pages_rejoined` records both
-  edges, and `verify` lists every join as a `star-join` warning, since a join
-  can also glue the halves of a split word.
-- **Cut footnote markers** (rule 20): `footnote_markers_removed`.
-- **Citations** (rule 25, opt-in per spec with `"strip_citations"`:
-  `parallel`, `record`, `pins`): `citations_removed`, each with the exact
-  substring removed and any replacement. A record cite's parenthetical goes
-  with it only when it is on an allow-list (exhibit tokens, document names,
-  a short product name, "quoting/citing J.A. ..."); one that opens on a
-  participle or quotes anything keeps the whole cite. "(citations
-  omitted)"-type signals stay when their cite goes. **Known gap:** a mixed
-  string cite ("See Smith v. Jones, 1 F.3d 2; J.A. 5.") is left whole.
-- **Quotation marks** lifted from `quote` and `claim` spans, and italics
-  (`italicized`).
+Each case audit contains:
 
-`verify` checks these removals without calling the code that made them.
+- SHA-256 digests of raw source, spec, fixed source, pre-formatting Markdown
+  and final candidate Markdown.
+- Declared corrections and each exact matched offset in the sequentially
+  corrected input. The verifier independently applies the declared fixes
+  to the unchanged raw source and compares the result.
+- Ordered `spans`, with explicit keeps, omissions and gaps accounting for
+  the entire fixed source. A non-whitespace internal gap is an error;
+  uncovered source before or after the excerpt is a review warning. Silent
+  omissions must satisfy their stated class. For example, provider paragraph
+  numbers must occupy a source line, a reporter page must have the marker
+  form, and a `footnote-reference` must have a corresponding source number.
+  A real internal omission retains its marker across a heading.
+- `footnote_plan`: kept reference offsets, matching source definition
+  occurrences and whether the definition was retained. Repeated numbers
+  require compatible source occurrence order or a determination that all
+  potential definitions were cut. Ambiguous partial retention fails review.
+- Ordered `edit_batches`: exact old/new text and offsets relative to each
+  batch's input. Star pagination, citation removal and italics are replayed
+  against independently reconstructed Markdown. Overlapping edits, incorrect
+  source slices, invalid removal grammar, undeclared citation transforms and
+  an exact candidate/replay mismatch are errors.
 
-1. **Each audit entry is checked against its class** (`invalid-removal`,
-   an error). A star page must look like `*1050` or `**12`; a footnote
-   marker like `[3]`, `[^3]` or `[*]`; lifted marks must be at most two
-   quotation-mark characters. A citation removal is screened positively:
-   its exact removed text must tokenize completely into citation grammar
-   (`_CITE_TOKENS` in `verify.py`), with nothing left over. The grammar
-   holds record anchors (J.A., JA, Joint Appendix ("JA"), PTX/DTX/JTX,
-   Ex., A-pages, with page, page:line and range numbers, and "at ¶ N");
-   S.Ct., L.Ed. and USPQ reporter cites; star and slip-opinion pins; the
-   signals see, see also, cf., e.g., accord and supra; commas,
-   semicolons and periods; a number only where it continues a cite
-   ("J.A. 40872, 40874"); a leading comma-quote only when the entry
-   records a replacement; and parentheticals only in the shapes the
-   corpus has ("(quoting J.A. N)", "(citing J.A. N)", "(PTX N)",
-   "(JMOL Order citing PTX N)", "(JMOL Order citing several Samsung
-   documents)", "(Megace ES)" / "(Megace OS)", "(slip op. at N)"). A
-   period inside the removed text must be followed by another cite or
-   signal, or end the text. At least one anchor, reporter cite or pin
-   must be present, and a replacement may only be punctuation taken from
-   the removed text. An entry that fails earns no allowance below.
+### Automatic formatting and source alterations
 
-   This screens what each removal *is*, not whether the stripper should
-   have taken it: a genuine J.A. cite removed from a place the spec meant
-   to keep passes. It is also deliberately narrow. A new record
-   parenthetical that assembly strips (say, a different product name)
-   will fail verify until its exact shape is added to `_CITE_TOKENS`;
-   that is the intended way to widen it.
-2. **The raw trace** (`unlogged-change`, an error) diffs the raw text of
-   every kept span, after declared fixes, against the assembled case token
-   by token. Every deleted token must be covered by a valid audit entry,
-   and every added token by an insert, heading, notice, an ellipsis that
-   was actually printed, a role fence, a figure line, a citation's
-   replacement, or the `*` of a logged italic span.
+- **Rule 20.** Standalone reporter-page markers are removed. Inline claim
+  stars and common numerical syntax are protected; genuine ambiguous
+  reporter breaks can be handled by a narrowly scoped declared correction
+  after review. Each rejoined sentence generates a `star-join` warning.
+  Cut footnotes are identified by source occurrence rather than global
+  numerical label. A spaced bracketed number is preserved as possible court
+  wording unless explicitly identified as a note.
+- **Rule 25.** `strip_citations` enables `parallel`, `record`, and `pins`.
+  The stripper removes redundant reporter locators and pure record locators
+  only, preserving quotations, document/product descriptions and other
+  nonlocator parentheticals. A missing official reporter page may require
+  keeping a database or slip locator. Claim fences are protected. The
+  `citation-policy` lint identifies remaining candidate locators for review.
+- **Rules 21–27.** Role-block and quotation checks remain in place. A table
+  reconstructed from an opinion uses an explicit `source-table` insert with
+  a corresponding source omission and adjacent bracketed editorial disclosure.
+  The `deletion-notice` insert class requires an actual bracketed notice.
 
-What the trace does not guarantee:
+The independent lexical checks and exact replay supplement the original
+count-based token trace (`unlogged-change`). Exact replay now detects
+unlogged changes to whitespace and duplicate occurrences which the count
+trace by itself could miss. Source classification still requires editorial
+judgment: context and grammar can identify obvious markers, but only reading
+the source establishes whether every cut, restoration, join, and typography
+choice is correct and preserves the holding. The raw-source digest identifies
+which supplied text was checked; it does not authenticate the source with the
+court or reporter.
 
-- **It accounts by count, not position.** A log entry whose tokens were
-  not actually removed can cover the same tokens removed elsewhere: if
-  `J.A. 5` is logged but left in place and a prose `5` is deleted instead,
-  the counts balance.
-- **Whitespace is not a token.** A paragraph merge or split, or a changed
-  line break, passes the trace; star-page joins are listed separately as
-  `star-join` warnings.
-
-The italics stage also checks itself: with its stars removed, its output
-must equal its input.
+`casebook preview` strikes omitted and otherwise unselected source ranges,
+marks additions and source-identified cut notes, and lists declared corrections
+and exact automatic changes with surrounding context. The preview and audit
+are intended for editor signoff as well as machine checks.
 
 Findings print as `[error]`, `[warning]` or `[info]`. Info findings (each
-applied `fixes` rewrite) print as one count line per check; the audit JSON
-lists them. Typst's own compile warnings appear as `typst-warning`.
+applied `fixes` rewrite) print as one count line per check. Typst's compile
+warnings appear as `typst-warning`.
 
 ## Figures
 

@@ -6,7 +6,7 @@ After the walk, logged passes remove star pages, cut footnote markers,
 opted-in citations and lifted quotation marks, and add italics. Each
 removal is recorded in the audit, and verify's raw trace
 (`_lint_unlogged_changes`) checks the output against the raw kept text
-without calling any of these passes.
+using source intervals and exact transformation ledgers.
 """
 
 from __future__ import annotations
@@ -598,8 +598,8 @@ def text_hash(text: str) -> str:
 #
 # A spec opts in with "strip_citations": ["parallel", "record"]. Both kinds
 # are deliberately narrow: a pattern that matches only part of a citation
-# never fires, so the worst miss is a citation left in, never a sentence
-# left broken. Every removal is listed in the audit.
+# needs an unambiguous locator boundary. Each removal is recorded with
+# its exact position for verification and source review.
 
 _RANGE = r"\d+(?:[-\u2013]\d+)?"
 # A pin cite after a reporter page: ", 418" or ", 580-81", only when what
@@ -646,27 +646,11 @@ _JA = (
     r"(?: ll?\. " + _RANGE + r")?"
     r"(?:, \d+(?::" + _RANGE + r"|[-\u2013]\d+)?(?= *[,;.)(]))*"
 )
-# A parenthetical that only identifies the record document belongs to the
-# J.A. cite before it and goes with it. It must be on the allow-list:
-#   - exhibit tokens: "(PTX 119)", "(DTX 12)", "(Ex. 4)";
-#   - a document name: "(JMOL Order citing PTX 157)", "(Trial Tr. 45)",
-#     "(Smith Decl.)", "(jury instruction 12)" -- Order, Op., Opinion,
-#     Decision, Br., Tr., Dep., Decl., instruction, verdict form;
-#   - a short capitalised product name: "(Megace ES)";
-#   - "quoting" or "citing" plus a record cite: "(quoting J.A. 10638-39)".
-# Anything else -- above all a parenthetical that opens on a participle
-# ("testifying that ...", "conceding obviousness") or quotes anything,
-# single quotes included -- is the court's substance and keeps the whole
-# cite in place. So does a quotation-alteration signal such as "(citations
-# omitted)" or "(cleaned up)", which is about the quoted passage, not the
-# cite: the cite goes and the signal stays.
+# Parentheticals containing only record locators may go with the cite.
+# Preserve document names, product labels, testimony, alteration signals,
+# and other substantive parentheticals; strip only the record number.
 _ALTERATION = r"\b(?:omitted|added|original|supplied|cleaned up|ours|removed)\b"
-_NO_QUOTES = "[^()\u201c\u201d\"\u2018\u2019]"
 _EXHIBIT = r"(?:PTX|DTX|JTX|PX|DX|Exs?\.) ?[A-Z]?\d+[\w.-]*"
-_DOC_NAME = (
-    r"(?:Order|Op\.|Opinion|Decision|Br\.|Tr\.|Dep\.|Decl\.|[Ii]nstructions?"
-    r"|[Vv]erdict [Ff]orm)"
-)
 _ID_BODY = (
     rf"(?:quoting|citing) J\.\s?A\.\s?{_JA_PAGE}(?:[;,] (?:J\.\s?A\.\s?)?{_JA_PAGE})*"
     rf"|{_EXHIBIT}(?:(?: at [\d, -]+)?(?:[,;] {_EXHIBIT})*)"
@@ -814,9 +798,9 @@ def strip_citations(markdown: str, kinds) -> tuple[str, list[dict]]:
     "550 U.S. 398 (2007)". Record stripping removes J.A. citation sentences,
     comma-set J.A. clauses (also after a comma-quote, whose sentence keeps
     its terminal punctuation), and parentheticals of J.A. or A-page cites. A
-    short parenthetical that only identifies the record document goes with
-    its cite; one that quotes something keeps the cite whole, and a
-    "(citations omitted)"-type signal stays when its cite goes.
+    parenthetical containing only record locators goes with its cite.
+    Substantive parentheticals and quotation-alteration signals survive
+    removal of their adjacent record number.
     """
     removed = RemovalLog()
 
