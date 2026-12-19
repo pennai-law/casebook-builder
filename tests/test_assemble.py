@@ -797,7 +797,7 @@ def test_ellipsis_before_real_heading_prints_with_roles_present():
     ])
     md = assemble(spec, RAW).markdown
     assert ". . ." in md
-    assert "::: claim\nJustice NELSON delivered the opinion of the court.\n:::\n\n## II" in md
+    assert "::: claim\nJustice NELSON delivered the opinion of the court.\n:::\n\n. . .\n\n## II" in md
 
 
 def test_role_fences_survive_the_stripping_stage():
