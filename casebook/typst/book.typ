@@ -29,6 +29,13 @@
                             size: 9pt, hyphenate: false, body)
 #let folio-text(n) = text(font: serif, weight: "bold", size: 11.5pt, str(n))
 
+// The first family in the current font list, lower-cased (needs context).
+#let first-face() = {
+  let f = text.font
+  let f = if type(f) == array { f.first() } else { f }
+  lower(if type(f) == dictionary { f.name } else { f })
+}
+
 #let opener-pages() = query(<cb-opener>).map(o => o.location().page())
 
 #let running-head() = context {
@@ -82,8 +89,12 @@
 
   // Em dash and Greek come from Libertinus Serif (Baskervville's dash is
   // too short; it has no Greek at all). Weight follows the surrounding
-  // text: 450 resolves to Libertinus Regular, bold to Libertinus Bold.
-  show "\u{2014}": set text(font: dash-face)
+  // text: 450 resolves to Libertinus Regular, bold to Libertinus Bold. The
+  // dash swap applies to serif text only: a dash in Cabin or Source Sans
+  // (running heads, captions, the draft line) keeps its own face.
+  show "\u{2014}": it => context {
+    if first-face() == lower(serif) { text(font: dash-face, it) } else { it }
+  }
   show regex("[\u{0370}-\u{03FF}]+"): set text(font: dash-face)
 
   // Superscripts use the face's sups glyphs where it has them; synthesized
@@ -93,6 +104,7 @@
   // Opinion footnotes: 8.5/10.5 under a 1 in rule. Marker and entry both
   // print the note's own numbering (the converter passes the court's
   // number, `numbering: n => "4"`), never the running footnote counter.
+  // The entry prints the number and a space, as the opinion numbers it.
   set footnote(numbering: "1")
   set footnote.entry(separator: line(length: 1in, stroke: 0.4pt),
                      clearance: 8pt, gap: 2pt, indent: 0pt)
@@ -102,7 +114,7 @@
     set text(size: 8.5pt)
     set par(leading: 10.5pt - 8.5pt, spacing: 10.5pt - 8.5pt,
             first-line-indent: (amount: indent, all: true))
-    par[#num.#h(0.4em)#it.note.body]
+    par[#num #it.note.body]
   }
 
   // Code spans print in the body face: Typst's embedded mono font is not

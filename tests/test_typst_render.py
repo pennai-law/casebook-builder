@@ -76,11 +76,14 @@ and so the patentees conclude as follows.
 
 @pytest.fixture(scope="module")
 def unit_pdf(tmp_path_factory):
-    tmp = tmp_path_factory.mktemp("unit")
+    # content tree (units/ and figures/ side by side) and an out dir
+    # outside it, as in a real build written to a scratch directory
+    tmp = tmp_path_factory.mktemp("content")
     _png(tmp / "figures" / "knob.png")
     content = tmp / "units"
     content.mkdir()
-    out = render_typst_pdf(unit_markdown(), tmp / "out" / "part04.pdf",
+    out_dir = tmp_path_factory.mktemp("out")
+    out = render_typst_pdf(unit_markdown(), out_dir / "part04.pdf",
                            title="Part 4 — Nonobviousness", version="v9",
                            base_dir=content)
     doc = pymupdf.open(out)
@@ -187,17 +190,32 @@ def test_fonts_embedded_no_fallback(unit_pdf):
     assert "NF-\u03baB" in text
 
 
-def test_greek_and_em_dash_set_in_libertinus(unit_pdf):
-    fonts = {}
-    for page in unit_pdf:
+def _dash_fonts(doc, ch):
+    """Fonts of the spans carrying `ch`, split by body and page foot."""
+    body, foot = set(), set()
+    for page in doc:
         for block in page.get_text("dict")["blocks"]:
             for line in block.get("lines", []):
                 for span in line["spans"]:
-                    for ch in ("\u03ba", "\u2014"):
-                        if ch in span["text"]:
-                            fonts.setdefault(ch, set()).add(span["font"])
-    assert fonts["\u03ba"] and all("Libertinus" in f for f in fonts["\u03ba"])
-    assert fonts["\u2014"] and all("Libertinus" in f for f in fonts["\u2014"])
+                    if ch in span["text"]:
+                        cy = (span["bbox"][1] + span["bbox"][3]) / 2
+                        (foot if cy > H - BOTTOM else body).add(span["font"])
+    return body, foot
+
+
+def test_greek_and_em_dash_set_in_libertinus(unit_pdf):
+    kappa, _ = _dash_fonts(unit_pdf, "\u03ba")
+    assert kappa and all("Libertinus" in f for f in kappa)
+    # the serif dash in the statute label is Libertinus
+    body, _ = _dash_fonts(unit_pdf, "\u2014")
+    assert body and all("Libertinus" in f for f in body), body
+
+
+def test_em_dash_in_sans_keeps_its_face(unit_pdf):
+    # Ruling 12: the draft line is Cabin; its dash stays Cabin
+    _, foot = _dash_fonts(unit_pdf, "\u2014")
+    assert foot and all("Cabin" in f for f in foot), foot
+    assert not any("Libertinus" in f for f in foot)
 
 
 def test_min_font_size_7(unit_pdf):
@@ -219,8 +237,9 @@ def test_footnote_keeps_court_number(unit_pdf):
     flat = " ".join(text.split())
     # marker right after the sentence, entry opens with the same number
     assert "porcelain.4" in flat.replace(" 4", "4") or "porcelain.4" in flat
-    assert "4. The court's own fourth footnote." in flat \
-        or "4 The court's own fourth footnote." in flat
+    # ruling 10: number and a space, no period
+    assert "4 The court's own fourth footnote." in flat
+    assert "4. The court's own" not in flat
     assert "1. The court's own" not in flat and "1 The court's own" not in flat
 
 
@@ -254,6 +273,11 @@ def test_raw_text_uses_book_fonts(unit_pdf):
 
 # --- KDP mode -----------------------------------------------------------------
 
+def test_draft_build_has_footnote_links(unit_pdf):
+    # Typst links each footnote marker to its entry; KDP mode must remove it
+    assert any(page.get_links() for page in unit_pdf)
+
+
 def test_kdp_mode_strips_metadata_and_toc(tmp_path):
     _png(tmp_path / "figures" / "knob.png")
     (tmp_path / "units").mkdir()
@@ -268,10 +292,44 @@ def test_kdp_mode_strips_metadata_and_toc(tmp_path):
         for page in doc:
             assert "Draft" not in page.get_text()
             assert not list(page.annots())
+            assert page.annot_xrefs() == []
+            assert page.get_links() == []
+    assert sorted(p.name for p in out.parent.iterdir()) == ["p.pdf", "p.typ"]
 
 
 def test_typ_source_written_beside_pdf(unit_pdf):
     assert Path(unit_pdf.name).with_suffix(".typ").is_file()
+
+
+def test_out_dir_outside_content_gets_no_template(unit_pdf):
+    # Ruling 11: the template and the compiled source live under the
+    # content root, not in the out dir
+    out_dir = Path(unit_pdf.name).parent
+    assert sorted(p.name for p in out_dir.iterdir()) == ["part04.pdf", "part04.typ"]
+
+
+def test_build_dir_under_content_root(tmp_path):
+    content = tmp_path / "casebook"
+    _png(content / "figures" / "knob.png")
+    (content / "units").mkdir()
+    out_dir = tmp_path / "elsewhere"
+    render_typst_pdf(unit_markdown(), out_dir / "part04.pdf",
+                     title="Part 4 — Nonobviousness", version="v9",
+                     base_dir=content / "units")
+    build = content / ".typst-build" / "part04"
+    assert (build / "book.typ").is_file() and (build / "part04.typ").is_file()
+    assert not (out_dir / "book.typ").exists()
+
+
+def test_compile_root_is_content_root_never_filesystem_root(tmp_path):
+    from casebook.typst.render import FigureOutsideRoot, compile_root
+    content = tmp_path / "casebook"
+    (content / "units").mkdir(parents=True)
+    md = "![x](../figures/k.png)"
+    assert compile_root(md, content / "units") == content.resolve()
+    assert compile_root("no figures", content / "units") == (content / "units").resolve()
+    with pytest.raises(FigureOutsideRoot, match="outside the content tree"):
+        compile_root("![x](/elsewhere/k.png)", content / "units")
 
 
 # --- keeps ----------------------------------------------------------------------
