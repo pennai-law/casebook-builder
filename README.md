@@ -149,13 +149,37 @@ removal in the case's audit (`<unit>.audit.json`):
 - **Quotation marks** lifted from `quote` and `claim` spans, and italics
   (`italicized`).
 
-`verify` checks these removals independently of the code that made them
-(`unlogged-change`, an error): it diffs the raw text of every kept span,
-after declared fixes, against the assembled case token by token, and every
-deleted or added token must be explained by an audit entry, an insert,
-heading, notice, ellipsis, fence or figure, or the `*` of a logged italic
-span. The italics stage also checks itself: with its stars removed, its
-output must equal its input.
+`verify` checks these removals without calling the code that made them.
+
+1. **Each audit entry is checked against its class** (`invalid-removal`,
+   an error). A star page must look like `*1050` or `**12`; a footnote
+   marker like `[3]`, `[^3]` or `[*]`; lifted marks must be at most two
+   quotation-mark characters. A citation removal must name a reporter, the
+   record (J.A., JA, Joint Appendix, an A-page) or a star or slip pin, may
+   hold no lower-case word outside a short vocabulary (signals, pin words,
+   record-document nouns), may not run past a sentence end into a new
+   capitalised sentence, and its replacement may only be punctuation taken
+   from the removed text. An entry that fails earns no allowance below, so
+   a removal regex that grows greedy and logs prose as "removed" is caught.
+2. **The raw trace** (`unlogged-change`, an error) diffs the raw text of
+   every kept span, after declared fixes, against the assembled case token
+   by token. Every deleted token must be covered by a valid audit entry,
+   and every added token by an insert, heading, notice, an ellipsis that
+   was actually printed, a role fence, a figure line, a citation's
+   replacement, or the `*` of a logged italic span.
+
+What the trace does not guarantee:
+
+- **It accounts by count, not position.** A log entry whose tokens were
+  not actually removed can cover the same tokens removed elsewhere: if
+  `J.A. 5` is logged but left in place and a prose `5` is deleted instead,
+  the counts balance.
+- **Whitespace is not a token.** A paragraph merge or split, or a changed
+  line break, passes the trace; star-page joins are listed separately as
+  `star-join` warnings.
+
+The italics stage also checks itself: with its stars removed, its output
+must equal its input.
 
 Findings print as `[error]`, `[warning]` or `[info]`. Info findings (each
 applied `fixes` rewrite) print as one count line per check; the audit JSON

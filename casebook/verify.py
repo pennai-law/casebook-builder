@@ -9,7 +9,6 @@ from typing import NamedTuple
 
 from casebook.assemble import (
     DELETION_NOTICE,
-    DELETION_NOTICE,
     ELLIPSIS,
     _FOOTNOTE_TAIL_RE,
     QUOTE_BLOCK_MIN_WORDS,
@@ -338,12 +337,14 @@ def verify_case(spec: dict, raw: str) -> list[Finding]:
 # comparison passes. This check does not call any of them. It takes the raw
 # text of each kept span (after declared fixes), diffs it against the
 # assembled case token by token, and requires every deleted token to be
-# accounted for by an audit removal entry (star page, footnote marker,
+# accounted for by a valid audit removal entry (star page, footnote marker,
 # stripped citation's exact text, lifted quotation mark) and every added
 # token by an insert, heading, notice, ellipsis, role fence, figure line, a
 # citation removal's recorded replacement, or a `*` of a logged italic span.
 # Whitespace is not a token, so joins and spacing are free. What is left is
 # an `unlogged-change` error: text changed that no log explains.
+# Entries are validated by class first (`_validate_removals`); the trace
+# still accounts by count, not position, and ignores whitespace.
 
 # A star page is one token, so it can never align with an italic `*`;
 # letters and digits split ("*2355id." is a page glued to "id.").
@@ -352,6 +353,92 @@ _TRACE_TOKEN_RE = re.compile(r"\*{1,2}\d+|[^\W\d_]+|\d+|_|[^\w\s]")
 
 def _trace_tokens(text: str) -> list[str]:
     return _TRACE_TOKEN_RE.findall(text)
+
+
+# --- audit-entry validation ---------------------------------------------------
+#
+# The trace trusts the removal log, and the regex that removes text also
+# writes the log, so a greedy pattern that eats prose logs the prose as
+# "removed" and the trace balances. Each entry is therefore checked against
+# its class before it earns any allowance. An entry that fails earns none
+# and is reported as an `invalid-removal` error.
+
+_STAR_ENTRY_RE = re.compile(r"\*{1,2}\d{1,5}")
+_FN_ENTRY_RE = re.compile(r"\[\^?(?:\d{1,4}|\*{1,3})\]")
+_QUOTE_MARKS = frozenset("\u201c\u201d\u2018\u2019\"'")
+# A citation removal must name a reporter, the record, or a slip/star pin.
+_CITE_ANCHOR_RE = re.compile(
+    r"J\.\s?A\.|\bJA\b|\bJA\d|Joint Appendix|\bA\d+\b|S\.\s?Ct\.|L\.\s?Ed\.|"
+    r"U\.\s?S\.\s?P\.\s?Q\.|USPQ|\bWL\b|LEXIS|\*\d+|[Ss]lip [Oo]p\."
+)
+# Lower-case words a citation or its record parenthetical may contain:
+# signals, pin words, record-document nouns, and the quantifier in
+# "(JMOL Order citing several Samsung documents)" (apple-samsung). Anything
+# else lower case is prose. Capitalised words (document names, exhibit
+# and product names) are allowed, but not after a sentence boundary.
+_CITE_VOCABULARY = frozenset(
+    "see also cf supra infra id quoting citing cited at and or ll slip op "
+    "nn n seq et al ex rel order opinion op br tr dep decl ex exh exhibit "
+    "exhibits document documents instruction instructions verdict form "
+    "several various".split()
+)
+_CITE_LOWER_WORD_RE = re.compile(r"(?<![\w.])[a-z][a-z\u2019'-]+")
+# A sentence end followed by a capitalised word, unless the word starts
+# the next record cite or signal ("J.A. 57. See J.A. 58.").
+_CITE_SENTENCE_RE = re.compile(
+    r"[.!?][\"\u201d\u2019)]*\s+(?!J\.\s?A\.|JA\b|Joint Appendix|See\b|Cf\.|Id\.)[A-Z]"
+)
+_REPLACEMENT_RE = re.compile(r"[.,;:\"\u201d\u2019']{0,3}")
+
+
+def _invalid_citation(entry: dict) -> str | None:
+    """Why a citation audit entry is not a citation, or None if it is."""
+    removed = entry.get("removed", entry.get("text", ""))
+    if not _CITE_ANCHOR_RE.search(removed):
+        return "names no reporter, record or pin"
+    prose = [w for w in _CITE_LOWER_WORD_RE.findall(removed)
+             if w.lower() not in _CITE_VOCABULARY]
+    if prose:
+        return f"contains prose words {prose[:6]}"
+    if _CITE_SENTENCE_RE.search(removed):
+        return "runs past a sentence boundary into a new sentence"
+    replacement = entry.get("replacement", "")
+    if replacement and (not _REPLACEMENT_RE.fullmatch(replacement)
+                        or Counter(replacement) - Counter(removed)):
+        return f"replacement {replacement!r} is not punctuation taken from the removed text"
+    return None
+
+
+def _validate_removals(audit: dict) -> tuple[dict, list[str]]:
+    """Return a copy of the audit with only the valid removal entries, and
+    a list of problems for the invalid ones."""
+    valid: dict = dict(audit)
+    problems: list[str] = []
+    for key, pattern in (("star_pages_removed", _STAR_ENTRY_RE),
+                         ("footnote_markers_removed", _FN_ENTRY_RE)):
+        valid[key] = []
+        for marker in audit.get(key, []):
+            if pattern.fullmatch(marker):
+                valid[key].append(marker)
+            else:
+                problems.append(f"{key} entry {marker!r} is not marker-shaped")
+    for key in ("quotations_lifted", "claim_quotes_lifted"):
+        valid[key] = []
+        for entry in audit.get(key, []):
+            marks = entry.get("marks", "")
+            if len(marks) <= 2 and set(marks) <= _QUOTE_MARKS:
+                valid[key].append(entry)
+            else:
+                problems.append(f"{key} entry removed {marks!r}, not quotation marks")
+    valid["citations_removed"] = []
+    for entry in audit.get("citations_removed", []):
+        why = _invalid_citation(entry)
+        if why is None:
+            valid["citations_removed"].append(entry)
+        else:
+            removed = entry.get("removed", entry.get("text", ""))
+            problems.append(f"{entry.get('kind', '?')} citation removal {removed!r} {why}")
+    return valid, problems
 
 
 def _lint_unlogged_changes(spec: dict, raw: str, markdown: str, audit: dict) -> list[Finding]:
@@ -387,15 +474,25 @@ def _lint_unlogged_changes(spec: dict, raw: str, markdown: str, audit: dict) -> 
             allowed_in.update(_trace_tokens("#" * block["level"] + " " + block["text"]))
         elif kind == "footnote" and block["action"] == "renumber":
             renamed[block["label"]] = block["new_label"]
-    for _ in range(omits):
-        allowed_in.update(_trace_tokens(ELLIPSIS))
     source = "\n\n".join(kept)
+    # Only ellipses actually printed earn allowance: an omit whose ellipsis
+    # was not emitted must not license stray periods elsewhere. Ellipses
+    # already in the kept raw text are not the omits'.
+    emitted = max(0, markdown.count(ELLIPSIS) - source.count(ELLIPSIS))
+    for _ in range(min(omits, emitted)):
+        allowed_in.update(_trace_tokens(ELLIPSIS))
     if renamed:
         source = re.sub(
             r"\[\^([^\]\s]+)\]",
             lambda m: f"[^{renamed.get(m.group(1), m.group(1))}]", source,
         )
 
+    audit, problems = _validate_removals(audit)
+    findings = [
+        Finding("invalid-removal", "error",
+                f"{spec['id']}: {problem}; it earns no allowance in the raw trace")
+        for problem in problems
+    ]
     allowed_out: Counter = Counter()
     for marker in audit.get("star_pages_removed", []):
         allowed_out.update(_trace_tokens(marker))
@@ -423,7 +520,7 @@ def _lint_unlogged_changes(spec: dict, raw: str, markdown: str, audit: dict) -> 
     lost = deleted - allowed_out
     added = inserted - allowed_in
     if not lost and not added:
-        return []
+        return findings
     # Point at the first diff region holding an unexplained token.
     context = ""
     for i1, i2, j1, j2 in where:
@@ -440,7 +537,7 @@ def _lint_unlogged_changes(spec: dict, raw: str, markdown: str, audit: dict) -> 
     if added:
         parts.append("added without a source: " + ", ".join(
             f"{t!r}x{n}" for t, n in list(added.items())[:12]))
-    return [Finding(
+    return findings + [Finding(
         "unlogged-change", "error",
         f"{spec['id']}: the output differs from the raw kept text in ways no "
         f"audit entry explains; " + "; ".join(parts) + "." + context,
@@ -1490,8 +1587,12 @@ def _typst_expected(markdown: str) -> dict[str, str]:
     marker is absent stays a body paragraph, as printed. Figure captions
     (a title) and credits go to the figure stream, each its own chunk.
     Pipe tables go to the table stream, their header rows apart.
+
+    Lines are split with `str.splitlines()`, as the converter splits them,
+    so the bindings' line numbers index the same lines even when the text
+    holds a form feed or U+2028.
     """
-    lines = markdown.split("\n")
+    lines = markdown.splitlines()
     body = list(lines)
     notes: list[str] = []
     captions: list[str] = []

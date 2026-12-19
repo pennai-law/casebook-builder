@@ -1506,3 +1506,98 @@ def test_footnote_bindings_wrapper_matches_converter():
     md = ("## Foo v. Bar, 1 U.S. 1 (1900)\n\nMajority text.[1]\n\n[1] Majority note.\n\n"
           "Dissent text.[1]\n\n[1] Dissent note.\n")
     assert footnote_bindings(md) == [(4, 2, "1", "[1]"), (8, 6, "1", "[1]")]
+
+
+# --- fix H round 1: audit entries are validated before they earn allowance ---
+
+def _errors(findings, check):
+    return [f for f in findings if f.check == check and f.severity == "error"]
+
+
+def test_greedy_record_paren_regex_fails_verify(monkeypatch):
+    # hprobe a1: a record regex that takes any parenthetical after a cite
+    # logs the substantive parenthetical as "removed", so the count balances.
+    # The entry fails its class check and earns no allowance.
+    import re
+    import casebook.assemble as a
+    raw = ("The expert agreed. J.A. 57 (testifying that the combination would "
+           "not work). The jury agreed.\n")
+    spec = base_spec([{"type": "keep", "start": "The expert", "end": "jury agreed."}],
+                     strip_citations=["record"])
+    assert not [f for f in verify_case(spec, raw) if f.severity == "error"]
+    monkeypatch.setattr(a, "_RECORD_PAREN_RE", re.compile(r" ?(?:J\.A\. \d+ )?\([^)]*\)"))
+    findings = verify_case(spec, raw)
+    invalid = _errors(findings, "invalid-removal")
+    assert invalid and "testifying" in invalid[0].message
+    assert _errors(findings, "unlogged-change")
+
+
+def test_greedy_record_sentence_regex_fails_verify(monkeypatch):
+    # hprobe a2: a sentence regex that runs on into the next sentence.
+    import re
+    import casebook.assemble as a
+    raw = "The expert agreed. J.A. 57. The jury agreed.\n"
+    spec = base_spec([{"type": "keep", "start": "The expert", "end": "jury agreed."}],
+                     strip_citations=["record"])
+    assert not [f for f in verify_case(spec, raw) if f.severity == "error"]
+    monkeypatch.setattr(a, "_RECORD_SENTENCE_RE", re.compile(r" J\.A\. \d+\.(?: [^.]*\.)?"))
+    findings = verify_case(spec, raw)
+    invalid = _errors(findings, "invalid-removal")
+    assert invalid and "jury" in invalid[0].message
+    assert _errors(findings, "unlogged-change")
+
+
+def test_unprinted_ellipsis_earns_no_allowance(monkeypatch):
+    # hprobe d2: a deletion-notice omit prints no ". . .", so its three
+    # periods must not cover a stray period added elsewhere.
+    import casebook.assemble as a
+    import casebook.verify as v
+    raw = "Majority text, end of it.\n\nDISSENT body here.\n"
+    spec = base_spec([
+        {"type": "keep", "start": "Majority", "end": "of it."},
+        {"type": "omit", "start": "DISSENT", "end": "here.", "notice": "deletion-notice",
+         "author": "Roe", "opinion_type": "dissent"},
+    ])
+    real = a._join_pieces
+    fake = lambda pieces, joins: real(pieces, joins).replace("Majority text", "Majority. text")
+    monkeypatch.setattr(a, "_join_pieces", fake)
+    monkeypatch.setattr(v, "_join_pieces", fake)
+    assert _errors(verify_case(spec, raw), "unlogged-change")
+
+
+def test_validate_removals_rejects_misshapen_entries():
+    from casebook.verify import _validate_removals
+    audit = {
+        "star_pages_removed": ["*1050", "**12", "*1050 is"],
+        "footnote_markers_removed": ["[3]", "[^*]", "[3] word"],
+        "quotations_lifted": [{"marks": "\u201c\u201d"}, {"marks": "\u201cA"}],
+        "claim_quotes_lifted": [{"marks": '"""'}],
+        "citations_removed": [
+            {"kind": "parallel", "removed": ", 86 S.Ct. 684, 15 L.Ed.2d 545"},
+            {"kind": "pins", "removed": ", at *5-12"},
+            {"kind": "record", "removed": " See supra J.A. 50950 (PTX 119); J.A. 57 (JMOL Order citing PTX 157)."},
+            {"kind": "record", "removed": "See J.A. 56-57 (JMOL Order citing several Samsung documents). "},
+            {"kind": "record", "removed": " Joint Appendix (\u201cJA\u201d) 5957 (Megace ES); JA5970 (Megace OS)."},
+            {"kind": "record", "removed": ',\u201d J.A. 50950;', "replacement": "\u201d;"},
+            {"kind": "record", "removed": " the jury agreed"},              # no cite at all
+            {"kind": "record", "removed": " J.A. 57. Then", "replacement": ""},  # new sentence
+            {"kind": "record", "removed": ", J.A. 57;", "replacement": "x;"},  # bad replacement
+        ],
+        "italicized": [{"kind": "id", "text": "Id."}],
+    }
+    valid, problems = _validate_removals(audit)
+    assert valid["star_pages_removed"] == ["*1050", "**12"]
+    assert valid["footnote_markers_removed"] == ["[3]", "[^*]"]
+    assert len(valid["quotations_lifted"]) == 1 and valid["claim_quotes_lifted"] == []
+    assert len(valid["citations_removed"]) == 6
+    assert valid["italicized"] == audit["italicized"]  # other keys pass through
+    assert len(problems) == 7
+
+
+def test_typst_expected_splits_lines_like_the_converter():
+    # The converter splits with str.splitlines(); a U+2028 or form feed in
+    # the text used to shift verify's line numbers and crash it.
+    from casebook.verify import _typst_expected
+    for sep in ("\u2028", "\x0c"):
+        md = f"# Case\n\nBody text{sep}more text with a note [1] here.\n\n[1] The note.\n"
+        assert _typst_expected(md)["footnotes"] == "1 The note."
