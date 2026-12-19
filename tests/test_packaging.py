@@ -100,7 +100,7 @@ def test_wheel_contains_the_schemas_and_the_fonts_and_their_licence(wheel):
     assert "casebook/schemas/unit.schema.json" in names
     for face in ("regular", "bold", "italic", "bolditalic"):
         for ext in ("afm", "pfb"):
-            assert f"casebook/fonts/texgyreschola-{face}.{ext}" in names
+            assert f"casebook/fonts/texgyretermes-{face}.{ext}" in names
     # the licence must travel with the fonts
     assert "casebook/fonts/GUST-FONT-LICENSE.txt" in names
 

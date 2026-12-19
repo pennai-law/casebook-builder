@@ -26,7 +26,8 @@ def test_renders_a_pdf_with_expected_text(tmp_path):
     assert out.exists()
     doc = fitz.open(out)
     text = "".join(page.get_text() for page in doc)
-    assert "Hotchkiss v. Greenwood" in text
+    # level-1 headings are set in capitals
+    assert "HOTCHKISS V. GREENWOOD" in text
     assert "door knobs" in text
     doc.close()
 
@@ -41,7 +42,7 @@ def test_embeds_only_redistributable_fonts(tmp_path):
     doc.close()
     assert names, "no fonts reported"
     assert not any("georgia" in n for n in names), f"Georgia embedded: {names}"
-    assert any("schola" in n for n in names), f"expected TeX Gyre Schola, got {names}"
+    assert any("termes" in n for n in names), f"expected TeX Gyre Termes, got {names}"
 
 
 def test_version_stamp_appears(tmp_path):
@@ -250,7 +251,8 @@ def test_no_synthesised_topic_kicker_and_no_letter_stripped_from_the_title(tmp_p
     flat = re.sub(r"\s+", " ", text)
 
     assert "TOPIC" not in flat
-    assert "A. The Origins of the Nonobviousness Requirement" in flat
+    # set in capitals, but every word of the authored heading is there
+    assert "A. THE ORIGINS OF THE NONOBVIOUSNESS REQUIREMENT" in flat
 
 
 def test_headings_render_by_level_not_by_matching_their_text(tmp_path):
@@ -277,7 +279,8 @@ def test_headings_render_by_level_not_by_matching_their_text(tmp_path):
 
 def test_level_3_heading_renders_as_subhead_uppercased(tmp_path):
     """Owner decision (2026-08): restore the pre-refactor look for `###`
-    headings outside a Notes section -- Helvetica-Bold 8.5pt, uppercased,
+    headings outside a Notes section -- bold sans, uppercased (9.5pt in the
+    2026-12 casebook design),
     the `subhead` style -- without reintroducing the removed
     `current_section` state machine or any matching on heading text. Style
     selection depends only on heading level."""

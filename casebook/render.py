@@ -43,12 +43,32 @@ FENCE_RE = re.compile(r"^:::(statute|claim)\s*(.*)$")
 IMAGE_RE = re.compile(r"^!\[(?P<alt>[^\]]*)\]\((?P<src>[^)]+)\)\s*$")
 
 
+
+# --- Page design ------------------------------------------------------------
+#
+# The default design follows the page conventions of a mid-market American
+# law casebook (modelled on a commercial casebook, *a commercial casebook*): all-black ink, a
+# Times-style serif set justified with a first-line indent and no space
+# between paragraphs, sans-serif case captions over a full-width rule,
+# bold-italic section heads, and mirrored running heads with the folio at
+# the outside top corner. Only typography and layout are borrowed; page
+# design conventions are not anyone's expression.
+#
+# The trim stays 7.5 x 10 in. The measure (5.2 in) matches the model's, and
+# with an 11/13.2 Termes body gives about the same characters per line as
+# its wider 10.5-point face. The margins are symmetric (not mirrored) so a
+# single frame serves every page -- verify.py clips extracted text to that
+# frame, and a mirrored frame would need two clips.
+
 PAGE_WIDTH = 7.5 * inch
 PAGE_HEIGHT = 10 * inch
-LEFT_MARGIN = 0.78 * inch
-RIGHT_MARGIN = 0.72 * inch
-TOP_MARGIN = 0.72 * inch
-BOTTOM_MARGIN = 0.68 * inch
+LEFT_MARGIN = 1.15 * inch
+RIGHT_MARGIN = 1.15 * inch
+TOP_MARGIN = 0.9 * inch
+BOTTOM_MARGIN = 0.75 * inch
+# Baseline of the running head, measured down from the top edge. Sits well
+# above the frame so verify.py's body clip never picks it up.
+RUNNING_HEAD_Y = PAGE_HEIGHT - 0.6 * inch
 
 FRAME_WIDTH = PAGE_WIDTH - LEFT_MARGIN - RIGHT_MARGIN
 FRAME_HEIGHT = PAGE_HEIGHT - TOP_MARGIN - BOTTOM_MARGIN
@@ -58,12 +78,23 @@ IMAGE_MAX_WIDTH = 4.5 * inch
 IMAGE_HEIGHT_HEADROOM = 0.5 * inch
 IMAGE_MAX_HEIGHT = FRAME_HEIGHT - IMAGE_HEIGHT_HEADROOM
 
-INK = colors.HexColor("#202326")
-MUTED = colors.HexColor("#5E6265")
-ACCENT = colors.HexColor("#7A2934")
-ACCENT_DARK = colors.HexColor("#55202A")
-HAIRLINE = colors.HexColor("#B9B1A8")
-WARM_GRAY = colors.HexColor("#F2EFEA")
+# All black. No accent colour, no tinted boxes.
+INK = colors.black
+
+BODY_SIZE = 11
+BODY_LEADING = 13.2
+SMALL_SIZE = 10
+SMALL_LEADING = 12
+PARA_INDENT = 13
+BLOCK_INDENT = 20
+# Synthesised small capitals: TeX Gyre's small-cap glyphs are unreachable
+# through WinAnsi, so lowercase-height capitals are set as full capitals at
+# this fraction of the surrounding size.
+SMALL_CAPS_RATIO = 0.8
+
+SANS = "Helvetica"
+SANS_BOLD = "Helvetica-Bold"
+SANS_BOLD_ITALIC = "Helvetica-BoldOblique"
 
 # Inside the package, not beside it: fonts declared as package data travel
 # with a wheel, so a non-editable install can find them. `parent.parent`
@@ -74,19 +105,21 @@ FONT_DIR = Path(__file__).parent / "fonts"
 
 
 def register_fonts() -> None:
-    # TeX Gyre Schola ships from CTAN only as OpenType/CFF (opentype/) or
-    # Type 1 (type1/ + afm/). ReportLab's TTFont loader rejects CFF-outline
-    # OTF files outright ("postscript outlines are not supported" — verified
-    # against reportlab 4.4.10), so the four faces are embedded here as
-    # Type 1 (.pfb + .afm) via EmbeddedType1Face/Font, registered under the
-    # same "Casebook*" names the paragraph styles below expect.
+    # TeX Gyre Termes (a Times-style serif, GUST Font License) ships from
+    # CTAN as OpenType/CFF or Type 1 (.pfb + .afm). ReportLab's TTFont
+    # loader rejects CFF-outline OTF files outright ("postscript outlines
+    # are not supported" -- verified against reportlab 4.4.10), so the four
+    # faces are embedded as Type 1 via EmbeddedType1Face/Font, registered
+    # under the "Casebook*" names the paragraph styles below expect. The
+    # CTAN files are qtmr/qtmb/qtmri/qtmbi; they are shipped under GUST's
+    # own release names (texgyretermes-*), unmodified.
     faces = {
-        "Casebook": ("texgyreschola-regular.afm", "texgyreschola-regular.pfb"),
-        "Casebook-Bold": ("texgyreschola-bold.afm", "texgyreschola-bold.pfb"),
-        "Casebook-Italic": ("texgyreschola-italic.afm", "texgyreschola-italic.pfb"),
+        "Casebook": ("texgyretermes-regular.afm", "texgyretermes-regular.pfb"),
+        "Casebook-Bold": ("texgyretermes-bold.afm", "texgyretermes-bold.pfb"),
+        "Casebook-Italic": ("texgyretermes-italic.afm", "texgyretermes-italic.pfb"),
         "Casebook-BoldItalic": (
-            "texgyreschola-bolditalic.afm",
-            "texgyreschola-bolditalic.pfb",
+            "texgyretermes-bolditalic.afm",
+            "texgyretermes-bolditalic.pfb",
         ),
     }
     missing = [
@@ -114,255 +147,239 @@ def register_fonts() -> None:
 
 def build_styles() -> dict[str, ParagraphStyle]:
     base = getSampleStyleSheet()
+
+    def style(name: str, **kw) -> ParagraphStyle:
+        kw.setdefault("parent", base["Normal"])
+        kw.setdefault("textColor", INK)
+        return ParagraphStyle(name, **kw)
+
     return {
-        "cover_title": ParagraphStyle(
+        "cover_title": style(
             "CoverTitle",
-            parent=base["Normal"],
             fontName="Casebook-Bold",
-            fontSize=35,
-            leading=39,
-            textColor=ACCENT_DARK,
+            fontSize=30,
+            leading=35,
             alignment=TA_LEFT,
             spaceAfter=13,
         ),
-        "cover_unit": ParagraphStyle(
+        "cover_unit": style(
             "CoverUnit",
-            parent=base["Normal"],
-            fontName="Helvetica-Bold",
-            fontSize=10,
+            fontName=SANS,
+            fontSize=9,
             leading=12,
-            tracking=1.4,
-            textColor=MUTED,
             alignment=TA_LEFT,
             spaceAfter=10,
         ),
-        "cover_subtitle": ParagraphStyle(
-            "CoverSubtitle",
-            parent=base["Normal"],
-            fontName="Casebook-Bold",
-            fontSize=27,
-            leading=31,
-            textColor=INK,
-            alignment=TA_LEFT,
-            spaceAfter=16,
-        ),
-        "cover_author": ParagraphStyle(
-            "CoverAuthor",
-            parent=base["Normal"],
-            fontName="Casebook",
-            fontSize=12,
-            leading=15,
-            textColor=MUTED,
-            alignment=TA_LEFT,
-        ),
-        "topic": ParagraphStyle(
+        # Level-1 heading: "4.3 THE PHOSITA AND ANALOGOUS ART", bold italic
+        # capitals, flush left.
+        "topic": style(
             "Topic",
-            parent=base["Normal"],
-            fontName="Casebook-Bold",
-            fontSize=22,
-            leading=26,
-            textColor=INK,
+            fontName="Casebook-BoldItalic",
+            fontSize=12.5,
+            leading=15.5,
             alignment=TA_LEFT,
-            spaceAfter=17,
+            spaceBefore=20,
+            spaceAfter=9,
             keepWithNext=True,
         ),
-        "case": ParagraphStyle(
+        # Case caption: name in sans over a full-width rule, citation on its
+        # own line beneath in smaller sans.
+        "case": style(
             "Case",
-            parent=base["Normal"],
-            fontName="Casebook-Bold",
-            fontSize=16.5,
-            leading=20,
-            textColor=ACCENT_DARK,
+            fontName=SANS,
+            fontSize=12,
+            leading=14.5,
             alignment=TA_LEFT,
-            spaceBefore=16,
-            spaceAfter=8,
+            spaceBefore=18,
+            spaceAfter=0,
             keepWithNext=True,
             allowWidows=0,
             allowOrphans=0,
         ),
-        "doctrine": ParagraphStyle(
+        "case_cite": style(
+            "CaseCite",
+            fontName=SANS,
+            fontSize=8.5,
+            leading=10.5,
+            alignment=TA_LEFT,
+            leftIndent=PARA_INDENT,
+            spaceBefore=0,
+            spaceAfter=14,
+            keepWithNext=True,
+        ),
+        # Level-2 heading that is not a case caption: bold italic, upper and
+        # lower case, slightly indented.
+        "doctrine": style(
             "Doctrine",
-            parent=base["Normal"],
-            fontName="Casebook-Bold",
-            fontSize=14,
-            leading=17,
-            textColor=ACCENT_DARK,
+            fontName="Casebook-BoldItalic",
+            fontSize=11,
+            leading=14,
+            alignment=TA_LEFT,
+            leftIndent=PARA_INDENT,
+            spaceBefore=12,
+            spaceAfter=7,
+            keepWithNext=True,
+        ),
+        "squib": style(
+            "Squib",
+            fontName="Casebook-BoldItalic",
+            fontSize=BODY_SIZE,
+            leading=BODY_LEADING,
+            alignment=TA_LEFT,
+            spaceBefore=8,
+            spaceAfter=4,
+            keepWithNext=True,
+        ),
+        # Level-3 and level-4 headings ("Notes on ...") in bold sans
+        # capitals, as a casebook sets COMMENTS or NOTES AND QUESTIONS.
+        "subhead": style(
+            "Subhead",
+            fontName=SANS_BOLD,
+            fontSize=9.5,
+            leading=12,
             alignment=TA_LEFT,
             spaceBefore=13,
-            spaceAfter=8,
+            spaceAfter=6,
             keepWithNext=True,
         ),
-        "squib": ParagraphStyle(
-            "Squib",
-            parent=base["Normal"],
-            fontName="Casebook-Bold",
-            fontSize=12.2,
-            leading=15,
-            textColor=INK,
-            alignment=TA_LEFT,
-            spaceBefore=10,
-            spaceAfter=5,
-            keepWithNext=True,
-        ),
-        "subhead": ParagraphStyle(
-            "Subhead",
-            parent=base["Normal"],
-            fontName="Helvetica-Bold",
-            fontSize=8.5,
-            leading=11,
-            tracking=0.35,
-            textColor=ACCENT_DARK,
-            alignment=TA_LEFT,
-            spaceBefore=10,
-            spaceAfter=5,
-            keepWithNext=True,
-        ),
-        "body": ParagraphStyle(
+        "body": style(
             "Body",
-            parent=base["Normal"],
             fontName="Casebook",
-            fontSize=9.35,
-            leading=12.45,
-            textColor=INK,
+            fontSize=BODY_SIZE,
+            leading=BODY_LEADING,
             alignment=TA_JUSTIFY,
-            firstLineIndent=13,
-            spaceAfter=5.2,
+            firstLineIndent=PARA_INDENT,
+            spaceAfter=0,
             allowWidows=0,
             allowOrphans=0,
             splitLongWords=True,
         ),
-        "citation": ParagraphStyle(
+        "citation": style(
             "Citation",
-            parent=base["Normal"],
+            fontName="Casebook-Bold",
+            fontSize=BODY_SIZE,
+            leading=BODY_LEADING,
+            alignment=TA_LEFT,
+            firstLineIndent=0,
+            spaceBefore=2,
+            spaceAfter=2,
+            keepWithNext=True,
+        ),
+        "quote": style(
+            "Quote",
+            fontName="Casebook",
+            fontSize=SMALL_SIZE,
+            leading=SMALL_LEADING,
+            alignment=TA_JUSTIFY,
+            leftIndent=BLOCK_INDENT,
+            rightIndent=BLOCK_INDENT,
+            firstLineIndent=0,
+            spaceBefore=5,
+            spaceAfter=6,
+            allowWidows=0,
+            allowOrphans=0,
+        ),
+        "footnote": style(
+            "Footnote",
+            fontName="Casebook",
+            fontSize=8.5,
+            leading=10.2,
+            alignment=TA_JUSTIFY,
+            firstLineIndent=PARA_INDENT,
+            spaceBefore=1.5,
+            spaceAfter=1.5,
+            allowWidows=0,
+            allowOrphans=0,
+        ),
+        "caption": style(
+            "Caption",
+            fontName="Casebook",
+            fontSize=8.5,
+            leading=10.2,
+            alignment=TA_CENTER,
+            spaceBefore=3,
+            spaceAfter=9,
+        ),
+        "bullet": style(
+            "Bullet",
+            fontName="Casebook",
+            fontSize=BODY_SIZE,
+            leading=BODY_LEADING,
+            alignment=TA_JUSTIFY,
+            leftIndent=PARA_INDENT + 12,
+            bulletIndent=PARA_INDENT,
+            firstLineIndent=0,
+            spaceAfter=1.5,
+            allowWidows=0,
+            allowOrphans=0,
+        ),
+        "table_cell": style(
+            "TableCell",
+            fontName="Casebook",
+            fontSize=9,
+            leading=11,
+            alignment=TA_LEFT,
+            firstLineIndent=0,
+            splitLongWords=True,
+        ),
+        "table_head": style(
+            "TableHead",
             fontName="Casebook-Bold",
             fontSize=9,
-            leading=11.5,
-            textColor=MUTED,
-            alignment=TA_LEFT,
-            firstLineIndent=0,
-            spaceAfter=2.5,
-            keepWithNext=True,
-        ),
-        "quote": ParagraphStyle(
-            "Quote",
-            parent=base["Normal"],
-            fontName="Casebook",
-            fontSize=8.75,
-            leading=11.9,
-            textColor=colors.HexColor("#35393C"),
-            alignment=TA_JUSTIFY,
-            leftIndent=19,
-            rightIndent=8,
-            firstLineIndent=0,
-            borderColor=colors.HexColor("#D8D0C7"),
-            borderWidth=0.45,
-            borderPadding=(6, 8, 6, 8),
-            backColor=colors.HexColor("#F8F6F2"),
-            spaceBefore=4,
-            spaceAfter=7,
-            allowWidows=0,
-            allowOrphans=0,
-        ),
-        "footnote": ParagraphStyle(
-            "Footnote",
-            parent=base["Normal"],
-            fontName="Casebook",
-            fontSize=7.15,
-            leading=9.45,
-            textColor=colors.HexColor("#414548"),
-            alignment=TA_JUSTIFY,
-            leftIndent=15,
-            firstLineIndent=-15,
-            spaceBefore=1.5,
-            spaceAfter=2.8,
-            allowWidows=0,
-            allowOrphans=0,
-        ),
-        "bullet": ParagraphStyle(
-            "Bullet",
-            parent=base["Normal"],
-            fontName="Casebook",
-            fontSize=9.35,
-            leading=12.45,
-            textColor=INK,
-            alignment=TA_LEFT,
-            leftIndent=22,
-            bulletIndent=9,
-            firstLineIndent=0,
-            spaceAfter=3,
-            allowWidows=0,
-            allowOrphans=0,
-        ),
-        "table_cell": ParagraphStyle(
-            "TableCell",
-            parent=base["Normal"],
-            fontName="Casebook",
-            fontSize=8.2,
-            leading=10.3,
-            textColor=INK,
-            alignment=TA_LEFT,
-            firstLineIndent=0,
-            splitLongWords=True,
-        ),
-        "table_head": ParagraphStyle(
-            "TableHead",
-            parent=base["Normal"],
-            fontName="Casebook-Bold",
-            fontSize=8.2,
-            leading=10.3,
-            textColor=INK,
+            leading=11,
             alignment=TA_LEFT,
             firstLineIndent=0,
         ),
-        "question": ParagraphStyle(
+        # Numbered paragraphs: set like a casebook's numbered notes -- the
+        # number in bold at the paragraph indent, the text running back to
+        # the margin.
+        "question": style(
             "Question",
-            parent=base["Normal"],
             fontName="Casebook",
-            fontSize=9.3,
-            leading=12.5,
-            textColor=INK,
-            alignment=TA_LEFT,
-            leftIndent=20,
-            firstLineIndent=-16,
-            spaceBefore=3,
-            spaceAfter=7,
+            fontSize=BODY_SIZE,
+            leading=BODY_LEADING,
+            alignment=TA_JUSTIFY,
+            leftIndent=0,
+            firstLineIndent=PARA_INDENT,
+            spaceBefore=2,
+            spaceAfter=0,
             allowWidows=0,
             allowOrphans=0,
         ),
-        "source": ParagraphStyle(
+        "source": style(
             "Source",
-            parent=base["Normal"],
             fontName="Casebook-Italic",
-            fontSize=7.15,
-            leading=9.3,
-            textColor=MUTED,
+            fontSize=8.5,
+            leading=10.2,
             alignment=TA_LEFT,
             firstLineIndent=0,
             spaceBefore=3,
             spaceAfter=5,
         ),
-        "statute": ParagraphStyle(
+        # Statutes: an indented block quotation, no box or tint.
+        "statute": style(
             "Statute",
-            parent=base["Normal"],
             fontName="Casebook",
-            fontSize=9.5,
-            leading=13,
-            leftIndent=18,
-            rightIndent=18,
-            spaceBefore=8,
-            spaceAfter=8,
-            borderPadding=6,
-            backColor=colors.HexColor("#F4F2EC"),
+            fontSize=SMALL_SIZE,
+            leading=SMALL_LEADING,
+            alignment=TA_JUSTIFY,
+            leftIndent=BLOCK_INDENT,
+            rightIndent=BLOCK_INDENT,
+            firstLineIndent=0,
+            spaceBefore=0,
+            spaceAfter=4,
         ),
-        "statute_label": ParagraphStyle(
+        "statute_label": style(
             "StatuteLabel",
-            parent=base["Normal"],
             fontName="Casebook-Bold",
-            fontSize=9.5,
-            leading=13,
-            leftIndent=18,
-            spaceBefore=8,
-            spaceAfter=2,
+            fontSize=SMALL_SIZE,
+            leading=SMALL_LEADING,
+            alignment=TA_LEFT,
+            leftIndent=BLOCK_INDENT,
+            rightIndent=BLOCK_INDENT,
+            spaceBefore=9,
+            spaceAfter=3,
+            keepWithNext=True,
         ),
     }
 
@@ -371,7 +388,7 @@ STYLES = build_styles()
 
 
 class LegalRule(Flowable):
-    def __init__(self, color=HAIRLINE, width=0.45, before=4, after=7):
+    def __init__(self, color=INK, width=0.5, before=4, after=7):
         super().__init__()
         self.rule_color = color
         self.rule_width = width
@@ -389,38 +406,242 @@ class LegalRule(Flowable):
         self.canv.line(0, self.after, self.width, self.after)
 
 
-class TopicRule(LegalRule):
-    def __init__(self):
-        super().__init__(color=ACCENT, width=1.35, before=0, after=18)
+# --- Small capitals -----------------------------------------------------------
+
+_CAPS_WORD_RE = re.compile(r"(?<![\w&;#])([A-Z])([A-Z\u2019'\-]+)(?![\w])")
+
+
+def small_caps_markup(markup: str, size: float, limit: int | None = None) -> str:
+    """Set each all-capitals word in already-built paragraph markup as small
+    capitals: the first letter at full size, the rest at SMALL_CAPS_RATIO.
+    Only words starting before `limit` (a character offset into `markup`)
+    are touched. Tag names and attributes are lower case, so they never
+    match. The letters are unchanged, so extracted text still reads
+    "KENNEDY" -- what verify.py compares against."""
+    small = round(size * SMALL_CAPS_RATIO, 2)
+
+    def repl(match: re.Match[str]) -> str:
+        if limit is not None and match.start() >= limit:
+            return match.group(0)
+        return f'{match.group(1)}<font size="{small}">{match.group(2)}</font>'
+
+    return _CAPS_WORD_RE.sub(repl, markup)
+
+
+def small_caps_text(text: str, size: float) -> str:
+    """Paragraph markup for `text` in synthesised small capitals: capitals
+    at full size, lower case raised to capitals at SMALL_CAPS_RATIO."""
+    small = round(size * SMALL_CAPS_RATIO, 2)
+    out: list[str] = []
+    for run in re.findall(r"[a-z\u00df-\u00ff]+|[^a-z\u00df-\u00ff]+", text):
+        if run[0].islower():
+            out.append(f'<font size="{small}">{html.escape(run.upper(), quote=False)}</font>')
+        else:
+            out.append(html.escape(run, quote=False))
+    return "".join(out)
+
+
+# A judge line: "Justice KENNEDY delivered ...", "MR. JUSTICE CLARK ...",
+# "LOURIE, Circuit Judge.", "Opinion for the court filed by Circuit Judge
+# LOURIE ...". An optional leading star-page marker ("*264 ") is allowed.
+JUDGE_LINE_RE = re.compile(
+    r"^(?:\*\d+\s+)?(?:"
+    r"(?:(?:MR|Mr)\.\s+)?(?:(?:CHIEF|Chief)\s+)?(?:JUSTICE|Justice)\s+[A-Z][A-Z\u2019'\-]+"
+    r"|[A-Z][A-Z\u2019'\-. ]*[A-Z],\s+(?:(?:Chief|Circuit|District|Senior)\s+)*(?:Judge|Justice|J\.)"
+    r"|(?:[A-Z][a-z]+\s+)?Opinion\s.{0,60}?filed\s+by\s"
+    r")"
+)
+
+
+def is_judge_line(text: str) -> bool:
+    return bool(JUDGE_LINE_RE.match(text))
+
+
+# --- Case captions and part openers ----------------------------------------
+
+# "Hotchkiss v. Greenwood, 52 U.S. (11 How.) 248 (1851)": the name, then a
+# citation that starts with a volume number and a capitalised reporter and
+# ends in a parenthetical carrying the year, optionally followed by further
+# parentheticals ("(en banc)"). The name is matched lazily, so the split
+# falls at the first ", <volume> <Reporter>".
+CASE_HEADING_RE = re.compile(
+    r"^(?P<name>.+?),\s+"
+    r"(?P<cite>\d+\s+[A-Z].*?\(\s*[^()]*\d{4}\s*\)(?:\s*\([^()]*\))*)\s*$"
+)
+
+PART_HEADING_RE = re.compile(r"^Part\s+(?P<number>[\w.]+)\s*[\u2014\u2013-]+\s*(?P<title>.+)$")
+
+
+def split_case_heading(text: str) -> tuple[str, str] | None:
+    """(name, citation) for a case heading, or None if the heading carries
+    no trailing citation. Shared with verify.py, which must expect the
+    comma between the two to vanish from the page."""
+    match = CASE_HEADING_RE.match(text.strip())
+    if not match:
+        return None
+    return match.group("name").strip(), match.group("cite").strip()
+
+
+def split_part_heading(text: str) -> tuple[str, str] | None:
+    """("4", "Nonobviousness") for "Part 4 — Nonobviousness", else None.
+    Shared with verify.py: the opener sets the number and the title on
+    separate lines and drops the dash."""
+    match = PART_HEADING_RE.match(text.strip())
+    if not match:
+        return None
+    return match.group("number"), match.group("title").strip()
+
+
+def running_part_title(title: str) -> str:
+    """The verso running head: "Part 4. Nonobviousness"."""
+    split = split_part_heading(title)
+    if split:
+        return f"Part {split[0]}. {split[1]}"
+    return title
+
+
+class SectionHeading(Paragraph):
+    """A level-1 heading that records itself as the current section when
+    drawn, for the recto running head."""
+
+    def __init__(self, text, style, section_title: str = "", **kw):
+        super().__init__(text, style, **kw)
+        self.section_title = section_title
+
+    def draw(self):
+        self.canv._casebook_section = self.section_title
+        super().draw()
+
+
+class PartOpener(Flowable):
+    """A part's opening display: a rule running in from the left margin to
+    "PART 4" set at the right, and beneath it the part title in large small
+    capitals. Marks its page so the running head is suppressed there."""
+
+    LABEL_SIZE = 22
+    TITLE_SIZE = 30
+    GAP = 4
+
+    def __init__(self, number: str, title: str):
+        super().__init__()
+        self.number = number
+        self.title = title
+        self.heading = Paragraph(
+            small_caps_text(title, self.TITLE_SIZE),
+            ParagraphStyle(
+                "PartTitle",
+                fontName="Casebook",
+                fontSize=self.TITLE_SIZE,
+                leading=self.TITLE_SIZE * 1.12,
+                alignment=TA_CENTER,
+                textColor=INK,
+            ),
+        )
+
+    def _label_runs(self) -> list[tuple[str, float]]:
+        small = round(self.LABEL_SIZE * SMALL_CAPS_RATIO, 2)
+        runs = []
+        for run in re.findall(r"[a-z]+|[^a-z]+", f"Part {self.number}"):
+            runs.append((run.upper(), small) if run[0].islower() else (run, self.LABEL_SIZE))
+        return runs
+
+    def wrap(self, avail_width, avail_height):
+        self.width = avail_width
+        _, self.heading_h = self.heading.wrap(avail_width, avail_height)
+        self.height = self.LABEL_SIZE + self.GAP + self.heading_h
+        return avail_width, self.height
+
+    def draw(self):
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+
+        canv = self.canv
+        canv._casebook_opener_page = canv.getPageNumber()
+        runs = self._label_runs()
+        label_width = sum(stringWidth(t, "Casebook", s) for t, s in runs)
+        baseline = self.height - self.LABEL_SIZE * 0.8
+        x = self.width - label_width
+        canv.setFillColor(INK)
+        for text, size in runs:
+            canv.setFont("Casebook", size)
+            canv.drawString(x, baseline, text)
+            x += stringWidth(text, "Casebook", size)
+        canv.setStrokeColor(INK)
+        canv.setLineWidth(0.6)
+        canv.line(0, baseline, max(self.width - label_width - 6, 0), baseline)
+        self.heading.drawOn(canv, 0, 0)
+
+
+def part_opener_story(number: str, title: str) -> list[Flowable]:
+    return [PartOpener(number, title), Spacer(1, 0.85 * inch)]
+
+
+# --- Running heads ------------------------------------------------------------
+
+RUNNING_HEAD_SIZE = 8.2
+FOLIO_SIZE = 9.5
+
+
+def _running_segments(text: str) -> list[tuple[str, bool]]:
+    """Split markdown into (text, italic) runs for the running head."""
+    text = text.replace("**", "")
+    segments: list[tuple[str, bool]] = []
+    for index, piece in enumerate(re.split(r"\*", text)):
+        if piece:
+            segments.append((piece, index % 2 == 1))
+    return segments
+
+
+def _draw_segments(canvas, x: float, y: float, segments, size: float, align: str) -> None:
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    fonts = [(SANS_BOLD_ITALIC if italic else SANS_BOLD) for _, italic in segments]
+    total = sum(stringWidth(t, f, size) for (t, _), f in zip(segments, fonts))
+    if align == "right":
+        x -= total
+    for (piece, _), font in zip(segments, fonts):
+        canvas.setFont(font, size)
+        canvas.drawString(x, y, piece)
+        x += stringWidth(piece, font, size)
+
+
+def running_head_text(page: int, part_title: str, section: str | None) -> str:
+    """Verso (even folio) carries the part; recto (odd) the current
+    section, falling back to the part before the first section starts."""
+    if page % 2 == 0:
+        return running_part_title(part_title)
+    return section or running_part_title(part_title)
 
 
 def make_draw_running_page(title: str):
+    """Page-end callback: mirrored running heads with the folio at the
+    outside top corner. Runs after the page's flowables are drawn, so the
+    latest level-1 heading on the page has already registered itself."""
+
     def draw_running_page(canvas, doc):
         page = canvas.getPageNumber()
         if page == 1:
             return
-
+        if getattr(canvas, "_casebook_opener_page", None) == page:
+            return
         visible_page = page - 1
+        section = getattr(canvas, "_casebook_section", None)
+        head = running_head_text(visible_page, title, section)
+        segments = _running_segments(head)
         canvas.saveState()
-        canvas.setStrokeColor(HAIRLINE)
-        canvas.setLineWidth(0.35)
-        y = PAGE_HEIGHT - 0.44 * inch
-        canvas.line(LEFT_MARGIN, y, PAGE_WIDTH - RIGHT_MARGIN, y)
-
-        canvas.setFillColor(MUTED)
-        canvas.setFont("Helvetica-Bold", 6.7)
-        canvas.drawRightString(PAGE_WIDTH - RIGHT_MARGIN, y + 8, title.upper())
-
-        canvas.setFillColor(ACCENT_DARK)
-        canvas.setFont("Casebook-Bold", 8)
-        footer_y = 0.37 * inch
-        if visible_page % 2:
-            canvas.drawRightString(PAGE_WIDTH - RIGHT_MARGIN, footer_y, str(visible_page))
+        canvas.setFillColor(INK)
+        y = RUNNING_HEAD_Y
+        left, right = LEFT_MARGIN, PAGE_WIDTH - RIGHT_MARGIN
+        canvas.setFont(SANS_BOLD, FOLIO_SIZE)
+        if visible_page % 2 == 0:
+            canvas.drawString(left, y, str(visible_page))
+            _draw_segments(canvas, right, y, segments, RUNNING_HEAD_SIZE, "right")
         else:
-            canvas.drawString(LEFT_MARGIN, footer_y, str(visible_page))
+            canvas.drawRightString(right, y, str(visible_page))
+            _draw_segments(canvas, left, y, segments, RUNNING_HEAD_SIZE, "left")
         canvas.restoreState()
 
     return draw_running_page
+
 
 
 def protect_links_and_notes(text: str) -> tuple[str, list[str]]:
@@ -434,7 +655,7 @@ def protect_links_and_notes(text: str) -> tuple[str, list[str]]:
     def link_repl(match: re.Match[str]) -> str:
         label = html.escape(match.group(1), quote=False)
         href = html.escape(match.group(2), quote=True)
-        return stash(f'<link href="{href}" color="#6B2530"><u>{label}</u></link>')
+        return stash(f'<link href="{href}" color="black"><u>{label}</u></link>')
 
     text = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", link_repl, text)
 
@@ -552,15 +773,23 @@ def paragraph(raw: str, style: ParagraphStyle) -> Paragraph:
         return Paragraph(plain_fallback(raw), style)
 
 
+
 def title_page_story(title: str, version: str) -> list[Flowable]:
     stamp = f"{version} — {date.today().isoformat()}"
     return [
         Spacer(1, 1.2 * inch),
         Paragraph(title, STYLES["cover_title"]),
-        LegalRule(color=ACCENT, width=2.2, before=0, after=21),
+        LegalRule(color=INK, width=0.8, before=0, after=21),
         Spacer(1, 2.85 * inch),
         Paragraph(stamp, STYLES["cover_unit"]),
     ]
+
+
+def _roman_within(markup: str, roman_font: str) -> str:
+    """Inside a run that is already italic, set the author's italics in
+    roman, as a casebook does with a case name inside an italic head
+    ("Hotchkiss *and the Invention Requirement*")."""
+    return re.sub(r"<i>(.*?)</i>", rf'<font name="{roman_font}">\1</font>', markup)
 
 
 def topic_story(raw_title: str) -> list[Flowable]:
@@ -575,12 +804,63 @@ def topic_story(raw_title: str) -> list[Flowable]:
     that does not. Note the second-order effect of the strip: "A." vanished
     from the page while remaining in the markdown, which verify_pdf's
     content-loss check is entitled to flag.
+
+    "Part N — Title" opens the part with a display; any other level-1
+    heading is a section head in bold italic capitals and becomes the recto
+    running head from the page it lands on.
     """
+    part = split_part_heading(raw_title)
+    if part:
+        return part_opener_story(*part)
+    markup = _roman_within(inline_markdown(raw_title.upper()), "Casebook-Bold")
+    try:
+        heading = SectionHeading(markup, STYLES["topic"], section_title=raw_title)
+    except Exception:
+        heading = SectionHeading(
+            plain_fallback(raw_title.upper()), STYLES["topic"], section_title=raw_title
+        )
+    return [heading]
+
+
+def case_caption_story(name: str, cite: str) -> list[Flowable]:
+    """Case name in sans over a full-width rule; the citation beneath."""
+    rule = LegalRule(color=INK, width=0.6, before=1.5, after=2.5)
+    rule.keepWithNext = True
     return [
-        Spacer(1, 0.42 * inch),
-        Paragraph(inline_markdown(raw_title), STYLES["topic"]),
-        TopicRule(),
+        paragraph(name, STYLES["case"]),
+        rule,
+        paragraph(cite, STYLES["case_cite"]),
     ]
+
+
+def lead_in(markup: str) -> str:
+    """A paragraph that opens with a bold label ("<b>Inducement.</b> ...")
+    gets the label in bold italic, as a casebook sets the lead-in of a
+    numbered note. Italics inside the label flip to bold roman."""
+    if not markup.startswith("<b>"):
+        return markup
+    end = markup.find("</b>")
+    if end < 0:
+        return markup
+    # Only a label that is punctuated as one ("Inducement." / "Held:"); a
+    # paragraph that merely opens on a bolded defined term stays roman bold.
+    if not re.search(r"[.:?!\u2014]\W*$", re.sub(r"<[^>]+>", "", markup[3:end])):
+        return markup
+    label = (
+        markup[3:end]
+        .replace("<i>", "\x01")
+        .replace("</i>", "<i>")
+        .replace("\x01", "</i>")
+    )
+    return f"<b><i>{label}</i></b>{markup[end + 4:]}"
+
+
+def judge_line_markup(markup: str, raw: str) -> str:
+    """Set the all-capitals names in a judge line as small capitals. A long
+    paragraph that merely opens with the judge line (slip opinions run the
+    first sentence of the opinion on) only has its opening touched."""
+    limit = None if len(raw) <= 240 else 100
+    return small_caps_markup(markup, BODY_SIZE, limit=limit)
 
 
 def is_all_bold(line: str) -> bool:
@@ -632,13 +912,14 @@ def table_flowable(rows: list[list[str]]) -> Table:
     # broken mid-letter; the rest of the width goes out in proportion to each
     # column's longest cell.
     pad = 9
+    size = STYLES["table_cell"].fontSize
     floors = []
     for c in range(ncols):
         widest = 0.0
         for i, row in enumerate(rows):
             font = "Casebook-Bold" if i == 0 else "Casebook"
             for word in plain(row[c]).split():
-                widest = max(widest, stringWidth(word, font, 8.2))
+                widest = max(widest, stringWidth(word, font, size))
         floors.append(widest + pad)
     longest = [max(len(plain(r[c])) for r in rows) or 1 for c in range(ncols)]
     spare = max(FRAME_WIDTH - sum(floors), 0)
@@ -651,14 +932,16 @@ def table_flowable(rows: list[list[str]]) -> Table:
         for i, row in enumerate(rows)
     ]
     table = Table(data, colWidths=widths, repeatRows=1, hAlign="LEFT")
+    # Black rules only: heavier above and below the header and under the
+    # last row, hairlines between body rows. No fill.
     table.setStyle(
         TableStyle(
             [
                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ("BACKGROUND", (0, 0), (-1, 0), WARM_GRAY),
-                ("LINEABOVE", (0, 0), (-1, 0), 0.6, HAIRLINE),
-                ("LINEBELOW", (0, 0), (-1, 0), 0.6, HAIRLINE),
-                ("LINEBELOW", (0, 1), (-1, -1), 0.3, HAIRLINE),
+                ("LINEABOVE", (0, 0), (-1, 0), 0.8, INK),
+                ("LINEBELOW", (0, 0), (-1, 0), 0.5, INK),
+                ("LINEBELOW", (0, 1), (-1, -2), 0.25, INK),
+                ("LINEBELOW", (0, -1), (-1, -1), 0.8, INK),
                 ("LEFTPADDING", (0, 0), (-1, -1), 4),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 4),
                 ("TOPPADDING", (0, 0), (-1, -1), 3),
@@ -667,6 +950,13 @@ def table_flowable(rows: list[list[str]]) -> Table:
         )
     )
     return table
+
+
+def _styled(markup_fn, fallback_fn, style, **kw) -> Paragraph:
+    try:
+        return Paragraph(markup_fn(), style, **kw)
+    except Exception:
+        return Paragraph(fallback_fn(), style, **kw)
 
 
 def build_story(markdown_text: str, base_dir: Path | None = None) -> list[Flowable]:
@@ -706,6 +996,8 @@ def build_story(markdown_text: str, base_dir: Path | None = None) -> list[Flowab
             # (b)(2)(C), would be unreadable that way.
             for block in _fence_blocks(body):
                 story.append(paragraph(block, STYLES["statute"]))
+            if story and _fence_blocks(body):
+                story.append(Spacer(1, 5))
             continue
 
         image = IMAGE_RE.match(stripped)
@@ -733,8 +1025,16 @@ def build_story(markdown_text: str, base_dir: Path | None = None) -> list[Flowab
                     f"figure {str(src_path)!r} (alt: {alt!r}) could not be sized to "
                     f"fit the page; check its dimensions"
                 )
-            story.append(Image(str(src_path), width=width, height=height))
-            story.append(paragraph(alt, STYLES["footnote"]))
+            # Keep the figure and its caption on one page.
+            story.append(Spacer(1, 6))
+            story.append(
+                KeepTogether(
+                    [
+                        Image(str(src_path), width=width, height=height),
+                        paragraph(alt, STYLES["caption"]),
+                    ]
+                )
+            )
             index += 1
             continue
 
@@ -744,7 +1044,7 @@ def build_story(markdown_text: str, base_dir: Path | None = None) -> list[Flowab
             continue
 
         if stripped == "---":
-            story.append(LegalRule())
+            story.append(LegalRule(width=0.4))
             index += 1
             continue
 
@@ -757,13 +1057,29 @@ def build_story(markdown_text: str, base_dir: Path | None = None) -> list[Flowab
         # nothing course-specific lives in `casebook/`. A manifest field to
         # configure them would only relocate the problem, since nothing
         # actually asks for them.
+        #
+        # Within a level, the heading's *form* may still choose the layout:
+        # a level-1 "Part N — Title" is the part opener, and a level-2
+        # heading ending in a reporter citation is a case caption. That is
+        # structure the text itself declares, not a match on wording.
         if stripped.startswith("# "):
             story.extend(topic_story(stripped[2:].strip()))
             index += 1
             continue
 
         if stripped.startswith("## "):
-            story.append(paragraph(stripped[3:].strip(), STYLES["case"]))
+            text = stripped[3:].strip()
+            case = split_case_heading(text)
+            if case:
+                story.extend(case_caption_story(*case))
+            else:
+                story.append(
+                    _styled(
+                        lambda: _roman_within(inline_markdown(text), "Casebook-Bold"),
+                        lambda: plain_fallback(text),
+                        STYLES["doctrine"],
+                    )
+                )
             index += 1
             continue
 
@@ -784,18 +1100,22 @@ def build_story(markdown_text: str, base_dir: Path | None = None) -> list[Flowab
                 index += 1
             rows = [split_table_row(t) for t in table_lines if not TABLE_SEP_RE.match(t)]
             if rows:
-                story.append(Spacer(1, 3))
+                story.append(Spacer(1, 6))
                 story.append(table_flowable(rows))
-                story.append(Spacer(1, 7))
+                story.append(Spacer(1, 8))
             continue
 
         bullet = BULLET_RE.match(stripped)
         if bullet and not stripped.startswith("**") and not stripped.startswith("* *"):
             item = bullet.group(1)
-            try:
-                story.append(Paragraph(inline_markdown(item), STYLES["bullet"], bulletText="\u2022"))
-            except Exception:
-                story.append(Paragraph(plain_fallback(item), STYLES["bullet"], bulletText="\u2022"))
+            story.append(
+                _styled(
+                    lambda: lead_in(inline_markdown(item)),
+                    lambda: plain_fallback(item),
+                    STYLES["bullet"],
+                    bulletText="\u2022",
+                )
+            )
             index += 1
             continue
 
@@ -803,11 +1123,11 @@ def build_story(markdown_text: str, base_dir: Path | None = None) -> list[Flowab
         if footnote:
             note_id, note_text = footnote.groups()
             label = note_id.rsplit("-", 1)[-1]
-            rendered = f'<super><b>{html.escape(label)}</b></super>&nbsp;&nbsp;{inline_markdown(note_text)}'
+            rendered = f'<super>{html.escape(label)}</super>&nbsp;{inline_markdown(note_text)}'
             try:
                 story.append(Paragraph(rendered, STYLES["footnote"]))
             except Exception:
-                safe = f'<super><b>{html.escape(label)}</b></super>&nbsp;&nbsp;{plain_fallback(note_text)}'
+                safe = f'<super>{html.escape(label)}</super>&nbsp;{plain_fallback(note_text)}'
                 story.append(Paragraph(safe, STYLES["footnote"]))
             index += 1
             continue
@@ -823,12 +1143,13 @@ def build_story(markdown_text: str, base_dir: Path | None = None) -> list[Flowab
         numbered = re.match(r"^(\d+)\.\s+(.*)$", stripped)
         if numbered:
             number, question = numbered.groups()
-            rendered = f"<b>{number}.</b>&nbsp;&nbsp;{inline_markdown(question)}"
-            try:
-                story.append(Paragraph(rendered, STYLES["question"]))
-            except Exception:
-                safe = f"<b>{number}.</b>&nbsp;&nbsp;{plain_fallback(question)}"
-                story.append(Paragraph(safe, STYLES["question"]))
+            story.append(
+                _styled(
+                    lambda: f"<b>{number}.</b>&nbsp;&nbsp;{lead_in(inline_markdown(question))}",
+                    lambda: f"<b>{number}.</b>&nbsp;&nbsp;{plain_fallback(question)}",
+                    STYLES["question"],
+                )
+            )
             index += 1
             continue
 
@@ -836,8 +1157,22 @@ def build_story(markdown_text: str, base_dir: Path | None = None) -> list[Flowab
             story.append(paragraph(stripped, STYLES["source"]))
         elif is_all_bold(stripped):
             story.append(paragraph(stripped, STYLES["citation"]))
+        elif is_judge_line(stripped):
+            story.append(
+                _styled(
+                    lambda: judge_line_markup(inline_markdown(stripped), stripped),
+                    lambda: plain_fallback(stripped),
+                    STYLES["body"],
+                )
+            )
         else:
-            story.append(paragraph(stripped, STYLES["body"]))
+            story.append(
+                _styled(
+                    lambda: lead_in(inline_markdown(stripped)),
+                    lambda: plain_fallback(stripped),
+                    STYLES["body"],
+                )
+            )
         index += 1
 
     return story
@@ -892,7 +1227,10 @@ def render_pdf(
             PageTemplate(
                 id="Casebook",
                 frames=[frame],
-                onPage=make_draw_running_page(title),
+                # onPageEnd, not onPage: the running head names the latest
+                # section heading on the page, which is only known once the
+                # page's flowables have been drawn.
+                onPageEnd=make_draw_running_page(title),
             )
         ]
     )

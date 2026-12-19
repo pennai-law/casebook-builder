@@ -23,6 +23,8 @@ from casebook.render import (
     RIGHT_MARGIN,
     TOP_MARGIN,
     paired_emphasis_positions,
+    split_case_heading,
+    split_part_heading,
 )
 from casebook.specs import SpecError, validate_spec
 
@@ -340,6 +342,24 @@ def _normalise(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
+def _case_heading_as_typeset(match: re.Match) -> str:
+    """render.py sets a case heading's name and citation on separate lines,
+    dropping the comma between them; expect exactly that."""
+    split = split_case_heading(match.group(1))
+    if not split:
+        return match.group(0)
+    return f"{split[0]}{_CHUNK_BOUNDARY}{split[1]}"
+
+
+def _part_heading_as_typeset(match: re.Match) -> str:
+    """render.py's part opener sets "Part 4" and the title on separate
+    lines, without the dash."""
+    split = split_part_heading(match.group(1))
+    if not split:
+        return match.group(0)
+    return f"Part {split[0]}{_CHUNK_BOUNDARY}{split[1]}"
+
+
 def _sentences(markdown: str) -> list[str]:
     """Pull the substantial prose sentences out of assembled markdown --
     the text the renderer is expected to typeset onto the page verbatim
@@ -353,7 +373,10 @@ def _sentences(markdown: str) -> list[str]:
     - image embeds (``![alt](src)``) -- render.py typesets only the alt
       text, as a caption, not the markdown line itself
     - ``\\newpage`` and bare ``---`` rule markers -- layout-only, no text
-    - heading ``#`` prefixes and blockquote ``>`` prefixes
+    - heading ``#`` prefixes and blockquote ``>`` prefixes; a case heading's
+      name and citation, and a part heading's number and title, are split
+      where render.py splits them (the comma or dash between them never
+      reaches the page)
     - footnote definition prefixes (``[^label]: ``), which are dropped
       entirely (the definition is re-typeset as a leading numeral)
     - inline footnote references (``[^label]``), which are rendered as a
@@ -385,6 +408,8 @@ def _sentences(markdown: str) -> list[str]:
     text = re.sub(r"(?m)^!\[[^\]]*\]\([^)]*\)\s*$", "", text)
     text = re.sub(r"(?m)^\\newpage\s*$", "", text)
     text = re.sub(r"(?m)^---\s*$", "", text)
+    text = re.sub(r"(?m)^#\s+(.+)$", _part_heading_as_typeset, text)
+    text = re.sub(r"(?m)^##\s+(.+)$", _case_heading_as_typeset, text)
     text = re.sub(r"(?m)^#{1,6}\s+", "", text)
     text = re.sub(r"(?m)^>\s*", "", text)
     # Pipe tables: render.py typesets each cell as its own paragraph, so the
@@ -467,11 +492,11 @@ def _chunks(normalised_sentence: str, size: int = 10) -> list[str]:
 # (measured up from the bottom) becomes [TOP_MARGIN, PAGE_HEIGHT -
 # BOTTOM_MARGIN] (measured down from the top) here. Validated empirically
 # against a real rendered page, not derived from arithmetic alone: with
-# this clip, `make_draw_running_page`'s running title and page number
-# (drawn well outside the frame, at 0.44in from the top and 0.37in from
-# the bottom against a 0.72in/0.68in frame margin) are excluded from every
-# content page's extracted text, while every body paragraph -- including
-# ones running to a page's last visible line -- survives intact.
+# this clip, `make_draw_running_page`'s running head and folio (drawn well
+# outside the frame, on a baseline 0.6in from the top against a 0.9in top
+# margin; nothing is drawn below the frame) are excluded from every content
+# page's extracted text, while every body paragraph -- including ones
+# running to a page's last visible line -- survives intact.
 _BODY_CLIP = (LEFT_MARGIN, TOP_MARGIN, PAGE_WIDTH - RIGHT_MARGIN, PAGE_HEIGHT - BOTTOM_MARGIN)
 
 
@@ -493,7 +518,7 @@ def verify_pdf(pdf_path, markdown: str) -> list[Finding]:
     to catch.
 
     Text is extracted clipped to the body frame (`_BODY_CLIP`) rather than
-    from the whole page, so the running header/footer `make_draw_running_page`
+    from the whole page, so the running head `make_draw_running_page`
     draws on every content page is never joined into the middle of a
     sentence that happens to wrap a page -- which is the ordinary case for
     any sentence near a page break, not a rare one.
