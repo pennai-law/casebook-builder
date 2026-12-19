@@ -387,3 +387,23 @@ def test_audit_lists_removals():
     out = assemble(spec, FN_RAW)
     assert out.audit["star_pages_removed"] == ["*12"]
     assert out.audit["footnote_markers_removed"] == ["[5]"]
+
+
+# --- addendum: [*] footnote symbols get the same treatment -----------------
+
+
+def test_orphan_star_symbol_marker_removed():
+    text = "Decided February 21, 1966.[*] The opinion follows."
+    assert strip_orphan_footnote_markers(text) == (
+        "Decided February 21, 1966. The opinion follows.", ["[*]"]
+    )
+
+
+def test_star_symbol_marker_with_kept_definition_stays():
+    text = "Decided 1966.[*] The opinion.\n\n[*] Together with No. 37."
+    assert strip_orphan_footnote_markers(text) == (text, [])
+
+
+def test_star_symbol_definition_does_not_keep_numbered_markers():
+    text = "Held.[*] More.[1]\n\n[*] Kept."
+    assert strip_orphan_footnote_markers(text)[0] == "Held.[*] More.\n\n[*] Kept."

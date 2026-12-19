@@ -174,17 +174,19 @@ def strip_star_pages(markdown: str) -> tuple[str, list[str]]:
 
 
 # A footnote definition: a line that starts with the marker -- CourtListener
-# writes "[4] text", markdown "[^4]: text".
-_FN_DEFINITION_RE = re.compile(r"(?m)^\[\^?(\d+)\]:?[ \t]")
+# writes "[4] text" (and "[*] text" for an unnumbered note such as Graham's
+# consolidated-cases note), markdown "[^4]: text".
+_FN_DEFINITION_RE = re.compile(r"(?m)^\[\^?(\d+|\*)\]:?[ \t]")
 # A footnote reference anywhere else. Not a markdown link label "[1](...)".
-_FN_MARKER_RE = re.compile(r"\[\^?(\d+)\](?!\()")
+_FN_MARKER_RE = re.compile(r"\[\^?(\d+|\*)\](?!\()")
 
 
 def strip_orphan_footnote_markers(markdown: str) -> tuple[str, list[str]]:
     """Remove footnote markers whose definition the case did not keep.
 
-    A marker `[n]` or `[^n]` survives only if the same case's markdown
-    retains a definition for label n: a line beginning `[n] ` or `[^n]: `,
+    A marker `[n]`, `[^n]` or `[*]` survives only if the same case's
+    markdown retains a definition for its label: a line beginning `[n] `,
+    `[^n]: ` or `[*] `,
     which is how a kept footnote stands after assembly (keep blocks copy
     the raw definition paragraph; `_renumber_footnotes` has already applied
     any renumbering to definitions and references alike). The two forms
