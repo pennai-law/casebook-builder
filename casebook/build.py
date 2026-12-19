@@ -95,15 +95,16 @@ def _atomic_json(path: Path, value: dict) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _atomic_copy(source: Path, target: Path) -> None:
-    fd, name = tempfile.mkstemp(dir=target.parent, prefix=".publish-")
+def _staged_copy(source: Path, directory: Path) -> Path:
+    fd, name = tempfile.mkstemp(dir=directory, prefix=".publish-")
     os.close(fd)
     temporary = Path(name)
     try:
         shutil.copyfile(source, temporary)
-        os.replace(temporary, target)
-    finally:
+    except BaseException:
         temporary.unlink(missing_ok=True)
+        raise
+    return temporary
 
 
 @contextmanager
@@ -175,26 +176,56 @@ def _changed_inputs(inputs: list[dict], content_dir: Path) -> list[Finding]:
     return findings
 
 
-def _complete_run(run_dir: Path, out_dir: Path, unit_id: str, record: dict) -> None:
-    """Publish the immutable run manifest, and keep the old friendly names.
+def _promote_verified(run_dir: Path, out_dir: Path, unit_id: str, pointer: dict) -> None:
+    """Stage all aliases before changing them and commit the pointer last.
 
-    `current.json` is the authoritative pointer: readers can open either
-    the previous or new immutable bundle throughout a publication. No
-    failed run changes that pointer or the friendly names.
+    Roll back alias changes if promotion raises. Even if a process is
+    killed during promotion the old published manifest points to its
+    intact immutable bundle, which is the authority for reading artifacts.
     """
+    replacements: dict[Path, Path | None] = {}
+    previous: dict[Path, Path | None] = {}
+    applied: list[Path] = []
+    try:
+        for suffix in (".pdf", ".audit.json", ".typ"):
+            name = unit_id + suffix
+            source, target = run_dir / name, out_dir / name
+            if not source.is_file() and suffix != ".typ":
+                raise FileNotFoundError(source)
+            replacements[target] = _staged_copy(source, out_dir) if source.is_file() else None
+            previous[target] = _staged_copy(target, out_dir) if target.is_file() else None
+        for target, staged in replacements.items():
+            if staged is not None:
+                os.replace(staged, target)
+            else:
+                target.unlink(missing_ok=True)
+            applied.append(target)
+        _atomic_json(out_dir / f"{unit_id}.last-attempt.json", pointer)
+        _atomic_json(out_dir / f"{unit_id}.current.json", pointer)
+    except BaseException:
+        for target in reversed(applied):
+            old = previous[target]
+            if old is None:
+                target.unlink(missing_ok=True)
+            else:
+                os.replace(old, target)
+        raise
+    finally:
+        for path in (*replacements.values(), *previous.values()):
+            if path is not None:
+                path.unlink(missing_ok=True)
+
+
+def _complete_run(run_dir: Path, out_dir: Path, unit_id: str, record: dict) -> None:
+    """Write the immutable run manifest and publish only verified bundles."""
     _atomic_json(run_dir / "run.json", record)
     pointer = {"run_id": record["run_id"], "status": record["status"],
                "run": (run_dir / "run.json").relative_to(out_dir).as_posix()}
     with _publication_lock(out_dir / f".{unit_id}.publish.lock"):
         if record["status"] == "verified":
-            for name in (f"{unit_id}.pdf", f"{unit_id}.audit.json", f"{unit_id}.typ"):
-                source = run_dir / name
-                if source.is_file():
-                    _atomic_copy(source, out_dir / name)
-                elif name.endswith(".typ"):
-                    (out_dir / name).unlink(missing_ok=True)
-            _atomic_json(out_dir / f"{unit_id}.current.json", pointer)
-        _atomic_json(out_dir / f"{unit_id}.last-attempt.json", pointer)
+            _promote_verified(run_dir, out_dir, unit_id, pointer)
+        else:
+            _atomic_json(out_dir / f"{unit_id}.last-attempt.json", pointer)
 
 
 def build_unit(
@@ -370,6 +401,9 @@ def build_unit(
                                            base_dir=content_dir, asset_bytes=assets))
 
         findings.extend(_changed_inputs(record["inputs"], content_dir))
+        if _engine_identity(renderer) != record["engine"]:
+            findings.append(Finding("engine-changed", "error",
+                                    "engine or renderer changed during the build; rebuild from a stable revision"))
         if any(f.severity == "error" for f in findings):
             finish("failed")
             return 1, findings, None

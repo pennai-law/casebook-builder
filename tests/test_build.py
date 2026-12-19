@@ -314,3 +314,34 @@ def test_changed_input_prevents_publication(tmp_path, monkeypatch):
     assert code == 1 and pdf is None
     assert any(f.check == "source-changed" for f in findings)
     assert not (tmp_path / "out" / "part00.current.json").exists()
+
+
+def test_interrupted_publication_restores_previous_artifact_aliases(tmp_path, monkeypatch):
+    from casebook import build
+
+    reading = tmp_path / "intro.md"
+    reading.write_text("The previous verified reading.")
+    unit = _write_unit(tmp_path, [{"kind": "apparatus", "path": "intro.md",
+                                  "rights": "original-authored"}])
+    out = tmp_path / "out"
+    assert build_unit(unit, out, run_id="previous")[0] == 0
+    names = ("part00.pdf", "part00.audit.json", "part00.typ", "part00.current.json")
+    previous = {name: (out / name).read_bytes() for name in names}
+    reading.write_text("The revised verified reading.")
+    replace = build.os.replace
+    failed = False
+
+    def fail_audit_once(source, target):
+        nonlocal failed
+        if target == out / "part00.audit.json" and not failed:
+            failed = True
+            raise OSError("simulated publication failure")
+        return replace(source, target)
+
+    monkeypatch.setattr(build.os, "replace", fail_audit_once)
+    with pytest.raises(OSError, match="simulated publication failure"):
+        build_unit(unit, out, run_id="interrupted")
+    assert failed
+    assert {name: (out / name).read_bytes() for name in names} == previous
+    last = json.loads((out / "part00.last-attempt.json").read_text())
+    assert last["run_id"] == "interrupted" and last["status"] == "failed"
