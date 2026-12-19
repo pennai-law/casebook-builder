@@ -407,3 +407,64 @@ def test_star_symbol_marker_with_kept_definition_stays():
 def test_star_symbol_definition_does_not_keep_numbered_markers():
     text = "Held.[*] More.[1]\n\n[*] Kept."
     assert strip_orphan_footnote_markers(text)[0] == "Held.[*] More.\n\n[*] Kept."
+
+
+# --- addendum: no ellipsis at the end, before a heading, or before notes ---
+
+ELLIPSIS_RAW = (
+    "First kept paragraph.\n"
+    "\n"
+    "An omitted paragraph.\n"
+    "\n"
+    "Second kept paragraph.[1]\n"
+    "\n"
+    "Another omitted paragraph.\n"
+    "\n"
+    "[1] The kept footnote.\n"
+    "\n"
+    "[2] An omitted footnote.\n"
+)
+
+
+def test_no_ellipsis_at_end_of_excerpt():
+    spec = spec_with([
+        {"type": "keep", "start": "First kept", "end": "paragraph."},
+        {"type": "omit", "start": "An omitted", "end": "[2] An omitted footnote.",
+         "notice": "ellipsis"},
+    ])
+    out = assemble(spec, ELLIPSIS_RAW)
+    assert out.markdown == "First kept paragraph."
+
+
+def test_no_ellipsis_directly_before_a_heading():
+    spec = spec_with([
+        {"type": "keep", "start": "First kept", "end": "paragraph."},
+        {"type": "omit", "start": "An omitted", "end": "paragraph.",
+         "notice": "ellipsis"},
+        {"type": "heading", "level": 3, "text": "II."},
+        {"type": "keep", "start": "Second kept", "end": "paragraph.[1]"},
+    ])
+    out = assemble(spec, ELLIPSIS_RAW)
+    assert out.markdown == "First kept paragraph.\n\n### II.\n\nSecond kept paragraph."
+
+
+def test_no_ellipsis_before_the_footnote_block():
+    spec = spec_with([
+        {"type": "keep", "start": "Second kept", "end": "paragraph.[1]"},
+        {"type": "omit", "start": "Another omitted", "end": "paragraph.",
+         "notice": "ellipsis"},
+        {"type": "keep", "start": "[1] The kept", "end": "footnote."},
+    ])
+    out = assemble(spec, ELLIPSIS_RAW)
+    assert out.markdown == "Second kept paragraph.[1]\n\n[1] The kept footnote."
+
+
+def test_ellipsis_between_kept_paragraphs_survives():
+    spec = spec_with([
+        {"type": "keep", "start": "First kept", "end": "paragraph."},
+        {"type": "omit", "start": "An omitted", "end": "paragraph.",
+         "notice": "ellipsis"},
+        {"type": "keep", "start": "Second kept", "end": "paragraph.[1]"},
+    ])
+    out = assemble(spec, ELLIPSIS_RAW)
+    assert out.markdown == "First kept paragraph.\n\n. . .\n\nSecond kept paragraph."

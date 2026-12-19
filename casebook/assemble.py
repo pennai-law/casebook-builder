@@ -181,6 +181,13 @@ _FN_DEFINITION_RE = re.compile(r"(?m)^\[\^?(\d+|\*)\]:?[ \t]")
 _FN_MARKER_RE = re.compile(r"\[\^?(\d+|\*)\](?!\()")
 
 
+def starts_footnote_block(text: str) -> bool:
+    """True if a kept piece opens with a footnote definition -- the start of
+    the case's footnote block (or a later note within it). No omission
+    marker is printed before one: notes are cut silently (rule 20)."""
+    return bool(_FN_DEFINITION_RE.match(text))
+
+
 def strip_orphan_footnote_markers(markdown: str) -> tuple[str, list[str]]:
     """Remove footnote markers whose definition the case did not keep.
 
@@ -407,6 +414,13 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
             _append(ELLIPSIS, join)
             pending_ellipsis = False
 
+    def drop_ellipsis() -> None:
+        # An omission marker never prints as the excerpt's last block,
+        # directly before a heading, or before the footnote block: there
+        # it marks nothing the reader can use.
+        nonlocal pending_ellipsis
+        pending_ellipsis = False
+
     for block in spec["blocks"]:
         kind = block["type"]
 
@@ -414,8 +428,10 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
             start = _find(working, block["start"], cursor, "keep start")
             end = _find(working, block["end"], start, "keep end") + len(block["end"])
             join = _join_for(start)
-            flush_ellipsis(join)
             text = working[start:end]
+            if starts_footnote_block(text):
+                drop_ellipsis()
+            flush_ellipsis(join)
             _append(text, join)
             kept.append(text)
             audit["kept_chars"] += len(text)
@@ -477,7 +493,7 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
             gap_open = False
 
         elif kind == "heading":
-            flush_ellipsis(_join_for(cursor))
+            drop_ellipsis()
             _append("#" * block["level"] + " " + block["text"], "para")
             last_real_end = cursor
             gap_open = False
@@ -489,7 +505,7 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
             elif action == "renumber":
                 renamed_footnotes[block["label"]] = block["new_label"]
 
-    flush_ellipsis(_join_for(cursor))
+    drop_ellipsis()
     markdown = _join_pieces(pieces, joins)
     # Figures are placed before footnote renumbering so their anchors are
     # matched against the text as it stands in the raw source.

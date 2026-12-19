@@ -613,3 +613,39 @@ def test_verify_case_passes_after_strip():
     markdown = assemble(spec, STRIP_RAW).markdown
     assert "*1189" not in markdown and "[2]" not in markdown
     assert verify_case(spec, STRIP_RAW) == []
+
+
+# --- addendum: verify mirrors ellipsis suppression --------------------------
+
+ELLIPSIS_RAW = (
+    "First kept paragraph.\n\nAn omitted paragraph.\n\nSecond kept paragraph.[1]\n\n"
+    "Another omitted paragraph.\n\n[1] The kept footnote.\n\n[2] An omitted footnote.\n"
+)
+
+
+@pytest.mark.parametrize("blocks", [
+    [  # trailing omission
+        {"type": "keep", "start": "First kept", "end": "paragraph."},
+        {"type": "omit", "start": "An omitted", "end": "[2] An omitted footnote.",
+         "notice": "ellipsis"},
+    ],
+    [  # before a heading
+        {"type": "keep", "start": "First kept", "end": "paragraph."},
+        {"type": "omit", "start": "An omitted", "end": "paragraph.", "notice": "ellipsis"},
+        {"type": "heading", "level": 3, "text": "II."},
+        {"type": "keep", "start": "Second kept", "end": "paragraph.[1]"},
+    ],
+    [  # before the footnote block
+        {"type": "keep", "start": "Second kept", "end": "paragraph.[1]"},
+        {"type": "omit", "start": "Another omitted", "end": "paragraph.", "notice": "ellipsis"},
+        {"type": "keep", "start": "[1] The kept", "end": "footnote."},
+    ],
+])
+def test_verify_agrees_on_suppressed_ellipsis(blocks):
+    import casebook.verify as v
+
+    # The expectation must suppress the ellipsis on its own account: an
+    # assemble() that still printed it is a provenance mismatch.
+    assert ". . ." not in v.assemble(base_spec(blocks), ELLIPSIS_RAW).markdown
+    assert ". . ." not in v._expected_markdown(base_spec(blocks), ELLIPSIS_RAW)
+    assert [f for f in verify_case(base_spec(blocks), ELLIPSIS_RAW) if f.severity == "error"] == []

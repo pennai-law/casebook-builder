@@ -15,6 +15,7 @@ from casebook.assemble import (
     _renumber_footnotes,
     assemble,
     figure_markdown,
+    starts_footnote_block,
     strip_orphan_footnote_markers,
     strip_star_pages,
 )
@@ -98,6 +99,8 @@ def _expected_markdown(spec: dict, raw: str) -> str:
             start = _find(working, block["start"], cursor, "keep start")
             end = _find(working, block["end"], start, "keep end") + len(block["end"])
             join = _join_for(start)
+            if starts_footnote_block(working[start:end]):
+                pending_ellipsis = False  # no ellipsis before the notes
             flush_ellipsis(join)
             _append(working[start:end], join)
             kept.append(working[start:end])
@@ -139,7 +142,7 @@ def _expected_markdown(spec: dict, raw: str) -> str:
             gap_open = False
 
         elif kind == "heading":
-            flush_ellipsis(_join_for(cursor))
+            pending_ellipsis = False  # no ellipsis directly before a heading
             _append("#" * block["level"] + " " + block["text"], "para")
             last_real_end = cursor
             gap_open = False
@@ -148,7 +151,7 @@ def _expected_markdown(spec: dict, raw: str) -> str:
             if block["action"] == "renumber":
                 renamed_footnotes[block["label"]] = block["new_label"]
 
-    flush_ellipsis(_join_for(cursor))
+    # No ellipsis as the excerpt's last block: a pending one is dropped.
     markdown = _join_pieces(pieces, joins)
     markdown = _expected_with_figures(markdown, kept, figures)
     markdown = _renumber_footnotes(markdown, renamed_footnotes)
