@@ -223,6 +223,107 @@ def strip_orphan_footnote_markers(markdown: str) -> tuple[str, list[str]]:
     return "".join(out), removed
 
 
+# --- companion rule 25: optional citation stripping ------------------------
+#
+# A spec opts in with "strip_citations": ["parallel", "record"]. Both kinds
+# are deliberately narrow: a pattern that matches only part of a citation
+# never fires, so the worst miss is a citation left in, never a sentence
+# left broken. Every removal is listed in the audit.
+
+_RANGE = r"\d+(?:[-\u2013]\d+)?"
+# A pin cite after a reporter page: ", 418" or ", 580-81", only when what
+# follows is punctuation -- so the next citation's volume number ("187, 101
+# S.Ct.") is never taken for a pin.
+_PIN = rf"(?: ?, {_RANGE}(?= *[,(;.)]))*"
+# "Parallel": S. Ct., L. Ed. and U.S.P.Q. reporters following a first
+# official cite inside one citation. Official means U.S. (with the
+# nominative reports How., Wall., Pet., Wheat., Cranch, Black, Dall.),
+# F.2d/F.3d/F.4th, Fed. Cl., or a short form with a page ("Id., at 599",
+# "Bilski, supra, at 601-602"). The official cite needs a real page:
+# "566 U.S. ----, 132 S.Ct. 1289" keeps the S. Ct. cite, the only usable one.
+_OFFICIAL = (
+    r"(?:\b\d{1,4} (?:U\.\s?S\.|How\.|Wall\.|Pet\.|Wheat\.|Cranch|Black|Dall\."
+    r"|F\.\s?(?:2d|3d|4th)|Fed\.\s?Cl\.),? (?:at )?"
+    r"|\b(?:[Ii]d\.|supra),? at )"
+    + _RANGE + _PIN
+)
+_PARALLEL_REPORTER = (
+    r"(?:S\.\s?Ct\.|L\.\s?Ed\.(?:\s?2d)?|U\.\s?S\.\s?P\.\s?Q\.(?:\s?2d)?|USPQ(?:\s?2d)?)"
+)
+# " ?," throughout: CourtListener's HTML sometimes leaves a space before
+# each comma ("535 U.S. 722 , 730, 122 S.Ct. 1831 , 152 L.Ed.2d 944").
+_PARALLEL_ONE = rf" ?, \d{{1,4}} {_PARALLEL_REPORTER},? (?:at )?{_RANGE}{_PIN}"
+_PARALLEL_RE = re.compile(
+    rf"(?P<official>{_OFFICIAL})(?P<parallel>(?:{_PARALLEL_ONE})+)(?=\s*[(,;.)]|\s*$)"
+)
+
+# "Record": joint-appendix cites -- "J.A. 123", "J.A. 10638:17-19",
+# "J.A. 3958 at 6:27-36", "J.A. 15649 ll. 9-16", "J.A. 13035:12-18,
+# 13036:13-20" -- and "A123" appendix pages. "Appx" is not matched.
+_JA = (
+    r"J\.\s?A\.\s?" + _RANGE + r"(?::" + _RANGE + r")?"
+    r"(?: at \d+:" + _RANGE + r")?(?: ll?\. " + _RANGE + r")?"
+    r"(?:, \d+(?::" + _RANGE + r"|[-\u2013]\d+)?(?= *[,;.)]))*"
+)
+_A_PAGE = r"(?<![\w.])A\d{2,6}(?:[-\u2013]A?\d+)?(?!\w)"
+_SIGNAL = r"(?:(?:[Ss]ee also|[Ss]ee|[Cc]f\.) )?"
+
+
+def _chain(cite: str) -> str:
+    return rf"{cite}(?:[;,] {_SIGNAL}{cite})*"
+
+
+_RECORD_CITE = rf"(?:{_JA}|{_A_PAGE})"
+# A parenthetical holding nothing but record cites goes with its parens and
+# the space before them: "infringement (J.A. 57)." -> "infringement.".
+_RECORD_PAREN_RE = re.compile(rf" ?\({_SIGNAL}{_chain(_RECORD_CITE)}\)")
+# A citation sentence of J.A. cites, after a sentence end or at a line
+# start: "$26.75. J.A. 11533. Thereafter" -> "$26.75. Thereafter". A bare
+# "A123" is removed only inside parentheses -- as a sentence it is too easy
+# to confuse with a figure or sample label ("See Fig. A12.").
+_RECORD_SENTENCE_RE = re.compile(
+    rf"(?<=[.?!\"\u201d]) {_SIGNAL}{_chain(_JA)}\.\.?(?=\s|$)"
+    # At a line start the sentence takes the space after it instead.
+    rf"|(?m:^){_SIGNAL}{_chain(_JA)}\.\.?(?: |(?=\n|$))"
+)
+# A J.A. clause set off by commas: "applications, J.A. 13036:13-20, and".
+_RECORD_CLAUSE_RE = re.compile(rf", {_SIGNAL}{_chain(_JA)}(?=,)")
+
+
+def strip_citations(markdown: str, kinds) -> tuple[str, list[dict]]:
+    """Remove parallel and/or record citations (companion rule 25).
+
+    `kinds` is the spec's "strip_citations" list. Returns the cleaned text
+    and one {"kind", "text"} entry per removal, in the order applied.
+    Parallel stripping keeps the official cite and its pin and year:
+    "550 U.S. 398, 127 S.Ct. 1727, 167 L.Ed.2d 705 (2007)" becomes
+    "550 U.S. 398 (2007)". Record stripping removes J.A. citation sentences,
+    comma-set J.A. clauses, and parentheticals of J.A. or A-page cites. A
+    record cite followed by an explanatory parenthetical is left whole.
+    """
+    removed: list[dict] = []
+
+    if "parallel" in kinds:
+        def _parallel(match: re.Match) -> str:
+            removed.append(
+                {"kind": "parallel", "text": match.group("parallel").lstrip(" ,")}
+            )
+            return match.group("official")
+
+        markdown = _PARALLEL_RE.sub(_parallel, markdown)
+
+    if "record" in kinds:
+        def _record(match: re.Match) -> str:
+            removed.append({"kind": "record", "text": match.group(0).strip(" ,")})
+            return ""
+
+        markdown = _RECORD_PAREN_RE.sub(_record, markdown)
+        markdown = _RECORD_SENTENCE_RE.sub(_record, markdown)
+        markdown = _RECORD_CLAUSE_RE.sub(_record, markdown)
+
+    return markdown, removed
+
+
 class AnchorError(ValueError):
     """Raised when an anchor or fix string is not found in the raw text."""
 
@@ -515,6 +616,9 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
     # star markers included.
     markdown, audit["star_pages_removed"] = strip_star_pages(markdown)
     markdown, audit["footnote_markers_removed"] = strip_orphan_footnote_markers(markdown)
+    markdown, audit["citations_removed"] = strip_citations(
+        markdown, spec.get("strip_citations", [])
+    )
 
     audit["retention"] = (
         audit["kept_chars"] / raw_chars if raw_chars else 0.0

@@ -468,3 +468,152 @@ def test_ellipsis_between_kept_paragraphs_survives():
     ])
     out = assemble(spec, ELLIPSIS_RAW)
     assert out.markdown == "First kept paragraph.\n\n. . .\n\nSecond kept paragraph."
+
+
+# --- addendum, rule 25: strip_citations ["parallel", "record"] --------------
+
+from casebook.assemble import strip_citations
+
+
+@pytest.mark.parametrize("before, after", [
+    ("KSR, 550 U.S. 398, 127 S.Ct. 1727, 167 L.Ed.2d 705 (2007).",
+     "KSR, 550 U.S. 398 (2007)."),
+    ("Diehr, 450 U.S. 175, 187, 101 S.Ct. 1048, 67 L.Ed.2d 155 (1981)).",
+     "Diehr, 450 U.S. 175, 187 (1981))."),
+    ("Alice, 573 U.S. at 217, 134 S.Ct. 2347 (quoting Mayo).",
+     "Alice, 573 U.S. at 217 (quoting Mayo)."),
+    ("Benson, 409 U.S., at 71-72, 93 S.Ct. 253. And",
+     "Benson, 409 U.S., at 71-72. And"),
+    ("Graham, 383 U. S. 1, 86 S. Ct. 684, 15 L. Ed. 2d 545 (1966).",
+     "Graham, 383 U. S. 1 (1966)."),
+    ("In re Schreiber, 128 F.3d 1473, 1477, 44 USPQ2d 1429, 1431 (Fed.Cir.1997).",
+     "In re Schreiber, 128 F.3d 1473, 1477 (Fed.Cir.1997)."),
+    ("Ex parte X, 123 F.4th 45, 2024 U.S.P.Q.2d 100 (Fed. Cir. 2024).",
+     "Ex parte X, 123 F.4th 45 (Fed. Cir. 2024)."),
+    # Short forms carry the official page too.
+    ("transactions. Id., at 599, 130 S.Ct. 3218. Claim 4",
+     "transactions. Id., at 599. Claim 4"),
+    ("Benson, supra, at 67, 93 S.Ct. 253 (quoting Rubber-Tip).",
+     "Benson, supra, at 67 (quoting Rubber-Tip)."),
+    ("Bilski,supra, at 601-602, 130 S.Ct. 3218; see also",
+     "Bilski,supra, at 601-602; see also"),
+    # CourtListener's HTML sometimes leaves a space before each comma.
+    ("Festo, 535 U.S. 722 , 730, 122 S.Ct. 1831 , 152 L.Ed.2d 944 (2002).",
+     "Festo, 535 U.S. 722 , 730 (2002)."),
+    # Nominative reports are official U.S. reports.
+    ("O'Reilly v. Morse, 15 How. 62, 112-120, 14 L.Ed. 601 (1854);",
+     "O'Reilly v. Morse, 15 How. 62, 112-120 (1854);"),
+    ("Rubber-Tip Pencil Co. v. Howard, 20 Wall. 498, 507, 22 L.Ed. 410 (1874)",
+     "Rubber-Tip Pencil Co. v. Howard, 20 Wall. 498, 507 (1874)"),
+])
+def test_parallel_citations_removed(before, after):
+    text, removed = strip_citations(before, ["parallel"])
+    assert text == after
+    assert removed and all(r["kind"] == "parallel" for r in removed)
+
+
+@pytest.mark.parametrize("text", [
+    "under 35 U.S.C. § 103 and § 112.",
+    "A. & P. Tea Co. v. Supermarket Corp., 340 U.S. 147, 152 (1950).",
+    # No official page yet: the S. Ct. cite is the only usable one.
+    "Mayo, 566 U.S. ----, 132 S.Ct. 1289, 182 L.Ed.2d 321 (2012).",
+    "Mayo, 566 U.S., at ----, 132 S.Ct., at 1293.",
+    # A USPQ cite with no official cite before it is the citation itself.
+    "In re Hibberd, 227 U.S.P.Q. 443 (1985).",
+    "Myriad, supra, at ----, 133 S.Ct., at 2116.",
+    # A short form with a footnote pin is left whole rather than guessed at.
+    "Flook,supra, at 593, n. 15, 98 S.Ct. 2522).",
+])
+def test_parallel_strip_leaves_non_parallels_alone(text):
+    assert strip_citations(text, ["parallel"]) == (text, [])
+
+
+@pytest.mark.parametrize("before, after", [
+    ("a total award of $26,641,876.75. J.A. 11533. Thereafter, the court",
+     "a total award of $26,641,876.75. Thereafter, the court"),
+    ("a lump-sum damages award. See J.A. 15747. ADASA contends",
+     "a lump-sum damages award. ADASA contends"),
+    ("He testified so. J.A. 10638:17-19. Next",
+     "He testified so. Next"),
+    ("access that code.\u201d J.A. 13035:12-18, 13036:13-20. He testified",
+     "access that code.\u201d He testified"),
+    ("affixed. J.A. 3958 at 6:27-36. Kuhno's label",
+     "affixed. Kuhno's label"),
+    ("the operator. See J.A. 3692 at 14:20-28; J.A. 3963 at 16:28-34. In",
+     "the operator. In"),
+    ("the jury found infringement (J.A. 57).", "the jury found infringement."),
+    ("the examiner rejected it (A123-24), and", "the examiner rejected it, and"),
+    ("as the record shows (see A55).", "as the record shows."),
+    ("different applications, J.A. 13036:13-20, and that",
+     "different applications, and that"),
+    ("to a given workstation, see J.A. 3959 at 7:50-52, the encoded",
+     "to a given workstation, the encoded"),
+])
+def test_record_citations_removed(before, after):
+    text, removed = strip_citations(before, ["record"])
+    assert text == after
+    assert removed and all(r["kind"] == "record" for r in removed)
+
+
+@pytest.mark.parametrize("text", [
+    "Kaulbach discloses (in Sample A11) a melt flow rate. Sample A11 has a range.",
+    "See Fig. A12. The figure shows",
+    "under 35 U.S.C. § 103.",
+    "A. & P. Tea Co. v. Supermarket Corp.",
+    "the record. Appx123. See Appx 4567.",
+    # A record cite carrying an explanatory parenthetical stays whole.
+    'opinions. J.A. 15675 (Q: "You have no opinion?" A: "No.").',
+])
+def test_record_strip_leaves_non_citations_alone(text):
+    assert strip_citations(text, ["record"]) == (text, [])
+
+
+def test_strip_citations_does_nothing_without_the_switch():
+    text = "KSR, 550 U.S. 398, 127 S.Ct. 1727 (2007). J.A. 5."
+    assert strip_citations(text, []) == (text, [])
+    assert strip_citations(text, ["record"])[0] == "KSR, 550 U.S. 398, 127 S.Ct. 1727 (2007)."
+
+
+CITE_RAW = (
+    "The Court held in KSR, 550 U.S. 398, 418, 127 S.Ct. 1727, 167 L.Ed.2d 705 "
+    "(2007), that the claim was obvious. J.A. 57. The jury agreed (J.A. 58).\n"
+)
+
+
+def test_assemble_strips_citations_when_the_spec_asks():
+    spec = spec_with([{"type": "keep", "start": "The Court", "end": "(J.A. 58)."}])
+    spec["strip_citations"] = ["parallel", "record"]
+    out = assemble(spec, CITE_RAW)
+    assert out.markdown == (
+        "The Court held in KSR, 550 U.S. 398, 418 (2007), that the claim was "
+        "obvious. The jury agreed."
+    )
+    assert out.audit["citations_removed"] == [
+        {"kind": "parallel", "text": "127 S.Ct. 1727, 167 L.Ed.2d 705"},
+        # In the order applied: parentheticals, then citation sentences.
+        {"kind": "record", "text": "(J.A. 58)"},
+        {"kind": "record", "text": "J.A. 57."},
+    ]
+
+
+def test_assemble_leaves_citations_without_the_switch():
+    spec = spec_with([{"type": "keep", "start": "The Court", "end": "(J.A. 58)."}])
+    out = assemble(spec, CITE_RAW)
+    assert out.markdown == CITE_RAW.strip()
+    assert out.audit["citations_removed"] == []
+
+
+def test_strip_citations_rejects_unknown_kinds_in_the_schema():
+    from casebook.specs import SpecError
+
+    spec = spec_with([{"type": "keep", "start": "The Court", "end": "(J.A. 58)."}])
+    spec["strip_citations"] = ["parallel", "everything"]
+    with pytest.raises(SpecError):
+        assemble(spec, CITE_RAW)
+
+
+def test_record_sentence_at_line_start_takes_its_space_and_nothing_else():
+    text = "J.A. 12. The court agreed.\n\n    an indented claim line, J.A. 5."
+    assert strip_citations(text, ["record"])[0] == (
+        "The court agreed.\n\n    an indented claim line, J.A. 5."
+    )

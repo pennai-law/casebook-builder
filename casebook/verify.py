@@ -16,6 +16,7 @@ from casebook.assemble import (
     assemble,
     figure_markdown,
     starts_footnote_block,
+    strip_citations,
     strip_orphan_footnote_markers,
     strip_star_pages,
 )
@@ -159,6 +160,7 @@ def _expected_markdown(spec: dict, raw: str) -> str:
     # figure has resolved against the raw text.
     markdown, _ = strip_star_pages(markdown)
     markdown, _ = strip_orphan_footnote_markers(markdown)
+    markdown, _ = strip_citations(markdown, spec.get("strip_citations", []))
     return markdown
 
 

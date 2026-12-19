@@ -649,3 +649,22 @@ def test_verify_agrees_on_suppressed_ellipsis(blocks):
     assert ". . ." not in v.assemble(base_spec(blocks), ELLIPSIS_RAW).markdown
     assert ". . ." not in v._expected_markdown(base_spec(blocks), ELLIPSIS_RAW)
     assert [f for f in verify_case(base_spec(blocks), ELLIPSIS_RAW) if f.severity == "error"] == []
+
+
+# --- addendum, rule 25: verify mirrors citation stripping -------------------
+
+
+def test_verify_agrees_on_stripped_citations():
+    import casebook.verify as v
+
+    raw = (
+        "The Court held in KSR, 550 U.S. 398, 127 S.Ct. 1727 (2007), that the "
+        "claim was obvious. J.A. 57. The jury agreed.\n"
+    )
+    spec = base_spec(
+        [{"type": "keep", "start": "The Court", "end": "jury agreed."}],
+        strip_citations=["parallel", "record"],
+    )
+    assert "S.Ct." not in v._expected_markdown(spec, raw)
+    assert "J.A." not in v._expected_markdown(spec, raw)
+    assert [f for f in verify_case(spec, raw) if f.severity == "error"] == []
