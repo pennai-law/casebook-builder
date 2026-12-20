@@ -183,7 +183,9 @@ def test_marker_pages_match_the_text(app_build):
         for lid, o in zip(ids, occ):
             words = o["anchor"].replace("*", "").split(",")[0][:18]
             page = page_map["locations"][lid]
-            assert words in " ".join(doc[page - 1].get_text().replace("\xad", "").split()), \
+            # casefolded: a section head prints in capitals, and the running
+            # head names only the section in force at the top of the page
+            assert words.casefold() in " ".join(doc[page - 1].get_text().replace("\xad", "").split()).casefold(), \
                 (lid, o["anchor"], page)
 
 

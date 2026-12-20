@@ -170,7 +170,11 @@ def test_running_heads_alternate(unit_pdf):
     assert "Part 4. Nonobviousness" in _head(unit_pdf[1])
     odd_heads = [_head(unit_pdf[i]) for i in range(2, len(unit_pdf), 2)]
     assert any("4.1 Origins and the Framework" in h for h in odd_heads), odd_heads
-    for h in odd_heads:
+    # A recto head names the section in force at the top of the page; until
+    # 4.1 is in force there (it begins lower on its first page), the part
+    # title stands in. After that no recto names the part.
+    first = next(i for i, h in enumerate(odd_heads) if "4.1 Origins" in h)
+    for h in odd_heads[first:]:
         assert "Part 4." not in h
 
 

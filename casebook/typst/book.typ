@@ -74,6 +74,10 @@
   out
 }
 
+// A section head "opens" a page when its block starts at the top margin;
+// the slack absorbs rounding, never a line of text (about 14pt).
+#let top-slack = 4pt
+
 #let running-head() = context {
   let pg = here().page()
   if matter.get() == "front" or pg in opener-pages() or pg in blank-pages() { return }
@@ -83,17 +87,20 @@
     grid(columns: (auto, 1fr), align: (left, right),
          folio-text(n), head-text(part-title-state.get()))
   } else {
-    // right-hand page: the section in force, then the folio. A section
-    // that starts on this page wins over the one carried in from before.
-    // Only sections of the current part count (those after the last
-    // opener); with none yet, the part title stands in.
+    // right-hand page: the section in force at the top of the page, then
+    // the folio (the a commercial casebook convention). That is the last section begun
+    // before the page, or one whose head opens the page itself; a section
+    // that begins lower down waits for the next recto. Only sections of
+    // the current part count (those after the last opener); with none in
+    // force yet, the part title stands in.
     let openers = query(selector(<cb-opener>).before(here()))
     let scope = if openers.len() > 0 {
       selector(<cb-sec>).after(openers.last().location())
     } else { selector(<cb-sec>) }
-    let on-page = query(scope).filter(m => m.location().page() == pg)
+    let at-top = query(scope).filter(m => m.location().page() == pg
+                                     and m.location().position().y <= margin-top + top-slack)
     let before = query(scope.before(here()))
-    let cur = if on-page.len() > 0 { on-page.first().value }
+    let cur = if at-top.len() > 0 { at-top.first().value }
               else if before.len() > 0 { before.last().value }
               else { part-title-state.get() }
     grid(columns: (1fr, auto), align: (left, right), head-text(cur), folio-text(n))
