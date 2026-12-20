@@ -50,6 +50,10 @@ Typst built-ins it can style with set and show rules:
     #fig(src, width, caption, credit, alt)          #ellipsis()
     #figs((src, width, caption, credit, alt), ...)  (consecutive figures)
     #noindent(body)  (the plain paragraph right after a #blockquote)
+    #cb-mark(id)     (only with `marks`: an invisible component label)
+    #cb-loc(id)      (only with `locs`: an invisible location marker, inline)
+    #figure-group(level, title, (paras...), (src, width, caption, credit,
+                  alt), ...)   (a "Figure N.N" head kept with its figure)
     built-ins: #table, #list, #enum, #footnote, #raw, #smallcaps, #strong,
                #emph, #super, #line, #pagebreak
 
@@ -107,8 +111,30 @@ def escape(text: str) -> str:
 
 
 def tstr(s: str) -> str:
-    """A Typst string literal."""
+    """A Typst string literal. Location sentinels (see `loc_sentinel`)
+    cannot live in a string and are dropped; a marker lost this way gets no
+    page, which the volume build reports."""
+    s = _LOC_RE.sub("", s)
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+# Location markers (the volume's table of cases and index): the volume
+# inserts one sentinel character per marker into the markdown it renders,
+# a code point from Supplementary Private Use Area-A, U+F0000 + k for the
+# k-th id in `locs`. A sentinel prints nothing and is looked through by the
+# quote logic; the converter carries it through escaping into the markup
+# and replaces it, last of all, with `#cb-loc("id");` (the semicolon
+# ends the call, so a following "(", "[" or "." prints as text). In a `# ` heading
+# (whose title the template repeats in running heads) the sentinels move
+# to just after the heading block.
+LOC_BASE = 0xF0000
+_LOC_RE = re.compile("[\U000F0000-\U000FFFFD]")
+LOC_CALL_RE = re.compile(r'#cb-loc\("[^"\\]*"\);')
+
+
+def loc_sentinel(k: int) -> str:
+    """The sentinel character for the k-th location id."""
+    return chr(LOC_BASE + k)
 
 
 # A character right after the end of an inline call can extend or end the
@@ -218,7 +244,7 @@ def _curl_closing(text: str) -> str:
     def prev_index(i: int) -> int:
         j = i - 1
         while j >= 0:
-            if chars[j] == "*":
+            if chars[j] == "*" or _LOC_RE.match(chars[j]):
                 j -= 1
             elif chars[j] == "\x00":
                 return j          # a stashed call: prints, non-space
@@ -228,7 +254,7 @@ def _curl_closing(text: str) -> str:
 
     def next_char(i: int) -> str:
         j = i + 1
-        while j < n and chars[j] == "*":
+        while j < n and (chars[j] == "*" or _LOC_RE.match(chars[j])):
             j += 1
         if j < n and chars[j] == "\x00":
             # a stashed call right after: only a footnote-like marker would
@@ -356,6 +382,12 @@ CASE_HEADING_RE = re.compile(
 PART_HEADING_RE = re.compile(r"^Part\s+(?P<number>[\w.]+)\s*[\u2014\u2013-]+\s*(?P<title>.+)$")
 SECTION_NUM_RE = re.compile(r"^(?P<num>\d+(?:\.\d+)+)\s+(?P<title>.+)$")
 NOTES_HEAD_RE = re.compile(r"^notes\.?$", re.I)
+# A level-3 or level-4 head titling a figure ("Figure 3.4 — Priority of
+# independent inventors"). When at most FIGURE_GROUP_PARAS plain paragraphs
+# separate it from the figure, the head, the paragraphs and the figure are
+# kept together, in flow (see `_figure_group`).
+FIGURE_HEAD_RE = re.compile(r"^Figure\s+\d+(?:\.\d+)*\b")
+FIGURE_GROUP_PARAS = 3
 TABLE_ROW_RE = re.compile(r"^\|.*\|$")
 TABLE_SEP_RE = re.compile(r"^\|(\s*:?-{3,}:?\s*\|)+$")
 BULLET_RE = re.compile(r"^[-*]\s+(.*)$")
@@ -367,6 +399,34 @@ _NOTE_LABEL_RE = re.compile(r"^(\d+)\.\s+(.*)$", re.S)
 
 def _is_bullet(s: str) -> bool:
     return bool(BULLET_RE.match(s)) and not s.startswith("**") and not s.startswith("* *")
+
+
+_ROMAN_RE = re.compile(r"^\((?:ii|iii|iv|v|vi|vii|viii|ix|x)\)")
+
+
+def _statute_levels(blocks: list[str]) -> list[int]:
+    """Nesting depth of each statute paragraph by its opening designator, as
+    the U.S. Code nests them: (a) 0, (1) 1, (A) 2, (i) 3; -1 for a paragraph
+    with no designator (a lead-in or an editor's bracketed note). A lone
+    "(i)" is a clause only right after a subparagraph, and never when a
+    paragraph designator follows it ("(i)(1)"); otherwise a letter."""
+    levels, prev = [], -1
+    for b in blocks:
+        b = _LOC_RE.sub("", b)   # an index marker prints nothing and must not hide "(a)"
+        m = re.match(r"^\(([^)]{1,5})\)", b)
+        if not m:
+            lv = -1
+        elif m[1].isdigit():
+            lv = 1
+        elif _ROMAN_RE.match(b) or (m[1] == "i" and prev >= 2 and not b.startswith("(i)(")):
+            lv = 3
+        elif m[1].isupper():
+            lv = 2
+        else:
+            lv = 0
+        levels.append(lv)
+        prev = lv if lv >= 0 else prev
+    return levels
 
 
 def _fence_blocks(body: list[str]) -> list[str]:
@@ -435,9 +495,18 @@ class Conversion:
     fallthrough: list[tuple[int, str, str]] = field(default_factory=list)
 
 
+_MARK_PREFIX = "#cb-mark("
+
+
 class _Converter:
-    def __init__(self, markdown: str, base_dir: Path, root: Path | None):
+    def __init__(self, markdown: str, base_dir: Path, root: Path | None,
+                 marks: dict[int, str] | None = None, locs: list[str] | None = None):
         self.lines = markdown.splitlines()
+        self.locs = list(locs or [])
+        # line index -> mark id; each becomes #cb-mark("id") before the
+        # block that starts at (or first after) that line
+        self.marks = sorted((marks or {}).items())
+        self._after_opener: list[str] = []
         self.base_dir = Path(base_dir)
         self.root = Path(root).resolve() if root is not None else None
         self.fallthrough: list[tuple[int, str, str]] = []
@@ -537,6 +606,47 @@ class _Converter:
         credit = f"[{self._inline(attrs['credit'], line_no)}]" if "credit" in attrs else "none"
         return f"({tstr(src)}, {width}, {cap}, {credit}, {tstr(alt)})"
 
+    def _figure_group(self, start: int, level: int, title: str) -> tuple[str, int] | None:
+        """A figure-titling head, the plain paragraphs after it (at most
+        FIGURE_GROUP_PARAS) and the figures that follow them, as one
+        #figure-group: set in flow and kept on one page, so the title never
+        parts from its figure (a float would carry the figure away from
+        its head). None when anything else (a heading, list, fence, table,
+        footnote or more paragraphs) comes first."""
+        lines = self.lines
+        paras: list[str] = []
+        j = start + 1
+        while j < len(lines):
+            s = lines[j].strip()
+            if not s:
+                j += 1
+                continue
+            if IMAGE_RE.match(s):
+                break
+            if (j in self.footnote_lines or s.startswith(("#", ">", "|", ":::", "!["))
+                    or s in (r"\newpage", "---", ELLIPSIS) or _is_bullet(s)
+                    or NUMBERED_RE.match(s) or len(paras) == FIGURE_GROUP_PARAS):
+                return None
+            paras.append((j, s))
+            j += 1
+        else:
+            return None
+        # convert only once the group is certain: inline conversion records
+        # footnote calls
+        paras = [self._lead_in(s, j_) for j_, s in paras]
+        figures = []
+        while j < len(lines) and IMAGE_RE.match(lines[j].strip()):
+            figures.append(self._figure_args(IMAGE_RE.match(lines[j].strip()), j))
+            j += 1
+            k = j
+            while k < len(lines) and not lines[k].strip():
+                k += 1
+            if k < len(lines) and IMAGE_RE.match(lines[k].strip()):
+                j = k
+        body = "".join(f"[{p}], " for p in paras)
+        return (f"#figure-group({level}, [{self._inline(title, start)}], ({body}), "
+                + ", ".join(figures) + ")", j)
+
     def _claim(self, paras: list[str | tuple[str]], line_no: int,
                plain: int = 0) -> str:
         """#claim(item, ...). A preamble is `(num: [1.] or none, pre: [..])`,
@@ -606,7 +716,7 @@ class _Converter:
             return self._claim(raw, start), i + 1
         if role == "subdivision" and raw and all(isinstance(r, str) for r in raw):
             text = " ".join(raw)
-            kind = subdivision_kind(text)
+            kind = subdivision_kind(_LOC_RE.sub("", text))
             body = self._inline(text, start, smallcaps_limit=True) if kind == "caps" \
                 else self._inline(text, start)
             return f'#subdivision("{kind}", [{body}])', i + 1
@@ -619,11 +729,21 @@ class _Converter:
         lines = self.lines
         i = 0
         case_scope = False
+        marks = list(self.marks)
         while i < len(lines):
             s = lines[i].strip()
             if not s or i in self.footnote_lines:
                 i += 1
                 continue
+            if marks and marks[0][0] <= i:
+                due = []
+                while marks and marks[0][0] <= i:
+                    due.append(f"{_MARK_PREFIX}{tstr(marks.pop(0)[1])})")
+                if s.startswith("# ") and PART_HEADING_RE.match(_LOC_RE.sub("", s[2:]).strip()):
+                    # after the opener, which breaks to a new right-hand page
+                    self._after_opener = due
+                else:
+                    out.extend(due)
 
             if ROLE_FENCE_RE.match(s) and s != ":::":
                 block, i = self._role(i)
@@ -651,11 +771,18 @@ class _Converter:
                     out.append(self._claim(([label] if label else []) + paras,
                                            start, plain=1 if label else 0))
                     continue
-                blocks = [self._inline(b, start) for b in _fence_blocks(body)]
+                raw = _fence_blocks(body)
+                blocks = [f"#st-para({lv})[{self._inline(b, start)}]"
+                          for b, lv in zip(raw, _statute_levels(raw))]
                 lab = f"[{self._inline(label, start)}]" if label else "none"
+                head = ""
+                if label and " \u2014 " in label:
+                    cite, title = label.split(" \u2014 ", 1)
+                    head = (f", cite: [{self._inline(cite, start)}],"
+                            f" title: [{self._inline(title, start)}]")
                 paras = "\n\n".join(blocks)
-                out.append(f"#statute({lab}, [\n{paras}\n])" if paras
-                           else f"#statute({lab}, [])")
+                out.append(f"#statute({lab}, [\n{paras}\n]{head})" if paras
+                           else f"#statute({lab}, []{head})")
                 continue
 
             image = IMAGE_RE.match(s)
@@ -682,7 +809,7 @@ class _Converter:
                 i += 1
                 continue
             if s == "---":
-                out.append("#line(length: 100%, stroke: 0.4pt)")
+                out.append("#line(length: 100%, stroke: 0.75pt)")
                 i += 1
                 continue
             if s == ELLIPSIS:
@@ -692,16 +819,23 @@ class _Converter:
 
             if s.startswith("# "):
                 text = s[2:].strip()
+                # the template repeats a level-1 title in running heads:
+                # its location markers go just after the heading block
+                moved = "".join(_LOC_RE.findall(text))
+                text = _LOC_RE.sub("", text)
                 part = PART_HEADING_RE.match(text)
                 sec = SECTION_NUM_RE.match(text)
                 if part:
                     out.append(f"#part-opener({tstr(part.group('number'))}, "
                                f"[{self._inline(part.group('title').strip(), i)}])")
+                    out.extend(self._after_opener)
+                    self._after_opener = []
                 elif sec:
                     out.append(f"#section({tstr(sec.group('num'))}, "
                                f"[{self._inline(sec.group('title'), i)}])")
                 else:
                     out.append(f"#section(none, [{self._inline(text, i)}])")
+                out[-1] += moved
                 case_scope = False
                 i += 1
                 continue
@@ -722,14 +856,20 @@ class _Converter:
             if s.startswith("### ") or s.startswith("#### "):
                 level = 3 if s.startswith("### ") else 4
                 text = s[level + 1:].strip()
-                if level == 3 and NOTES_HEAD_RE.match(text):
-                    out.append("#notes-head()")
+                bare = _LOC_RE.sub("", text)   # classify as if no marker were there
+                group = self._figure_group(i, level, text) if FIGURE_HEAD_RE.match(bare) else None
+                if group:
+                    block, i = group
+                    out.append(block)
+                    continue
+                if level == 3 and NOTES_HEAD_RE.match(bare):
+                    out.append("#notes-head()" + "".join(_LOC_RE.findall(text)))
                 else:
                     out.append(f"#subhead({level}, [{self._inline(text, i)}])")
                 # An opinion subhead does not end the case: case scope ends
                 # at the next level-1 or level-2 heading, or at a Notes head
                 # (our apparatus, where lists are lists).
-                if NOTES_HEAD_RE.match(text):
+                if NOTES_HEAD_RE.match(bare):
                     case_scope = False
                 i += 1
                 continue
@@ -787,7 +927,7 @@ class _Converter:
                 out.append(f"#enum({', '.join(items)})")
                 continue
 
-            if JUDGE_LINE_RE.match(s):
+            if JUDGE_LINE_RE.match(_LOC_RE.sub("", s)):
                 limit = True if len(s) <= 240 else 100
                 out.append(f"#judge([{self._inline(s, i, smallcaps_limit=limit)}])")
                 i += 1
@@ -807,12 +947,20 @@ class _Converter:
             para = self._lead_in(s, i)
             # The paragraph right after a block quote continues the quoted
             # passage's paragraph and is set flush left (ruling 4).
-            if out and out[-1].startswith("#blockquote("):
+            previous = [block for block in out if not block.startswith(_MARK_PREFIX)]
+            if previous and previous[-1].startswith("#blockquote("):
                 para = f"#noindent([{para}])"
             out.append(para)
             i += 1
 
-        return Conversion("\n\n".join(out) + "\n", self.fallthrough)
+        out.extend(f"{_MARK_PREFIX}{tstr(mark)})" for _line, mark in marks)
+        typst = "\n\n".join(out) + "\n"
+        if self.locs:
+            typst = _LOC_RE.sub(
+                lambda m: f"#cb-loc({tstr(self.locs[ord(m.group()) - LOC_BASE])});", typst)
+        else:
+            typst = _LOC_RE.sub("", typst)
+        return Conversion(typst, self.fallthrough)
 
     def _classify_fallthrough(self, i: int, s: str, case_scope: bool) -> None:
         if s.lower().lstrip("*").startswith("source:"):
@@ -827,18 +975,33 @@ class _Converter:
             self._note_fallthrough(i, "all-caps line in a case (role?)", s)
 
 
-def convert(markdown: str, base_dir: Path, root: Path | None = None) -> Conversion:
+def convert(markdown: str, base_dir: Path, root: Path | None = None,
+            marks: dict[int, str] | None = None, locs: list[str] | None = None) -> Conversion:
     """Like markdown_to_typst, also returning the lines that fell through
     to a plain paragraph although they look like structure."""
-    return _Converter(markdown, base_dir, root).convert()
+    return _Converter(markdown, base_dir, root, marks, locs).convert()
 
 
-def markdown_to_typst(markdown: str, base_dir: Path, root: Path | None = None) -> str:
+def markdown_to_typst(markdown: str, base_dir: Path, root: Path | None = None,
+                      marks: dict[int, str] | None = None,
+                      locs: list[str] | None = None) -> str:
     """Typst markup for assembled casebook markdown.
 
     `base_dir` resolves figure paths, as in render.build_story. Figure paths
     are emitted absolute; pass `root` (the directory given to
     `typst compile --root`) to emit them root-relative ("/figures/x.png")
     instead. Without `root`, compile with root "/".
+
+    `marks` (markdown line index -> id) places an invisible
+    `#cb-mark("id")` (a labelled metadata, `<cb-comp>`) before the block
+    starting at that line, or the first block after it; a mark due at a
+    part heading goes after the `#part-opener`, so it lands on the opener's
+    right-hand page rather than the page the opener breaks away from. The
+    volume build uses one mark per manifest component to map components to
+    pages. Marks print nothing.
+
+    `locs` (a list of ids) turns each location sentinel in the markdown
+    (`loc_sentinel(k)`, already inserted by the caller) into an inline
+    `#cb-loc("locs[k]")`. Without `locs`, sentinels are dropped.
     """
-    return convert(markdown, base_dir, root).typst
+    return convert(markdown, base_dir, root, marks, locs).typst

@@ -57,6 +57,20 @@ def compile_typst(source: Path, out_pdf: Path, root: Path) -> list[str]:
     return _warnings(proc.stderr)
 
 
+def eval_typst(source: Path, root: Path, expression: str):
+    """Evaluate `expression` in the context of the compiled document
+    `source` (`typst eval --in`, same fonts and root as compile_typst) and
+    return the JSON-decoded value. Used to read labels' pages back."""
+    import json
+    cmd = [str(find_typst()), "eval", "--in", str(source), "--root", str(root),
+           "--font-path", str(FONT_DIR), "--ignore-system-fonts",
+           "--format", "json", expression]
+    proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise TypstError(proc.stderr)
+    return json.loads(proc.stdout)
+
+
 def _warnings(stderr: str) -> list[str]:
     """Split Typst's stderr into one string per "warning:" block."""
     blocks: list[list[str]] = []

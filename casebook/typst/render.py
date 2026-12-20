@@ -16,7 +16,7 @@ from pathlib import Path
 
 from casebook.figures import IMAGE_RE
 from casebook.typst.convert import PART_HEADING_RE, markdown_to_typst, tstr
-from casebook.typst.toolchain import compile_typst
+from casebook.typst.toolchain import compile_typst, eval_typst
 
 BOOK_TEMPLATE = Path(__file__).resolve().parent / "book.typ"
 
@@ -85,6 +85,39 @@ def strip_for_kdp(pdf: Path) -> None:
         raise
 
 
+def compile_private(source_text: str, out_path: Path, root: Path, figures: list[Path],
+                    asset_bytes: dict[Path, bytes] | None = None,
+                    query: str | None = None) -> tuple[list[str], object]:
+    """Compile `source_text` (which imports the book template) to
+    `out_path` in a private temporary root holding only the template and
+    immutable copies of `figures` (paths under `root`). Even simultaneous
+    builds never share generated files. A debug copy of the source goes
+    beside the PDF (`.typ`). With `query`, also evaluate that Typst
+    expression against the same document (`toolchain.eval_typst`) and
+    return its value. Returns (warnings, query value or None)."""
+    out_path = Path(out_path)
+    value = None
+    with tempfile.TemporaryDirectory(prefix="casebook-typst-") as temporary:
+        private_root = Path(temporary)
+        build = private_root / BUILD_DIR
+        build.mkdir()
+        for figure in dict.fromkeys(figures):
+            target = private_root / figure.relative_to(root)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(asset_bytes[figure] if asset_bytes is not None
+                               else figure.read_bytes())
+        shutil.copyfile(BOOK_TEMPLATE, build / BOOK_TEMPLATE.name)
+        source = build / f"{out_path.stem}.typ"
+        source.write_text(source_text, encoding="utf-8")
+        typst_warnings = compile_typst(source, out_path, private_root)
+        if query is not None:
+            value = eval_typst(source, private_root, query)
+        # The debug source records the exact generated text. Its template
+        # lives in the installed engine and its assets belong to this run.
+        shutil.copyfile(source, out_path.with_suffix(".typ"))
+    return typst_warnings, value
+
+
 def render_typst_pdf(
     markdown: str,
     out_path: Path,
@@ -117,29 +150,12 @@ def render_typst_pdf(
     body = markdown_to_typst(markdown, base_dir, root=root)
     figures = _figure_paths(markdown, base_dir)
     draft = "none" if kdp else tstr(f"Draft \u00b7 {title} \u00b7 {version}")
-    with tempfile.TemporaryDirectory(prefix="casebook-typst-") as temporary:
-        private_root = Path(temporary)
-        build = private_root / BUILD_DIR
-        build.mkdir()
-        for figure in dict.fromkeys(figures):
-            target = private_root / figure.relative_to(root)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(asset_bytes[figure] if asset_bytes is not None
-                               else figure.read_bytes())
-        shutil.copyfile(BOOK_TEMPLATE, build / BOOK_TEMPLATE.name)
-        source = build / f"{out_path.stem}.typ"
-        source.write_text(
-            f'#import "{BOOK_TEMPLATE.name}": *\n'
-            f"#show: book.with(part-title: {tstr(running_part_title(title))}, "
-            f"draft: {draft})\n\n" + body,
-            encoding="utf-8",
-        )
-        typst_warnings = compile_typst(source, out_path, private_root)
-        if warnings is not None:
-            warnings.extend(typst_warnings)
-        # The debug source records the exact generated text. Its template
-        # lives in the installed engine and its assets belong to this run.
-        shutil.copyfile(source, out_path.with_suffix(".typ"))
+    source_text = (f'#import "{BOOK_TEMPLATE.name}": *\n'
+                   f"#show: book.with(part-title: {tstr(running_part_title(title))}, "
+                   f"draft: {draft})\n\n" + body)
+    typst_warnings, _ = compile_private(source_text, out_path, root, figures, asset_bytes)
+    if warnings is not None:
+        warnings.extend(typst_warnings)
     if kdp and strip_kdp:
         strip_for_kdp(out_path)
     return out_path

@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Casebook volume manifest",
+  "description": "One printed volume: the title and copyright matter, and the unit manifests that make up its body, in order. Paths are relative to this manifest. A value of exactly 'TODO-POLK' (or one starting 'TODO-POLK') marks metadata the author has yet to supply: draft builds print it, KDP preflight fails on it.",
+  "type": "object",
+  "required": ["id", "title", "volume_label", "edition", "author", "author_title",
+               "institution", "version", "parts", "license", "sources_component_suffix"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {"type": "string", "pattern": "^[a-z0-9-]+$"},
+    "title": {"type": "string", "minLength": 1},
+    "volume_label": {"type": "string", "minLength": 1},
+    "edition": {"type": "string", "minLength": 1},
+    "author": {"type": "string", "minLength": 1},
+    "author_title": {"type": "string", "minLength": 1},
+    "institution": {"type": "string", "minLength": 1},
+    "version": {"type": "string", "minLength": 1},
+    "isbn": {"type": "string", "minLength": 1},
+    "imprint": {"type": "string", "minLength": 1,
+                "description": "Optional imprint line (e.g. 'Independently published'), printed on the copyright page under the ISBN."},
+    "license": {"type": "string", "minLength": 1,
+                "description": "Markdown file printed on the copyright page."},
+    "colophon": {"type": "string", "minLength": 1,
+                 "description": "Optional Markdown file printed on a colophon page, the recto after the copyright page. A leading '# ' line is its heading."},
+    "statutes": {"type": "string", "minLength": 1,
+                 "description": "Optional Markdown file set as the Selected Patent Statutes back-matter section, after Sources and Reuse. A leading '# ' line is its title."},
+    "apparatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional ledgers for the back-matter Table of Cases and Index (casebook/apparatus.py). Each is JSON; anchors are verbatim, unique substrings of a part's markdown, and pages are computed on every build.",
+      "properties": {
+        "table_of_cases": {"type": "string", "minLength": 1},
+        "index": {"type": "string", "minLength": 1}
+      }
+    },
+    "sources_component_suffix": {"type": "string", "minLength": 1,
+                                 "description": "Components whose path ends with this are left out of each part and gathered into the back-matter Sources and Reuse section, one subsection per part."},
+    "parts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "oneOf": [
+          {"type": "string", "minLength": 1},
+          {
+            "type": "object",
+            "required": ["unit"],
+            "additionalProperties": false,
+            "properties": {
+              "unit": {"type": "string", "minLength": 1},
+              "opener": {
+                "enum": ["from-title"],
+                "description": "The part's own text has no '# Part N — Title' heading; the volume sets the part opener from the unit manifest's title (which must read 'Part N — Title'). The added heading is part of what that part's PDF range is verified against."
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

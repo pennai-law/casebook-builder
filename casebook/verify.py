@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import re
 import json
 from collections import Counter
@@ -1892,6 +1893,11 @@ def _typst_quotes_and_code(line: str) -> str:
     return "".join(out)
 
 
+# False while verifying a range set in appendix style, whose statute blocks
+# print their label without the "STATUTE:" callout (the statutes appendix).
+_STATUTE_CALLOUT: contextvars.ContextVar[bool] = contextvars.ContextVar("statute_callout", default=True)
+
+
 def _sentences(markdown: str, renderer: str = "reportlab", *, exact: bool = False) -> list[str]:
     """Pull the substantial prose sentences out of assembled markdown --
     the text the renderer is expected to typeset onto the page verbatim
@@ -1959,7 +1965,7 @@ def _sentences(markdown: str, renderer: str = "reportlab", *, exact: bool = Fals
     if typst:
         text = ROLE_FENCE_RE.sub("", text)
         text = re.sub(r"(?m)^:::(statute|claim)\s*(.*)$",
-                      lambda m: _CHUNK_BOUNDARY + ("STATUTE: " if exact and m[1] == "statute" else "")
+                      lambda m: _CHUNK_BOUNDARY + ("STATUTE: " if exact and m[1] == "statute" and _STATUTE_CALLOUT.get() else "")
                       + m[2] + _CHUNK_BOUNDARY, text)
         if exact:
             text = re.sub(r"(?im)^###\s+notes\.?$", "### NOTES", text)
@@ -2724,8 +2730,11 @@ def _verify_typst(doc, markdown: str, vocabulary: frozenset[str], base_dir=None,
 
 
 def verify_pdf(pdf_path, markdown: str, renderer: str | None = None, *,
-               base_dir=None, asset_bytes=None, require_footnote_links=False) -> list[Finding]:
+               base_dir=None, asset_bytes=None, require_footnote_links=False,
+               statute_callout=True) -> list[Finding]:
     """Check the PDF a student actually receives against reviewed markdown.
+    `statute_callout=False` for a range whose statute blocks carry no
+    "STATUTE:" label (the statutes appendix).
 
     Typst verification compares the complete ordered text of the body,
     footnotes and floated captions, in both directions. It preserves case
@@ -2753,8 +2762,12 @@ def verify_pdf(pdf_path, markdown: str, renderer: str | None = None, *,
             renderer = _detect_renderer(doc)
         if renderer == "typst":
             # a sentence the source repeats reports one shortfall once
-            return list(dict.fromkeys(_verify_typst(doc, markdown, vocabulary, base_dir, asset_bytes,
-                                                        require_footnote_links)))
+            token = _STATUTE_CALLOUT.set(statute_callout)
+            try:
+                return list(dict.fromkeys(_verify_typst(doc, markdown, vocabulary, base_dir,
+                                                        asset_bytes, require_footnote_links)))
+            finally:
+                _STATUTE_CALLOUT.reset(token)
         if renderer != "reportlab":
             raise ValueError(f"unknown renderer {renderer!r}")
         rendered = _normalise(

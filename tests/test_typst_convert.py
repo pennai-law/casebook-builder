@@ -95,7 +95,7 @@ def test_statute_fence():
     assert out.strip().startswith("#statute([35 U.S.C. §~103 — Conditions for patentability], [")
     # wrapped lines join; a blank line is a paragraph break
     assert "obtained though the claimed" in out
-    assert "disclosed.\n\nPatentability" in out
+    assert "disclosed.]\n\n#st-para(-1)[Patentability" in out
 
 
 def test_unterminated_statute_fence_raises():
@@ -385,7 +385,9 @@ def test_fence_bodies_keep_line_start_markers_literal(tmp_path):
           "::: claim\n1. The court\n- item\n:::")
     typ = conv(md)
     assert "#enum" not in typ and "#list" not in typ
-    inner = re.findall(r"\[\n?(1\\\. The court.*?)\n?\]\)", typ, re.S)
+    statute = re.search(r"#statute\(.*?\n\]\)", typ, re.S).group(0)
+    inner = ['#import "book.typ": statute, st-para\n'
+             '#show: body => { set text(font: "Baskervville"); body }\n' + statute]
     # the claim's number is split off to hang: its paragraphs print the
     # same characters through the template
     import shutil
@@ -396,7 +398,7 @@ def test_fence_bodies_keep_line_start_markers_literal(tmp_path):
     assert len(inner) == 2
     for i, chunk in enumerate(inner):
         got = _flat(_compile_text(tmp_path, chunk, name=f"c{i}"))
-        assert got == "1. The court - item"
+        assert got.replace("STATUTE: Label ", "") == "1. The court - item"
 
 
 def test_footnote_marker_consumed_once():
@@ -686,3 +688,39 @@ def test_title_case_dyk_is_a_judge_but_narrative_is_prose():
     assert attributed.startswith('#judge(')
     ordinary = conv('Writing for a five-member plurality, Judge Lourie concluded the claims were invalid.')
     assert not ordinary.startswith('#judge(')
+
+
+# --- figure-titling heads and component marks ---------------------------------
+
+def test_figure_head_kept_with_its_figure(tmp_path):
+    _png(tmp_path / "f.png")
+    md = ("### Figure 3.4 — Priority of inventors\n\nWhen inventors claim it, the first wins.\n\n"
+          "![Timeline](f.png)\n\nAfter the figure.\n")
+    out = conv(md, tmp_path)
+    assert out.startswith("#figure-group(3, [Figure 3\\.4 — Priority of inventors], "
+                          "([When inventors claim it, the first wins.], ), (")
+    assert "#fig(" not in out and "After the figure." in out
+
+
+def test_figure_head_with_long_text_is_a_plain_subhead(tmp_path):
+    _png(tmp_path / "f.png")
+    paras = "\n\n".join(f"Paragraph {k}." for k in range(4))
+    out = conv(f"### Figure 3.4 — Long\n\n{paras}\n\n![Timeline](f.png)\n", tmp_path)
+    assert "#figure-group" not in out and out.startswith("#subhead(3,")
+    out = conv("### Figure 3.4 — Then a head\n\nText.\n\n### Notes\n\n![T](f.png)\n", tmp_path)
+    assert "#figure-group" not in out
+
+
+def test_component_marks(tmp_path):
+    md = "# Part 4 — Nonobviousness\n\nIntro text.\n\n# 4.1 Origins\n\nMore text.\n"
+    out = conv(md, tmp_path, marks={0: "c1", 4: "c2"})
+    blocks = out.strip().split("\n\n")
+    assert blocks[0].startswith("#part-opener(") and blocks[1] == '#cb-mark("c1")'
+    assert blocks[3] == '#cb-mark("c2")' and blocks[4].startswith("#section(")
+    assert conv(md, tmp_path) == conv(md, tmp_path, marks=None)
+    assert "cb-mark" not in conv(md, tmp_path)
+
+
+def test_mark_does_not_break_noindent_after_quote(tmp_path):
+    md = "> A quoted passage.\n\nand so it continues.\n"
+    assert "#noindent(" in conv(md, tmp_path, marks={2: "c9"})

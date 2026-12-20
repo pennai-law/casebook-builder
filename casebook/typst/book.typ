@@ -34,10 +34,20 @@
 
 // ---- running-head state ----------------------------------------------------
 #let part-title-state = state("cb-part-title", none)
+// Folio numbering: "1" in the body; "i" in a volume's front matter, until
+// #body-start() resets the page counter to 1 and switches to arabic.
+#let folio-style = state("cb-folio-style", "1")
+// "front" in a volume's front matter (display pages: no head, folio or
+// draft line), else "body".
+#let matter = state("cb-matter", "body")
+
+// Rules: KDP asks for lines of at least 0.75 pt, so no rule is thinner.
+#let rule-weight = 0.75pt
 
 #let head-text(body) = text(font: sans, weight: "bold", stretch: 85%,
                             size: 9pt, hyphenate: false, body)
-#let folio-text(n) = text(font: serif, weight: "bold", size: 11.5pt, str(n))
+#let folio-text(n) = text(font: serif, weight: "bold", size: 11.5pt,
+                          numbering(folio-style.get(), n))
 
 // The first family in the current font list, lower-cased (needs context).
 #let first-face() = {
@@ -46,30 +56,53 @@
   lower(if type(f) == dictionary { f.name } else { f })
 }
 
+// Pages that open something on a right-hand page (a part, the back
+// matter, a display page of the front matter): no running head there.
 #let opener-pages() = query(<cb-opener>).map(o => o.location().page())
+
+// Blank pages: those a #to-recto() break skipped over, strictly between the
+// page of the label before the break and the page of the label after it.
+// Neither label moves to a later page (zero-height tags stay with the
+// content before them), so no layout decision depends on introspection.
+#let blank-pages() = {
+  let before = query(<cb-before-break>).map(m => m.location().page())
+  let after = query(<cb-after-break>).map(m => m.location().page())
+  let out = ()
+  for (b, a) in before.zip(after) {
+    for p in range(b + 1, a) { out.push(p) }
+  }
+  out
+}
 
 #let running-head() = context {
   let pg = here().page()
-  if pg in opener-pages() { return }
+  if matter.get() == "front" or pg in opener-pages() or pg in blank-pages() { return }
   let n = counter(page).get().first()
-  if calc.even(n) {
+  if calc.even(pg) {
     // left-hand page: folio, then "Part N. Title" at the right
     grid(columns: (auto, 1fr), align: (left, right),
          folio-text(n), head-text(part-title-state.get()))
   } else {
     // right-hand page: the section in force, then the folio. A section
     // that starts on this page wins over the one carried in from before.
-    let on-page = query(<cb-sec>).filter(m => m.location().page() == pg)
-    let before = query(selector(<cb-sec>).before(here()))
+    // Only sections of the current part count (those after the last
+    // opener); with none yet, the part title stands in.
+    let openers = query(selector(<cb-opener>).before(here()))
+    let scope = if openers.len() > 0 {
+      selector(<cb-sec>).after(openers.last().location())
+    } else { selector(<cb-sec>) }
+    let on-page = query(scope).filter(m => m.location().page() == pg)
+    let before = query(scope.before(here()))
     let cur = if on-page.len() > 0 { on-page.first().value }
               else if before.len() > 0 { before.last().value }
-              else { none }
+              else { part-title-state.get() }
     grid(columns: (1fr, auto), align: (left, right), head-text(cur), folio-text(n))
   }
 }
 
 #let running-foot(draft) = context {
   let pg = here().page()
+  if matter.get() == "front" or pg in blank-pages() { return }
   let folio = if pg in opener-pages() {
     align(right, folio-text(counter(page).get().first()))
   }
@@ -79,8 +112,30 @@
   stack(dir: ttb, spacing: 6pt, folio, line)
 }
 
+// Break to the next right-hand (odd) page. A blank left-hand page, when
+// parity needs one, carries no running head, folio or draft line (see
+// blank-pages()); the page counter still counts it.
+#let to-recto() = {
+  [#metadata(none) <cb-before-break>]
+  pagebreak(weak: true, to: "odd")
+  [#metadata(none) <cb-after-break>]
+}
+
+// An invisible component label, placed by the converter's `marks`.
+#let cb-mark(id) = [#metadata(id) <cb-comp>]
+
+// An invisible location marker, inline where a table-of-cases or index
+// anchor starts (the converter's `locs`). The apparatus asks for its page.
+// Off inside the Contents, which repeats captions that carry markers: a
+// marker laid out there would send its entry to a front-matter page.
+#let toc-mode = state("cb-toc-mode", false)
+#let cb-loc(id) = context { if not toc-mode.get() [#metadata(id) <cb-loc>] }
+
+// A Contents entry: kind "part", "section", "case", "notes" or "back".
+#let toc-entry(kind, num, title) = [#metadata((kind: kind, num: num, title: title)) <cb-toc>]
+
 // ---- the book ----------------------------------------------------------------
-#let book(part-title: none, draft: none, body) = {
+#let book(part-title: none, draft: none, folio-numbering: "1", body) = {
   set document(title: none)
   set page(
     width: trim-width, height: trim-height,
@@ -117,7 +172,7 @@
   // number, `numbering: n => "4"`), never the running footnote counter.
   // The entry prints the number and a space, as the opinion numbers it.
   set footnote(numbering: "1")
-  set footnote.entry(separator: line(length: 1in, stroke: 0.4pt),
+  set footnote.entry(separator: line(length: 1in, stroke: rule-weight),
                      clearance: 8pt, gap: 2pt, indent: 0pt)
   show footnote.entry: it => {
     let loc = it.note.location()
@@ -139,13 +194,14 @@
   show list: it => block(above: 5pt, below: 5pt, it)
   show enum: it => block(above: 5pt, below: 5pt, it)
 
-  set table(stroke: 0.4pt, inset: 4pt)
+  set table(stroke: rule-weight, inset: 4pt)
   show table: set text(size: 9pt)
   show table: set par(justify: false, first-line-indent: (amount: 0pt, all: true))
   show table.cell.where(y: 0): set text(weight: "bold")
   show table: it => block(above: 8pt, below: 8pt, it)
 
   part-title-state.update(part-title)
+  folio-style.update(folio-numbering)
   body
 }
 
@@ -153,13 +209,14 @@
 // Opens on a right-hand page: a rule from the left margin into "PART 4",
 // the title in large small caps below. No running head; folio at the foot.
 #let part-opener(number, title) = {
-  pagebreak(weak: true, to: "odd")
+  to-recto()
   part-title-state.update([Part #number. #title])
-  [#metadata(number) <cb-opener>]
+  [#metadata((kind: "part", label: number)) <cb-opener>]
+  toc-entry("part", number, title)
   block(width: 100%, above: 0pt, below: 0pt, {
     set par(first-line-indent: 0pt, justify: false)
     grid(columns: (1fr, auto), column-gutter: 5pt, align: bottom,
-      pad(bottom: 4pt, line(length: 100%, stroke: 0.6pt)),
+      pad(bottom: 4pt, line(length: 100%, stroke: rule-weight)),
       text(font: sc-sans, weight: 430, size: 24pt, hyphenate: false,
            smallcaps[Part #number]))
   })
@@ -179,6 +236,7 @@
   let running = if num == none { title } else { [#num #title] }
   block(above: 22pt, below: 13pt, sticky: true, breakable: false, width: 100%, {
     [#metadata(running) <cb-sec>]
+    toc-entry("section", num, title)
     set par(first-line-indent: 0pt, justify: false, leading: 3pt)
     set text(size: 12.5pt, weight: "bold", style: "italic", hyphenate: false)
     if num == none { upper(title) } else {
@@ -200,6 +258,7 @@
 }
 
 #let notes-head() = block(above: 20pt, below: 9pt, sticky: true, {
+  toc-entry("notes", none, [Notes])
   set par(first-line-indent: 0pt, justify: false)
   text(font: sans, weight: "bold", size: 11pt, tracking: 0.02em)[NOTES]
 })
@@ -210,10 +269,11 @@
 // with the opinion's first lines.
 #let case-caption(name, cite) = block(above: 20pt, below: 12pt, sticky: true,
                                       breakable: false, width: 100%, {
+  toc-entry("case", none, name)
   set par(first-line-indent: 0pt, justify: false, leading: 3pt)
   stack(dir: ttb, spacing: 3.5pt,
     text(font: sans, size: 12.5pt, hyphenate: false, name),
-    line(length: 100%, stroke: 0.6pt),
+    line(length: 100%, stroke: rule-weight),
     pad(left: 14pt, top: 1.5pt, text(font: sans, size: 8.5pt, hyphenate: false, cite)))
 })
 
@@ -223,7 +283,41 @@
 // ---- statute callout -------------------------------------------------------------------
 // A centered "STATUTE:" callout with the whole label below it, then the
 // text indented on both sides, ragged right.
-#let statute(label, body) = {
+// "callout" in the parts; "appendix" in the Selected Patent Statutes, where
+// each block opens with its citation in bold, a rule separates the blocks
+// and the paragraphs nest by designator.
+#let statute-style = state("cb-statute-style", "callout")
+#let appendix-statutes = counter("cb-appendix-statutes")
+
+// One statute paragraph at nesting `level` (-1: no designator). Flat in the
+// parts; indented 1.4 em a level, designator hanging, in the appendix.
+#let st-para(level, body) = context {
+  if statute-style.get() == "appendix" {
+    let step = 1.4em
+    block(above: 5pt, below: 5pt, width: 100%,
+      inset: (left: calc.max(level, 0) * step),
+      par(hanging-indent: if level >= 0 { step } else { 0pt }, body))
+  } else { body }
+}
+
+#let statute(label, body, cite: none, title: none) = context {
+  if statute-style.get() == "appendix" {
+    block(above: 16pt, below: 0pt, sticky: true, breakable: false, width: 100%, {
+      if appendix-statutes.get().first() > 0 {
+        line(length: 100%, stroke: rule-weight)
+        v(10pt)
+      }
+      set par(first-line-indent: 0pt, justify: false, leading: 3pt)
+      set text(hyphenate: false)
+      if cite != none { strong(cite) + [ \u{2014} ] + title }
+      else if label != none { strong(label) }
+    })
+    appendix-statutes.step()
+    block(above: 8pt, below: 14pt, width: 100%, {
+      set par(first-line-indent: 0pt, justify: false, spacing: 5pt)
+      body
+    })
+  } else {
   block(above: 16pt, below: 0pt, sticky: true, breakable: false, width: 100%, {
     set par(first-line-indent: 0pt, justify: false, leading: 3pt)
     set text(hyphenate: false)
@@ -237,6 +331,7 @@
     set par(first-line-indent: 0pt, justify: false, spacing: 5pt)
     body
   })
+  }
 }
 
 // ---- block quote and claim ---------------------------------------------------------------
@@ -422,3 +517,353 @@
 }
 
 #let fig(src, width, caption, credit, alt) = figs((src, width, caption, credit, alt))
+
+// A head that titles a figure ("Figure 3.4 — ..."), the short explanation
+// under it and the figure itself, set in flow and kept on one page (unless
+// the group is taller than a page), so the title stays with its figure.
+#let figure-group(level, title, paras, ..figures) = context {
+  let body = {
+    subhead(level, title)
+    for p in paras { par(p) }
+    for (src, width, caption, credit, alt) in figures.pos() {
+      let w = if width == none { measure(image(src), width: fig-measure).width }
+              else { width * fig-measure }
+      v(fig-clearance, weak: true)
+      fig-block(src, w, caption, credit, alt)
+    }
+  }
+  let fits = measure(block(width: text-measure, body)).height <= text-height
+  block(width: 100%, breakable: not fits, above: 16pt, below: fig-clearance, body)
+}
+
+
+// ---- volume: front matter, body and back matter ---------------------------
+// A volume (casebook/volume.py) is laid out as
+//   #front-start()
+//   #half-title  (i)   blank (ii)   #title-page (iii)   #copyright-page (iv)
+//   #colophon-page (v, optional; then a blank verso)
+//   #hook("contents")   #half-title (second, a recto)   blank
+//   #body-start()       parts, each from its #part-opener, arabic from 1
+//   #back-opener("Sources and Reuse")   #hook("statutes")
+//   #table-of-cases(...) or #hook("table-of-cases")
+//   #index-section(...) or #hook("index")   #page-map-export()
+// Front-matter pages carry no running head, folio or draft line (the
+// `matter` state). Each recto display page is labelled <cb-opener> (kind
+// "half-title" or "title"), so preflight accepts the blank verso before it.
+
+#let display(body) = block(width: 100%, height: 1fr, above: 0pt, below: 0pt, {
+  set par(first-line-indent: (amount: 0pt, all: true), justify: false)
+  set text(hyphenate: false)
+  body
+})
+
+// A rule, then the title in small caps at the right.
+#let half-title(title) = {
+  to-recto()
+  [#metadata((kind: "half-title", label: none)) <cb-opener>]
+  display({
+    v(150pt)
+    line(length: 100%, stroke: rule-weight)
+    v(8pt)
+    align(right, text(font: sc-sans, weight: 430, size: 24pt, smallcaps(title)))
+  })
+}
+
+#let title-page(title: none, volume-label: none, edition: none, author: none,
+                author-title: none, institution: none) = {
+  to-recto()
+  [#metadata((kind: "title", label: none)) <cb-opener>]
+  display({
+    v(96pt)
+    align(center, text(font: sc-sans, weight: 430, size: 36pt, smallcaps(title)))
+    v(16pt)
+    align(center, text(font: sc-sans, weight: 430, size: 15pt, tracking: 0.04em,
+                       upper(volume-label)))
+    v(26pt)
+    align(center, text(style: "italic", size: 12pt, edition))
+    v(1fr)
+    align(center, text(font: sc-sans, weight: 430, size: 17pt, author))
+    v(5pt)
+    align(center, text(style: "italic", size: 11pt, author-title))
+    v(1fr)
+    align(center, text(font: sc-sans, weight: 430, size: 11pt, tracking: 0.03em,
+                       upper(institution)))
+    v(12pt)
+  })
+}
+
+// The copyright page, the verso after the title page: small type set from
+// the foot of the page.
+#let copyright-page(body) = {
+  pagebreak(weak: true)
+  display({
+    set text(size: 8.5pt)
+    set par(leading: 10.5pt - 8.5pt, spacing: 6pt)
+    v(1fr)
+    body
+  })
+}
+
+// The colophon: how the book was made, on the recto after the copyright page.
+#let colophon-page(head, body) = {
+  to-recto()
+  [#metadata((kind: "title", label: none)) <cb-opener>]
+  display({
+    set text(size: 9pt)
+    set par(leading: 11.5pt - 9pt, spacing: 7pt, justify: true)
+    v(72pt)
+    if head != [] {
+      align(center, text(font: sc-sans, weight: 430, size: 13pt, tracking: 0.04em, smallcaps(head)))
+      v(14pt)
+    }
+    body
+  })
+}
+
+#let copyright-head(body) = block(above: 10pt, below: 4pt, sticky: true,
+                                  text(weight: "bold", body))
+
+// ---- Summary of Contents and Contents (a commercial casebook) ------------------------------------
+// Both are built from the <cb-toc> entries the openers, section heads, case
+// captions and notes heads leave, with the folio each one lands on, so they
+// are regenerated on every build. Front-matter pages: no head or folio.
+#let front-opener(title, label) = {
+  to-recto()
+  [#metadata((kind: "title", label: none)) <cb-opener>]
+  [#metadata(label) <cb-hook>]
+  block(width: 100%, above: 0pt, below: 0pt, line(length: 100%, stroke: rule-weight))
+  v(10pt)
+  block(width: 100%, above: 0pt, below: 0pt, {
+    set par(first-line-indent: 0pt, justify: false, leading: 6pt)
+    align(center, text(font: sc-sans, weight: 430, size: 26pt, tracking: 0.02em,
+                       hyphenate: false, upper(title)))
+  })
+  v(40pt)
+}
+
+#let toc-folio(loc) = {
+  let n = counter(page).at(loc).first()
+  let style = loc.page-numbering()
+  if style == none { str(n) } else { numbering(style, n) }
+}
+
+// One line: `indent`, then the title (wrapping under itself), the folio at
+// the right margin on the title's last line.
+#let toc-line(indent, num, title, folio, above: 0pt, weight: "regular", num-width: 2.6em) = block(
+    above: above, below: 3pt, breakable: false, width: 100%, {
+  set par(first-line-indent: 0pt, justify: false, hanging-indent: 0pt)
+  set text(weight: weight, hyphenate: false)
+  grid(columns: (indent, 1fr, auto), column-gutter: (0pt, 10pt),
+    [], if num == none { title } else { grid(columns: (num-width, 1fr), num, title) },
+    align(bottom + right, folio))
+})
+
+#let toc-entries() = query(<cb-toc>).filter(m => m.location().page() > here().page())
+
+#let summary-of-contents() = {
+  front-opener("Summary of Contents", "summary-of-contents")
+  set text(size: 10pt)
+  context {
+    toc-mode.update(true)
+    for m in toc-entries() {
+      let e = m.value
+      if e.kind == "part" {
+        toc-line(0pt, [Part #e.num], e.title, toc-folio(m.location()), above: 5pt, num-width: 4em)
+      } else if e.kind == "back" {
+        toc-line(0pt, none, e.title, toc-folio(m.location()), above: 5pt)
+      }
+    }
+    toc-mode.update(false)
+  }
+}
+
+#let contents-section() = {
+  front-opener("Contents", "contents")
+  set text(size: 9.5pt)
+  context {
+    toc-mode.update(true)
+    let first-back = true
+    for m in toc-entries() {
+      let e = m.value
+      let f = toc-folio(m.location())
+      if e.kind == "part" {
+        toc-line(0pt, [Part #e.num], e.title, f, above: 14pt, weight: "bold", num-width: 4em)
+      } else if e.kind == "section" {
+        toc-line(0pt, e.num, e.title, f, above: 3pt)
+      } else if e.kind == "case" {
+        toc-line(4em, none, emph(e.title), f)
+      } else if e.kind == "notes" {
+        toc-line(4em, none, e.title, f)
+      } else if e.kind == "back" {
+        toc-line(0pt, none, e.title, f, above: if first-back { 14pt } else { 3pt }, weight: "bold")
+        first-back = false
+      }
+    }
+    toc-mode.update(false)
+  }
+}
+
+// Phase 3 fills these (contents, statutes, table of cases, index); for now
+// each is an invisible label recording where its pages will go.
+#let hook(name) = [#metadata(name) <cb-hook>]
+
+// The volume's front matter starts: no running heads, roman folios.
+#let front-start() = {
+  matter.update("front")
+  folio-style.update("i")
+}
+
+// The body starts on a right-hand page numbered 1, in arabic.
+#let body-start() = {
+  to-recto()
+  counter(page).update(1)
+  folio-style.update("1")
+  matter.update("body")
+  [#metadata("body") <cb-body>]
+}
+
+// A back-matter section opener (Sources and Reuse, Table of Cases, Index):
+// a right-hand page, a full rule, the title in capitals. Its title runs as
+// the left- and right-hand head. `label` names the section in the page map.
+#let back-opener(title, label: none) = {
+  to-recto()
+  part-title-state.update(title)
+  [#metadata((kind: "back", label: label)) <cb-opener>]
+  toc-entry("back", none, title)
+  block(width: 100%, above: 0pt, below: 0pt, line(length: 100%, stroke: rule-weight))
+  v(10pt)
+  block(width: 100%, above: 0pt, below: 0pt, {
+    set par(first-line-indent: 0pt, justify: false, leading: 6pt)
+    align(center, text(font: sc-sans, weight: 430, size: 26pt, tracking: 0.02em,
+                       hyphenate: false, upper(title)))
+  })
+  v(54pt)
+}
+
+// Every label the page map needs, with its physical page, gathered into
+// one queryable value: `typst eval 'query(<cb-page-map>).first().value'`.
+#let page-map-export() = context {
+  let at(m) = m.location().page()
+  [#metadata((
+    comps: query(<cb-comp>).map(m => (id: m.value, page: at(m),
+                                      folio: counter(page).at(m.location()).first())),
+    openers: query(<cb-opener>).map(m => (kind: m.value.kind, label: m.value.label,
+                                          page: at(m),
+                                          folio: counter(page).at(m.location()).first())),
+    blanks: blank-pages(),
+    body: query(<cb-body>).map(at),
+    hooks: query(<cb-hook>).map(m => (name: m.value, page: at(m))),
+    locs: query(<cb-loc>).map(m => (id: m.value, page: at(m),
+                                    folio: counter(page).at(m.location()).first())),
+  )) <cb-page-map>]
+}
+
+// ---- table of cases and index (casebook/apparatus.py) -----------------------
+// Both are set in two columns at 8.5/10.5 with a bold letter at each new
+// initial. Entries carry location ids, never pages: the pages come from the
+// <cb-loc> markers in the same compile, deduplicated, sorted and with runs
+// compressed (45–47). An id with no marker is skipped (the build reports
+// it). Entries arrive sorted.
+
+// id -> folio of every location marker (the first, should an id repeat).
+#let cb-loc-folios() = {
+  let out = (:)
+  for m in query(<cb-loc>) {
+    if m.value not in out { out.insert(m.value, counter(page).at(m.location()).first()) }
+  }
+  out
+}
+
+// Pages for `ids`, with the pages of `bold` ids in bold (a principal
+// case's opening page; where an index term is defined). A bold page
+// always starts its own run, so it is never hidden inside one.
+#let cb-pages(ids, folios, bold: ()) = {
+  let pages = ids.filter(i => i in folios).map(i => folios.at(i)).dedup().sorted()
+  let ital = bold.filter(i => i in folios).map(i => folios.at(i))
+  let runs = ()
+  for p in pages {
+    if runs.len() > 0 and runs.last().at(1) + 1 == p and p not in ital {
+      let (a, _) = runs.pop()
+      runs.push((a, p))
+    } else { runs.push((p, p)) }
+  }
+  if runs.len() == 0 { return none }
+  runs.map(((a, b)) => {
+    let first = if a in ital { strong(str(a)) } else { str(a) }
+    if a == b { first } else { first + "\u{2013}" + str(b) }
+  }).join(", ")
+}
+
+#let apparatus-letter(letter) = block(above: 9pt, below: 5pt, sticky: true, breakable: false,
+  text(font: sans, weight: "bold", size: 9.5pt, letter))
+
+#let apparatus-body(body) = {
+  set text(size: 8.5pt, hyphenate: false)
+  set par(leading: 10.5pt - 8.5pt, spacing: 10.5pt - 8.5pt, justify: false,
+          first-line-indent: (amount: 0pt, all: true))
+  columns(2, gutter: 16pt, body)
+}
+
+#let table-of-cases(title, note, entries) = {
+  back-opener(title, label: "table-of-cases")
+  [#metadata("table-of-cases") <cb-hook>]
+  block(above: 0pt, below: 14pt, width: 100%,
+        align(center, text(style: "italic", size: 9pt, note)))
+  apparatus-body(context {
+    let folios = cb-loc-folios()
+    let letter = none
+    for e in entries {
+      if e.letter != letter {
+        letter = e.letter
+        apparatus-letter(letter)
+      }
+      let name = if e.principal { strong(e.name) } else { e.name }
+      if e.paren != none { name = name + [ ] + e.paren }
+      let pages = cb-pages(e.ids, folios, bold: e.heads)
+      par(hanging-indent: 1em, if pages == none { name } else { name + [, ] + pages })
+    }
+  })
+}
+
+// An index heading: its pages, then "See X" (See in italics, a commercial casebook style),
+// then its subentries indented one step, "See also X; Y" last. A heading
+// with subentries stays with its first one.
+#let index-section(title, note, entries) = {
+  back-opener(title, label: "index")
+  [#metadata("index") <cb-hook>]
+  block(above: 0pt, below: 14pt, width: 100%,
+        align(center, text(style: "italic", size: 9pt, note)))
+  apparatus-body(context {
+    let folios = cb-loc-folios()
+    let letter = none
+    for e in entries {
+      if e.letter != letter {
+        letter = e.letter
+        apparatus-letter(letter)
+      }
+      let pages = cb-pages(e.ids, folios, bold: e.defined)
+      let line = e.heading
+      if pages != none { line = line + [, ] + pages }
+      if e.see.len() > 0 {
+        line = line + [. ] + emph[See] + [ ] + e.see.join([; ])
+      }
+      // Chicago 16.20: without subentries "See also" follows the pages;
+      // with them it closes the entry as its last subentry line.
+      let trailing = e.subs.len() > 0 and e.see-also.len() > 0
+      if e.see-also.len() > 0 and not trailing {
+        line = line + [. ] + emph[See also] + [ ] + e.see-also.join([; ])
+      }
+      block(above: 0pt, below: 0pt, sticky: e.subs.len() > 0,
+            par(hanging-indent: 2em, line))
+      for s in e.subs {
+        let sp = cb-pages(s.ids, folios, bold: s.defined)
+        pad(left: 1em, par(hanging-indent: 2em,
+                           if sp == none { s.text } else { s.text + [, ] + sp }))
+      }
+      if trailing {
+        pad(left: 1em, par(hanging-indent: 2em,
+                           emph[See also] + [ ] + e.see-also.join([; ])))
+      }
+    }
+  })
+}

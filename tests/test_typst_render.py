@@ -764,3 +764,20 @@ def test_claim_continuation_prints_inside_footnote(tmp_path):
         notes = ' '.join(t for p in pages for t in p['footnotes'])
         assert 'primary mark' in notes and 'App. 22-23.' in notes
         assert not any('primary mark' in t for p in pages for t in p['body'])
+
+
+def test_figure_title_stays_with_figure(tmp_path):
+    """A "Figure N.N" head near the foot of a page moves with its text and
+    figure to the next page instead of leaving the figure behind."""
+    _png(tmp_path / "figures" / "t.png", size=(800, 300))
+    content = tmp_path / "units"
+    content.mkdir()
+    md = ("# Part 3 — Novelty\n\n" + "\n\n".join(_filler(k) for k in range(6))
+          + "\n\n### Figure 3.4 — Priority of independent inventors\n\n" + _filler(50, 3)
+          + "\n\n![Timeline](../figures/t.png)\n\n" + _filler(60))
+    out = render_typst_pdf(md, tmp_path / "out" / "g.pdf", title="Part 3 — Novelty",
+                           version="v", base_dir=content)
+    with pymupdf.open(out) as doc:
+        head = next(i for i, p in enumerate(doc) if "Figure 3.4" in p.get_text())
+        image = next(i for i, p in enumerate(doc) if p.get_images())
+    assert head == image

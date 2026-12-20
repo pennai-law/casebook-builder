@@ -176,7 +176,11 @@ def _changed_inputs(inputs: list[dict], content_dir: Path) -> list[Finding]:
     return findings
 
 
-def _promote_verified(run_dir: Path, out_dir: Path, unit_id: str, pointer: dict) -> None:
+_UNIT_ARTIFACTS = ((".pdf", True), (".audit.json", True), (".typ", False))
+
+
+def _promote_verified(run_dir: Path, out_dir: Path, unit_id: str, pointer: dict,
+                      artifacts=None) -> None:
     """Stage all aliases before changing them and commit the pointer last.
 
     Roll back alias changes if promotion raises. Even if a process is
@@ -187,10 +191,13 @@ def _promote_verified(run_dir: Path, out_dir: Path, unit_id: str, pointer: dict)
     previous: dict[Path, Path | None] = {}
     applied: list[Path] = []
     try:
-        for suffix in (".pdf", ".audit.json", ".typ"):
-            name = unit_id + suffix
-            source, target = run_dir / name, out_dir / name
-            if not source.is_file() and suffix != ".typ":
+        # artifacts: (name in the run bundle, published name, required)
+        if artifacts is None:
+            artifacts = [(unit_id + suffix, unit_id + suffix, required)
+                         for suffix, required in _UNIT_ARTIFACTS]
+        for name, published, required in artifacts:
+            source, target = run_dir / name, out_dir / published
+            if not source.is_file() and required:
                 raise FileNotFoundError(source)
             replacements[target] = _staged_copy(source, out_dir) if source.is_file() else None
             previous[target] = _staged_copy(target, out_dir) if target.is_file() else None
@@ -216,16 +223,92 @@ def _promote_verified(run_dir: Path, out_dir: Path, unit_id: str, pointer: dict)
                 path.unlink(missing_ok=True)
 
 
-def _complete_run(run_dir: Path, out_dir: Path, unit_id: str, record: dict) -> None:
+def _complete_run(run_dir: Path, out_dir: Path, unit_id: str, record: dict,
+                  artifacts=None) -> None:
     """Write the immutable run manifest and publish only verified bundles."""
     _atomic_json(run_dir / "run.json", record)
     pointer = {"run_id": record["run_id"], "status": record["status"],
                "run": (run_dir / "run.json").relative_to(out_dir).as_posix()}
     with _publication_lock(out_dir / f".{unit_id}.publish.lock"):
         if record["status"] == "verified":
-            _promote_verified(run_dir, out_dir, unit_id, pointer)
+            _promote_verified(run_dir, out_dir, unit_id, pointer, artifacts)
         else:
             _atomic_json(out_dir / f"{unit_id}.last-attempt.json", pointer)
+
+
+def join_pieces(texts) -> str:
+    """The unit candidate: each component's text stripped, joined by one
+    blank line, empty components dropped."""
+    return "\n\n".join(p.strip() for p in texts if p.strip())
+
+
+class AssembledUnit:
+    """One unit's assembled components, in manifest order.
+
+    `pieces` is [(component, text)] for every component that could be read
+    (a path listed twice appears twice); `components` maps path to text, as
+    `verify_unit` expects. `markdown` is the unit candidate, exactly as
+    `build_unit` writes it.
+    """
+
+    def __init__(self, unit: dict):
+        self.unit = unit
+        self.pieces: list[tuple[dict, str]] = []
+        self.components: dict[str, str] = {}
+        self.cases: list[tuple[dict, str, AssembleResult]] = []
+        self.audits: list[dict] = []
+
+    @property
+    def markdown(self) -> str:
+        return join_pieces(text for _component, text in self.pieces)
+
+
+def assemble_components(unit: dict, content_dir: Path, read_source, findings: list[Finding]) -> AssembledUnit:
+    """Assemble every component of `unit` (paths relative to `content_dir`).
+
+    `read_source(name, kind) -> bytes` reads and records each input. A
+    component that cannot be read is reported in `findings` and skipped.
+    Shared by `build_unit` and the volume build, so the anchor walk and the
+    audit record exist once.
+    """
+    result_unit = AssembledUnit(unit)
+    for component in unit["components"]:
+        path = component["path"]
+        try:
+            if component["kind"] == "case":
+                spec_source = read_source(path, "spec")
+                spec = json.loads(spec_source)
+                validate_spec(spec)
+                raw_source = read_source(component["raw"], "raw")
+                raw = raw_source.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+                result = assemble(spec, raw)
+                text = result.markdown
+                result_unit.cases.append((spec, raw, result))
+                result_unit.audits.append({"component": path, "case_id": spec.get("id"),
+                                           **result.audit,
+                                           "raw_file_sha256": _sha256(raw_source),
+                                           "spec_file_sha256": _sha256(spec_source),
+                                           "candidate_sha256": _sha256(text.encode("utf-8"))})
+            else:
+                text = read_source(path, component["kind"]).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        except OSError as exc:
+            findings.append(Finding("component-read", "error",
+                                    f"component {path!r} could not be read: {exc}"))
+            continue
+        result_unit.components[path] = text
+        result_unit.pieces.append((component, text))
+    return result_unit
+
+
+def verify_components(unit: dict, assembled: AssembledUnit, content_dir: Path) -> list[Finding]:
+    """The pre-render checks for one assembled unit: provenance of every
+    case, the component inventory and placeholder gate, and figures."""
+    findings: list[Finding] = []
+    for spec, raw, result in assembled.cases:
+        findings.extend(verify_case(spec, raw, candidate=result))
+    findings.extend(verify_unit(unit, assembled.components))
+    findings.extend(verify_figures(assembled.components, content_dir))
+    return findings
 
 
 def build_unit(
@@ -301,10 +384,6 @@ def build_unit(
     }
     _atomic_json(run_dir / "run.json", record)
     findings: list[Finding] = []
-    components: dict[str, str] = {}
-    pieces: list[str] = []
-    cases: list[tuple[dict, str, AssembleResult]] = []
-    audits: list[dict] = []
     assets: dict[Path, bytes] = {}
     markdown_path = run_dir / f"{unit_id}.md"
     audit_path = run_dir / f"{unit_id}.audit.json"
@@ -328,32 +407,9 @@ def build_unit(
 
     try:
         with stage("assemble", unit_id, log_path=timing_log, run_id=run_id):
-            for component in unit["components"]:
-                path = component["path"]
-                try:
-                    if component["kind"] == "case":
-                        spec_source = read_source(path, "spec")
-                        spec = json.loads(spec_source)
-                        validate_spec(spec)
-                        raw_source = read_source(component["raw"], "raw")
-                        raw = raw_source.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-                        result = assemble(spec, raw)
-                        text = result.markdown
-                        cases.append((spec, raw, result))
-                        audits.append({"component": path, "case_id": spec.get("id"),
-                                       **result.audit,
-                                       "raw_file_sha256": _sha256(raw_source),
-                                       "spec_file_sha256": _sha256(spec_source),
-                                       "candidate_sha256": _sha256(text.encode("utf-8"))})
-                    else:
-                        text = read_source(path, component["kind"]).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-                except OSError as exc:
-                    findings.append(Finding("component-read", "error",
-                                            f"component {path!r} could not be read: {exc}"))
-                    continue
-                components[path] = text
-                pieces.append(text)
-            markdown = "\n\n".join(p.strip() for p in pieces if p.strip())
+            assembled = assemble_components(unit, content_dir, read_source, findings)
+            audits = assembled.audits
+            markdown = assembled.markdown
             markdown_path.write_text(markdown, encoding="utf-8")
             record["candidate_sha256"] = _sha256(markdown.encode("utf-8"))
             _atomic_json(audit_path, {"unit": unit_id, "run_id": run_id,
@@ -361,10 +417,7 @@ def build_unit(
                                       "cases": audits})
 
         with stage("verify", unit_id, log_path=timing_log, run_id=run_id):
-            for spec, raw, result in cases:
-                findings.extend(verify_case(spec, raw, candidate=result))
-            findings.extend(verify_unit(unit, components))
-            findings.extend(verify_figures(components, content_dir))
+            findings.extend(verify_components(unit, assembled, content_dir))
             if not any(f.severity == "error" for f in findings):
                 assets = _asset_snapshot(markdown, content_dir)
                 for path, data in assets.items():

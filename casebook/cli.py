@@ -16,15 +16,19 @@ from casebook.timing import summarise
 from casebook.typst.render import FigureOutsideRoot
 from casebook.typst.toolchain import TypstError, TypstMissing
 
-COMMANDS = ("fetch", "assemble", "verify", "render", "build", "preview")
+COMMANDS = ("fetch", "assemble", "verify", "render", "build", "preview",
+            "build-volume", "preflight", "locate")
+IMPLEMENTED = ("build", "preview", "build-volume", "preflight", "locate")
 
 # Errors that mean "the operator's input is wrong", as opposed to a bug in
 # the engine. AnchorError belongs here: a spec anchor that no longer matches
 # the raw text is the commonest real authoring error there is, and because
 # it is a plain ValueError it used to escape as a raw traceback and skip the
 # timing summary.
+from casebook.volume import VolumeError
+
 INPUT_ERRORS = (UnitError, SpecError, AnchorError, OSError,
-                TypstMissing, TypstError, FigureOutsideRoot)
+                TypstMissing, TypstError, FigureOutsideRoot, VolumeError)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -128,6 +132,85 @@ def _print_findings(findings) -> None:
         print(f"[info] {check}: {count} (listed in the audit JSON)")
 
 
+def _run_build_volume(args: list[str]) -> int:
+    """Build one volume PDF from a volume manifest (casebook/volume.py)."""
+    from casebook.volume import build_volume, default_volume_out_dir, load_volume
+
+    parser = argparse.ArgumentParser(prog="casebook build-volume")
+    parser.add_argument("volume", type=Path, help="path to the volume manifest (YAML)")
+    parser.add_argument("--out", type=Path, default=None,
+                        help="output directory (default: <manifest dir>/build/<volume id>)")
+    parser.add_argument("--kdp", action="store_true",
+                        help="KDP print interior: no draft line; links, metadata and "
+                             "bookmarks stripped and the stripped file reverified; "
+                             "KDP preflight run")
+    opts = parser.parse_args(args)
+    run_id = uuid.uuid4().hex
+    try:
+        out_dir = opts.out or default_volume_out_dir(opts.volume, load_volume(opts.volume)["id"])
+        timing_log = out_dir / "timings.jsonl"
+        exit_code, findings, pdf_path = build_volume(opts.volume, out_dir, kdp=opts.kdp,
+                                                     timing_log=timing_log, run_id=run_id)
+    except INPUT_ERRORS as exc:
+        print(f"build-volume failed: {exc}")
+        return 1
+    _print_findings(findings)
+    if pdf_path is not None:
+        page_map = pdf_path.parent / "page-map.json"
+        print(f"built {pdf_path.resolve()}")
+        print(f"page map: {page_map.resolve()}")
+        print(f"current PDF copy: {(out_dir / pdf_path.name).resolve()}")
+        preflight = pdf_path.parent / "preflight.json"
+        if preflight.is_file():
+            import json
+            passed = json.loads(preflight.read_text())["passed"]
+            print(f"KDP preflight: {'passed' if passed else 'FAILED (see preflight.json)'}")
+    else:
+        print("build-volume failed verification (see errors and the last-attempt manifest)")
+    _print_timing_summary(timing_log, run_id)
+    return exit_code
+
+
+def _run_preflight(args: list[str]) -> int:
+    """KDP preflight of a print PDF; exit 1 on any error finding."""
+    from casebook.preflight import kdp_preflight
+
+    parser = argparse.ArgumentParser(prog="casebook preflight")
+    parser.add_argument("pdf", type=Path)
+    parser.add_argument("--page-map", type=Path, default=None,
+                        help="the volume's page map (default: found beside the PDF)")
+    opts = parser.parse_args(args)
+    try:
+        findings = kdp_preflight(opts.pdf, opts.page_map)
+    except INPUT_ERRORS as exc:
+        print(f"preflight failed: {exc}")
+        return 1
+    _print_findings(findings)
+    errors = [f for f in findings if f.severity == "error"]
+    print(f"KDP preflight: {'FAILED, ' + str(len(errors)) + ' error(s)' if errors else 'passed'}")
+    return 1 if errors else 0
+
+
+def _run_locate(args: list[str]) -> int:
+    """Print the page and folio where an exact snippet of a component starts."""
+    from casebook.volume import locate
+
+    parser = argparse.ArgumentParser(prog="casebook locate")
+    parser.add_argument("page_map", type=Path, help="a volume's page-map.json")
+    parser.add_argument("component", help="the component's path as its unit manifest gives it")
+    parser.add_argument("snippet", help="exact text from the component")
+    parser.add_argument("--unit", default=None, help="unit id, if the path is in several parts")
+    opts = parser.parse_args(args)
+    try:
+        hit = locate(opts.page_map, opts.component, opts.snippet, unit=opts.unit)
+    except (LookupError, OSError) as exc:
+        print(f"locate failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"page {hit['page']} (folio {hit['folio']}), unit {hit['unit']}, "
+          f"{hit['occurrences']} occurrence(s) in the component's pages")
+    return 0
+
+
 def _run_preview(args: list[str]) -> int:
     """Write the human-review preview for one case.
 
@@ -173,13 +256,19 @@ def main(argv: list[str] | None = None) -> int:
         return _run_build(opts.args)
     if opts.command == "preview":
         return _run_preview(opts.args)
+    if opts.command == "build-volume":
+        return _run_build_volume(opts.args)
+    if opts.command == "preflight":
+        return _run_preflight(opts.args)
+    if opts.command == "locate":
+        return _run_locate(opts.args)
     # An unimplemented command must fail. `casebook verify anything` exiting
     # 0 is the one direction a verification tool can never take: a CI step
     # or a script calling a subcommand this build does not have would read
     # the success and conclude the document was verified.
     print(
         f"{opts.command}: not implemented in this build; "
-        f"implemented commands are: build, preview",
+        f"implemented commands are: {', '.join(IMPLEMENTED)}",
         file=sys.stderr,
     )
     return 2
