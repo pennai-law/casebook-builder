@@ -604,28 +604,45 @@ _RANGE = r"\d+(?:[-\u2013]\d+)?"
 # follows is punctuation -- so the next citation's volume number ("187, 101
 # S.Ct.") is never taken for a pin.
 _PIN = rf"(?: ?, {_RANGE}(?= *[,(;.)]))*"
-# "Parallel": S. Ct., L. Ed. and U.S.P.Q. reporters following a first
-# official cite inside one citation. Official means U.S. (with the
-# nominative reports How., Wall., Pet., Wheat., Cranch, Black, Dall.),
-# F.2d/F.3d/F.4th, Fed. Cl., or a short form with a page ("Id., at 599",
-# "Bilski, supra, at 601-602"). The official cite needs a real page:
-# "566 U.S. ----, 132 S.Ct. 1289" keeps the S. Ct. cite, the only usable one.
+# A full cite may close its pins with a footnote: "844, 847, n. 4, 102 S.Ct."
+# (a short form with a footnote pin is left whole rather than guessed at).
+_NOTE_PIN = rf"(?: ?, nn?\. ?{_RANGE}(?= *[,(;.):]))?"
+# The older pin form, page then "at" pin: "100 F.2d 326 at 335".
+_AT_PIN = rf"(?: at {_RANGE}(?= *[,(;.)]))?"
+# A blank volume or page in a cite the official reports have not yet paged:
+# "607 U.S. —, —", "— U.S. -", "549 U.S. ___", "566 U.S. ----".
+_BLANK = r"(?:\u2014|\u2013|-{1,4}|_{2,})"
+_BLANK_RANGE = rf"{_BLANK}(?: ?[-\u2013] ?{_BLANK})?"
+# "Parallel": S. Ct., L. Ed., U.S.P.Q. and Court of Claims reporters
+# following a first official cite inside one citation. Official means U.S.
+# (with the nominative reports How., Wall., Pet., Wheat., Cranch, Black,
+# Dall., alone or in parentheses: "78 U.S. (11 Wall.) 516"), F.2d/F.3d/
+# F.4th, F. Supp., Fed. Cl., Cl. Ct., or a short form with a page ("Id., at
+# 599", "Bilski, supra, at 601-602"). The official cite needs a real page;
+# when its page is blank, the citation is left whole.
+_NOMINATIVE_PAREN = r"(?: \(\d{1,3} (?:Wall|How|Pet|Wheat|Black|Dall)\.\)| \(\d{1,3} Cranch\))?"
 _OFFICIAL = (
-    r"(?:\b\d{1,4} (?:U\.\s?S\.|How\.|Wall\.|Pet\.|Wheat\.|Cranch|Black|Dall\."
-    r"|F\.\s?(?:2d|3d|4th)|Fed\.\s?Cl\.),? (?:at )?"
-    r"|\b(?:[Ii]d\.|supra),? at )"
-    + _RANGE + _PIN
+    r"(?:\b\d{1,4} (?:U\.\s?S\." + _NOMINATIVE_PAREN + r"|How\.|Wall\.|Pet\.|Wheat\.|Cranch|Black|Dall\."
+    r"|F\.\s?(?:2d|3d|4th)|F\.\s?Supp\.(?:\s?[23]d)?|Fed\.\s?Cl\.|Cl\.\s?Ct\.),? (?:at )?"
+    + _RANGE + _AT_PIN + _PIN + _NOTE_PIN
+    + r"|\b(?:[Ii]d\.|supra),? at " + _RANGE + _PIN + r")"
 )
 _PARALLEL_REPORTER = (
-    r"(?:S\.\s?Ct\.|L\.\s?Ed\.(?:\s?2d)?|U\.\s?S\.\s?P\.\s?Q\.(?:\s?2d)?|USPQ(?:\s?2d)?)"
+    r"(?:S\.\s?Ct\.|L\.\s?Ed\.(?:\s?2d)?|U\.\s?S\.\s?P\.\s?Q\.(?:\s?2d)?|USPQ(?:\s?2d)?|Ct\.\s?Cl\.)"
 )
 # " ?," throughout: CourtListener's HTML sometimes leaves a space before
-# each comma ("535 U.S. 722 , 730, 122 S.Ct. 1831 , 152 L.Ed.2d 944").
-_PARALLEL_ONE = rf" ?, \d{{1,4}} {_PARALLEL_REPORTER},? (?:at )?{_RANGE}{_PIN}"
-_PARALLEL_RE = re.compile(
-    rf"(?P<official>{_OFFICIAL})(?P<parallel>(?:{_PARALLEL_ONE})+)(?=\s*[(,;.)]|\s*$)"
+# each comma ("535 U.S. 722 , 730, 122 S.Ct. 1831 , 152 L.Ed.2d 944"). A
+# parallel may itself be blank ("— S.Ct. —", "— L.Ed.2d —").
+_PARALLEL_ONE = (
+    rf" ?, (?:\d{{1,4}}|{_BLANK}) {_PARALLEL_REPORTER},? (?:at )?"
+    rf"(?:{_RANGE}{_AT_PIN}{_PIN}{_NOTE_PIN}|{_BLANK_RANGE})"
 )
-
+# What may follow a citation: punctuation (a colon only before text, never
+# a record page "1955:12"), or the end of the text.
+_CITE_END = r"(?=\s*(?:[(,;.)]|:(?!\d))|\s*$)"
+_PARALLEL_RE = re.compile(
+    rf"(?P<official>{_OFFICIAL})(?P<parallel>(?:{_PARALLEL_ONE})+){_CITE_END}"
+)
 # "Record": joint-appendix cites -- "J.A. 123", "J.A. 10638:17-19",
 # "J.A. 11982:23-11983:2", "J.A. 3958 at 6:27-36", "J.A. 1150-1151 at
 # ¶ 32", "J.A. 15649 ll. 9-16", "J.A. 13035:12-18, 13036:13-20", the
@@ -893,6 +910,7 @@ def strip_citations(markdown: str, kinds, cuts=()) -> tuple[str, list[dict]]:
 
     if "parallel" in kinds:
         removed.begin("parallel")
+
         def _parallel(match: re.Match) -> str:
             if _citation_protected(markdown, match.start(), match.end()):
                 return match.group(0)

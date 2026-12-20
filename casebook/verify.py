@@ -836,10 +836,15 @@ _CITE_ANCHOR = (
     rf"|R\., pp?\. {_CITE_NUM}"
     rf"|(?:PTX|DTX|JTX|PX|DX|Ex\.) ?{_CITE_NUM}|A{_CITE_NUM})"
 )
+# A blank volume or page in a cite not yet paged ("607 U.S. —, —", "— S.Ct. —").
+_CITE_BLANK = r"(?:\u2014|\u2013|-{1,4}|_{2,})(?: ?[-\u2013] ?(?:\u2014|\u2013|-{1,4}|_{2,}))?"
 _CITE_REPORTER = (
-    r"\d{1,4} (?:S\.\s?Ct\.|L\.\s?Ed\.(?:\s?2d)?|U\.\s?S\.\s?P\.\s?Q\.(?:\s?2d)?"
-    rf"|USPQ(?:\s?2d)?),? (?:at )?{_CITE_NUM}"
+    rf"(?:\d{{1,4}}|{_CITE_BLANK}) (?:S\.\s?Ct\.|L\.\s?Ed\.(?:\s?2d)?|U\.\s?S\.\s?P\.\s?Q\.(?:\s?2d)?"
+    rf"|USPQ(?:\s?2d)?|Ct\.\s?Cl\.),? (?:at )?(?:{_CITE_NUM}|{_CITE_BLANK})"
 )
+# A U.S. Reports cite with a blank page, removed as parallel only directly
+# before the S. Ct. cite that replaces it (_verify_edit_batches checks that).
+_CITE_BLANK_OFFICIAL = rf"(?:\d{{1,4}}|{_CITE_BLANK}) U\.\s?S\.,? (?:at )?{_CITE_BLANK}"
 _CITE_STAR = r"\*\d+(?:[-\u2013]\*?\d+)?"
 # A party-brief cite or oral-argument locator, with the alteration note that
 # may go with it (assemble's _BRIEF). Its own token kind, so the note is
@@ -874,6 +879,7 @@ _CITE_TOKENS: list[tuple[str, re.Pattern]] = [(kind, re.compile(rx)) for kind, r
               r"\([A-Z][\w. ]{1,20} [A-Z][a-z]{2}\.? \d{1,2}, \d{4}\), ECF No\. \d+"),
     ("paren-alt", r"\((?:(?:alterations?|emphasis) (?:in original|added|deleted)|(?:internal )?quotation marks omitted|citations? omitted)\)"),
     ("cite", _CITE_REPORTER),
+    ("cite", _CITE_BLANK_OFFICIAL),
     ("cite", _CITE_ANCHOR),
     ("idref", r"(?:[Ii]d|[Ii]bid)\.,?"),
     ("cite", rf"(?:at )?{_CITE_STAR}(?:, {_CITE_STAR})*(?:(?: &)? nn?\. ?{_CITE_NUM})?"),
@@ -886,8 +892,10 @@ _CITE_TOKENS: list[tuple[str, re.Pattern]] = [(kind, re.compile(rx)) for kind, r
     ("pin", r"at \d+(?:[-\u2013]\d+)?"),
     ("signal", r"[Ss]ee, e\.g\.,(?=\s)"),
     ("signal", r"(?:[Ss]ee also|[Ss]ee|[Cc]f\.|e\.g\.,?|[Aa]ccord|supra)(?=\s)"),
+    ("pin", r"nn?\. ?\d+(?:[-\u2013]\d+)?"),
     ("number", _CITE_APP_PAGE),
     ("number", _CITE_NUM),
+    ("number", _CITE_BLANK),
     ("sep", r"[,;]"),
     ("end", r"\."),
 )]
@@ -1101,7 +1109,10 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> li
                 claim_ranges = [m.span() for m in re.finditer(r"(?ms)^::: claim\s*\n.*?^:::[ \t]*$", current)]
                 if any(a < end and start < b for a, b in claim_ranges):
                     problem = "citation removal intersects protected claim text"
-                if stage == "parallel" and not re.search(_CITE_REPORTER, old):
+                if stage == "parallel" and re.fullmatch(rf"\s*{_CITE_BLANK_OFFICIAL}[\s\S]*", old) and not re.search(_CITE_REPORTER, old):
+                    if not re.match(r"\d{1,4} S\.\s?Ct\.,? (?:at )?\d", current[end:]):
+                        problem = "blank official cite removed without the S. Ct. cite that replaces it"
+                elif stage == "parallel" and not re.search(_CITE_REPORTER, old):
                     problem = "parallel deletion does not identify a parallel reporter"
                 elif stage == "pins" and not re.search(r"\*\d|[Ss]lip [Oo]p\.", old):
                     problem = "pin deletion does not identify a star/slip pin"
