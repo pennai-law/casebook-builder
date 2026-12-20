@@ -286,3 +286,17 @@ def test_imprint_printed_under_isbn(tmp_path):
     with pymupdf.open(pdf) as doc:
         copyright = _text(doc[3])
     assert copyright.index("000-0-00-000000-0") < copyright.index("Independently published")
+
+
+def test_each_sources_mark_precedes_its_parts_subhead(odd_build):
+    """A part's sources text spans several lines; every mark after the
+    first still lands at its own part's subhead (Codex D5)."""
+    typ = (odd_build[2].parent / "volume-1.typ").read_text() if (odd_build[2].parent / "volume-1.typ").exists() \
+        else odd_build[2].with_suffix(".typ").read_text()
+    back = typ[typ.index("#back-opener("):]
+    marks = [m.end() for m in re.finditer(r'#cb-mark\("[^"]+"\)', back)]
+    heads = [back.index("Part 0 — Zero Things"), back.index("Part 1 — Beta Things")]
+    assert len(marks) >= 2
+    for mark_end, head in zip(marks[:2], heads):
+        between = back[mark_end:head]
+        assert "sources paragraph" not in between and "#list(" not in between

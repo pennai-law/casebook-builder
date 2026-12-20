@@ -433,7 +433,13 @@
   align(center, body)
 })
 
-#let ellipsis() = block(above: gap, below: gap, par(justify: false)[. . .])
+#let ellipsis(sticky: false) = block(above: gap, below: gap, sticky: sticky,
+                                    par(justify: false)[. . .])
+
+// An opinion head that arrives as a plain paragraph (IV. Conclusion, B,
+// DISCUSSION): set as the court printed it, but kept with what follows.
+#let keep-head(body) = block(above: gap, below: gap, sticky: true, breakable: false,
+                             width: 100%, par(justify: false, body))
 
 // ---- numbered note with run-in lead-in ------------------------------------------------------------
 // The number in bold, the lead-in in bold italic (a case name in it
@@ -746,7 +752,9 @@
   let at(m) = m.location().page()
   [#metadata((
     comps: query(<cb-comp>).map(m => (id: m.value, page: at(m),
-                                      folio: counter(page).at(m.location()).first())),
+                                      folio: counter(page).at(m.location()).first(),
+                                      y: m.location().position().y.pt())),
+    top: margin-top.pt(),
     openers: query(<cb-opener>).map(m => (kind: m.value.kind, label: m.value.label,
                                           page: at(m),
                                           folio: counter(page).at(m.location()).first())),

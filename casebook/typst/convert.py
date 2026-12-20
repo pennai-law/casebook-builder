@@ -471,6 +471,89 @@ _SUB_LETTER_RE = re.compile(r"^[A-Za-z]\.?$")
 _SUB_CAPS_RE = re.compile(r"^[A-Z][A-Z\u2019'&\- ]*[A-Z]\.?$")
 
 
+_HEAD_DESIGNATOR_RE = re.compile(
+    r"^(?:(?=[IVX])X{0,3}(?:IX|IV|V?I{0,3})\.|[A-Z]\.|\d{1,2}\.|\([a-z0-9]{1,4}\))\s+(.+)$")
+_HEAD_NUMBER_RE = re.compile(r"^\d{1,2}\.?$")
+
+
+def is_bare_heading(text: str) -> bool:
+    """A paragraph that is only an opinion heading: a roman numeral, letter
+    or number alone (III, B., 3), an all-capitals head (DISCUSSION), or a
+    designator with a short title and no closing punctuation (IV. Conclusion,
+    (a) Public Use). Index markers are ignored."""
+    t = _LOC_RE.sub("", text).strip()
+    if not t or len(t) > 60:
+        return False
+    if _SUB_ROMAN_RE.match(t) or _HEAD_NUMBER_RE.match(t) or re.fullmatch(r"[A-Z]\.?", t):
+        return True
+    if _SUB_CAPS_RE.match(t) and len(t.split()) <= 5:
+        return True
+    m = _HEAD_DESIGNATOR_RE.match(t)
+    if m:
+        title = m.group(1)
+        return (len(title.split()) <= 6 and title[0].isupper()
+                and not re.search(r"[.;:,?!\]\)]$", title))
+    return False
+
+
+_LOC_RUN_RE = re.compile(f"(?:{_LOC_RE.pattern})+")
+_OPENER_RE = re.compile(r"#(?:emph|strong)\[")
+
+
+def _space_after_word(typst: str, j: int) -> int | None:
+    """The index of the first space after the word that starts at `j`,
+    looking through #emph[ and #strong[ openers and closing brackets, or
+    None if anything else (another call, math, a label, a non-breaking
+    space, a line end) comes first."""
+    k, seen, depth = j, False, 0
+    while k < len(typst):
+        c = typst[k]
+        opener = _OPENER_RE.match(typst, k)
+        if opener:
+            k, depth = opener.end(), depth + 1
+        elif c == "]" and depth:
+            k, depth = k + 1, depth - 1
+        elif c == "]":
+            # the end of a bracket opened before the word: stop inside it,
+            # and only where a space follows, never in code after it
+            return k if seen and typst[k + 1:k + 2] == " " else None
+        elif c == "\\":
+            k, seen = k + 2, True
+        elif c == " ":
+            return k if seen else None
+        elif c in "\t\n#$*_<@~[" or _LOC_RE.match(c):
+            return None
+        else:
+            k, seen = k + 1, True
+    return None
+
+
+def place_locs(typst: str, locs: list[str]) -> str:
+    """Replace each run of location sentinels with #cb-loc markers, set at
+    the space that ends the first word after them. A zero-width marker set
+    before a word lands at the end of the previous line when a line break
+    falls there, and so reports the previous page when the word begins a
+    page; at the word's end it shares the word's line. It goes only before
+    a space: between two glyphs it would open a gap. A run with no such
+    word after it (a heading's marker, a paragraph end) stays put."""
+    out: list[str] = []
+    pos = 0
+    for m in _LOC_RUN_RE.finditer(typst):
+        if m.start() < pos:
+            continue
+        markers = "".join(f"#cb-loc({tstr(locs[ord(c) - LOC_BASE])});" for c in m.group())
+        out.append(typst[pos:m.start()])
+        k = _space_after_word(typst, m.end())
+        if k is None:
+            out.append(markers)
+            pos = m.end()
+        else:
+            out.append(typst[m.end():k] + markers)
+            pos = k
+    out.append(typst[pos:])
+    return "".join(out)
+
+
 def subdivision_kind(text: str) -> str:
     """"roman", "letter", "caps" or "head" for a subdivision's text."""
     t = text.strip()
@@ -805,7 +888,13 @@ class _Converter:
                 continue
 
             if s == r"\newpage":
+                # a component mark due here goes after the break, onto the
+                # page where the component's text begins
+                held = []
+                while out and out[-1].startswith(_MARK_PREFIX):
+                    held.insert(0, out.pop())
                 out.append("#pagebreak()")
+                out.extend(held)
                 i += 1
                 continue
             if s == "---":
@@ -813,7 +902,9 @@ class _Converter:
                 i += 1
                 continue
             if s == ELLIPSIS:
-                out.append("#ellipsis()")
+                prior = [b for b in out if not b.startswith(_MARK_PREFIX)]
+                out.append("#ellipsis(sticky: true)" if prior and prior[-1].startswith("#keep-head(")
+                           else "#ellipsis()")
                 i += 1
                 continue
 
@@ -896,7 +987,8 @@ class _Converter:
                 # claim, a numbered subdivision, a quoted list) and prints
                 # literally; a role fence gives it structure.
                 self._note_fallthrough(i, "numbered or bulleted line in a case (role?)", s)
-                out.append(self._inline(s, i))
+                text = self._inline(s, i)
+                out.append(f"#keep-head([{text}])" if is_bare_heading(s) else text)
                 i += 1
                 continue
 
@@ -945,6 +1037,12 @@ class _Converter:
 
             self._classify_fallthrough(i, s, case_scope)
             para = self._lead_in(s, i)
+            if case_scope and is_bare_heading(s):
+                # an opinion head set as a plain paragraph keeps with what
+                # follows, so it never ends a page alone
+                out.append(f"#keep-head([{para}])")
+                i += 1
+                continue
             # The paragraph right after a block quote continues the quoted
             # passage's paragraph and is set flush left (ruling 4).
             previous = [block for block in out if not block.startswith(_MARK_PREFIX)]
@@ -956,8 +1054,7 @@ class _Converter:
         out.extend(f"{_MARK_PREFIX}{tstr(mark)})" for _line, mark in marks)
         typst = "\n\n".join(out) + "\n"
         if self.locs:
-            typst = _LOC_RE.sub(
-                lambda m: f"#cb-loc({tstr(self.locs[ord(m.group()) - LOC_BASE])});", typst)
+            typst = place_locs(typst, self.locs)
         else:
             typst = _LOC_RE.sub("", typst)
         return Conversion(typst, self.fallthrough)

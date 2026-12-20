@@ -301,6 +301,7 @@ def build_page_map(raw: dict, pages: int, parts: list[_Part], ids: dict[str, dic
     body_start = raw["body"][0] if raw.get("body") else 1
     labels = page_labels(pages, body_start)
     blanks = sorted(raw.get("blanks", []))
+    top = raw.get("top")
     comps = []
     for entry in raw["comps"]:
         info = ids[entry["id"]]
@@ -309,7 +310,9 @@ def build_page_map(raw: dict, pages: int, parts: list[_Part], ids: dict[str, dic
             findings.append(Finding("page-map", "error",
                                     f"component {info['path']!r}: Typst folio {entry['folio']} "
                                     f"differs from page label {labels[page - 1]!r}"))
-        comps.append({**info, "page": page, "folio": labels[page - 1]})
+        comps.append({**info, "page": page, "folio": labels[page - 1],
+                      "y": round(entry["y"], 2) if "y" in entry else None,
+                      "_top": top is not None and entry.get("y", top + 99) <= top + 1})
     titles = {}
     for part in parts:
         m = PART_HEADING_RE.match(part.unit["title"].strip())
@@ -352,13 +355,25 @@ def build_page_map(raw: dict, pages: int, parts: list[_Part], ids: dict[str, dic
     # a component reaches at most to the next component's first page, and
     # never past the end of its own part (or of the back matter)
     part_last = {r["unit"]: r["last_page"] for r in part_ranges}
-    for i, comp in enumerate(comps):
-        nxt = comps[i + 1]["page"] if i + 1 < len(comps) else pages
-        bound = part_last.get(comp["unit"], pages) if comp["placement"] == "body" else pages
-        comp["last_page"] = max(comp["page"], min(nxt, bound))
-    hooks = {h["name"]: h["page"] for h in raw.get("hooks", [])}
     sections = {o["label"]: back_range(k) for k, o in enumerate(back)}
     sources = sections.get(None) or sections.get("sources")
+    for i, comp in enumerate(comps):
+        if i + 1 < len(comps):
+            after = comps[i + 1]
+            # a successor that opens its page leaves this one on the page before
+            nxt = after["page"] - 1 if after["_top"] else after["page"]
+            while nxt in blanks and nxt > comp["page"]:
+                nxt -= 1
+        else:
+            nxt = pages
+        if comp["placement"] == "body":
+            bound = part_last.get(comp["unit"], pages)
+        else:
+            bound = sources["last_page"] if sources else pages
+        comp["last_page"] = max(comp["page"], min(nxt, bound))
+    for comp in comps:
+        del comp["_top"]
+    hooks = {h["name"]: h["page"] for h in raw.get("hooks", [])}
     page_map = {
         "volume": volume_id, "pdf": pdf_name, "pages": pages, "body_start": body_start,
         "page_labels": labels, "blank_pages": blanks, "openers": openers,
@@ -560,7 +575,8 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
                 for k, (component, text) in enumerate(part.sources):
                     at = len(sources_lines) - 2 if k == 0 else len(sources_lines)
                     sources_marks[at] = new_id(part, component, "back-matter")
-                    sources_lines += [_demote(text), ""]
+                    # one list item per line: the marks are line numbers
+                    sources_lines += _demote(text).split("\n") + [""]
             sources_body = "\n".join(sources_lines).strip()
             sources_md = f"# {SOURCES_TITLE}\n\n{sources_body}" if sources_body else ""
             (run_dir / "sources.md").write_text(sources_md, encoding="utf-8")
