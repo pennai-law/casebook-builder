@@ -961,9 +961,10 @@ def strip_citations(markdown: str, kinds, cuts=()) -> tuple[str, list[dict]]:
         removed.begin("declared")
         found = []
         for cut in cuts:
-            # A cut that opens with ";" (a cite after another authority)
-            # joins the text before it directly: "...); cf. Brief ... 33".
-            joiner = "" if cut["cite"][:1] == ";" else " "
+            # A cut that opens with ";" (a cite after another authority) or
+            # "," (a cite set off in its sentence) joins the text before it
+            # directly: "...); cf. Brief ... 33", "unreliable, S.A. 961–80".
+            joiner = "" if cut["cite"][:1] in ";," else " "
             needle = cut["after"] + joiner + cut["cite"]
             at = markdown.find(needle)
             if at < 0 or markdown.find(needle, at + 1) >= 0:
@@ -986,7 +987,7 @@ def strip_citations(markdown: str, kinds, cuts=()) -> tuple[str, list[dict]]:
                         f"(a name and a reporter or supra cite)"
                     )
                 # A cut after another authority keeps its semicolon: "(2003); Mayo".
-                kept = ("; " if joiner == "" else " ") + cut["keep"]
+                kept = (cut["cite"][0] + " " if joiner == "" else " ") + cut["keep"]
             found.append((at + len(cut["after"]), at + len(needle), cut, kept))
         found.sort(key=lambda item: item[0])
         out, last = [], 0

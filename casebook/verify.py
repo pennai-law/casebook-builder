@@ -534,7 +534,12 @@ _BRIEF_ID_STOP = (
 # "Id. at col. 5" names a patent, not a brief, and is left alone.
 _ANY_ID_RE = re.compile(r"(?<![A-Za-z])\*?(?:[Ii]d|[Ii]bid)\*? ?\.(?!\*?,? (?:at )?col\.)")
 _FIGURE_MD_RE = re.compile(r"!\[[^\]\n]*\]\([^)\n]*\)(?:\{[^}\n]*\})?")
-_DECLARED_ID_RE = re.compile(r"[;\s]*(?:(?:[Ss]ee|[Cc]f\.),? (?:also )?(?:e\.g\., )?)?(?:[Ii]d|[Ii]bid)\.")
+_DECLARED_ID_RE = re.compile(r"[;,\s]*(?:(?:[Ss]ee|[Cc]f\.),? (?:also )?(?:e\.g\., )?)?(?:[Ii]d|[Ii]bid)\.")
+# A declared Id. pinned only to appendix pages ("Id., at 42a", "see id., at
+# 78a-86a") can mean nothing but the appendix, so it needs no antecedent.
+_APPENDIX_ID_RE = re.compile(
+    r"[;,\s]*(?:(?:[Ss]ee|[Cc]f\.),? (?:also )?(?:e\.g\., )?)?[Ii]d\.,? at "
+    r"\d+a(?:[-\u2013]\d+a)?(?:, \d+a(?:[-\u2013]\d+a)?)*[.,;]?\s*$")
 
 
 def _lint_brief_ids(spec: dict, result: AssembleResult, base: str | None = None) -> list[Finding]:
@@ -596,7 +601,7 @@ def _replay_sites(result: AssembleResult, base: str) -> tuple[list[int], list[tu
             # "App. 41 ... Id., at 61 ... Ibid." goes as one chain.
             chain: list[int] = []
             for edit in edits:
-                if _DECLARED_ID_RE.match(edit["old"]):
+                if _DECLARED_ID_RE.match(edit["old"]) and not _APPENDIX_ID_RE.match(edit["old"]):
                     prior = [p for p in locators + chain if p <= edit["start"]]
                     declared_ids.append((edit["start"], max(prior) if prior else -1, current))
                 chain.append(edit["end"])
@@ -811,12 +816,25 @@ _QUOTE_MARKS = frozenset("\u201c\u201d\u2018\u2019\"'")
 # the corpus. A new kind of record parenthetical is added here on purpose,
 # never by loosening a word list.
 _CITE_NUM = r"\d+(?::\d+)?(?:[-\u2013]\d+(?::\d+)?)?"
+# An appendix page in the Supreme Court's form, "45a" or "285a-298a": the
+# "a" names a page of the petition appendix, so it marks a record cite.
+_CITE_APP_PAGE = r"\d+a(?:[-\u2013]\d+a)?(?!\w)"
+# A page of a docketed appendix: "pp. A-1904 to A-1906", "p. 64a", "pp. 483-484".
+_CITE_DOCKET_PAGE = r"(?:A-?)?\d+a?"
 _CITE_ANCHOR = (
     rf"(?:J\.\s?A\.\s?{_CITE_NUM}|JA\s?{_CITE_NUM}"
     rf"|Joint Appendix (?:\((?:\u201cJ\.?A\.?\u201d|\"J\.?A\.?\")\) )?{_CITE_NUM}"
-    rf"|(?:(?:\d+ )?(?:Supp\. |Supplemental )?App\. (?:to Pet\. for Cert\. )?(?:at )?){_CITE_NUM}a?"
+    rf"|(?:(?:\d+ )?(?:Supp\. |Supplemental )?App\. (?:to Pet\. for Cert\. )?(?:at )?)(?:{_CITE_APP_PAGE}|{_CITE_NUM}a?)"
+    # The appendix to a party's brief: "App. to Brief for Respondent 49".
+    rf"|App\. to (?:Reply )?Brief for (?:[A-Z][\w.&\u2019'-]*,? ){{1,4}}(?:as Amic(?:us|i) Curiae )?(?:{_CITE_APP_PAGE}|{_CITE_NUM}a?)"
+    # An appendix filed in another docket: "App. in No. 2009-1099 etc. (CA
+    # Fed.), pp. A-1904 to A-1906", "App. to Pet. for Cert. in No. 14-1513, p. 64a".
+    rf"|App\. (?:to Pet\. for Cert\. )?in No\. \d+-\d+(?: etc\.)?(?: \((?:CA ?[\w.]+|Fed\. Cir\.)\))?, "
+    rf"pp?\. {_CITE_DOCKET_PAGE}(?:(?:[-\u2013]| to ){_CITE_DOCKET_PAGE})?(?!\w)"
+    # A supplemental appendix: "S.A. 961–80", "Supp. App. SA11-SA19".
+    rf"|S\.\s?A\.\s?{_CITE_NUM}|Supp\. App\. SA\d+(?:[-\u2013](?:SA)?\d+)?"
     rf"|R\., pp?\. {_CITE_NUM}"
-    rf"|(?:PTX|DTX|JTX|Ex\.) ?{_CITE_NUM}|A{_CITE_NUM})"
+    rf"|(?:PTX|DTX|JTX|PX|DX|Ex\.) ?{_CITE_NUM}|A{_CITE_NUM})"
 )
 _CITE_REPORTER = (
     r"\d{1,4} (?:S\.\s?Ct\.|L\.\s?Ed\.(?:\s?2d)?|U\.\s?S\.\s?P\.\s?Q\.(?:\s?2d)?"
@@ -839,7 +857,8 @@ _CITE_TOKENS: list[tuple[str, re.Pattern]] = [(kind, re.compile(rx)) for kind, r
     ("quote-lead", r",[\u201d\"]"),  # comma-quote form; position 0 only
     # Parentheticals, whole, in the shapes the corpus has.
     ("paren-cite", rf"\((?:quoting|citing) {_CITE_ANCHOR}(?:, {_CITE_NUM})*\)"),
-    ("paren", r"\((?:PTX|DTX|JTX) \d+\)"),
+    # An exhibit number alone in parentheses: "memo (PX 58), and".
+    ("paren-cite", r"\((?:PTX|DTX|JTX|PX|DX) ?\d+\)"),
     ("paren", rf"\((?:at _{{2,}} ?)?[Ss]lip [Oo]p\.,? at {_CITE_NUM}\)"),
     ("brief", _CITE_BRIEF),
     # A lower-court brief cited by docket, page and note (accepted only in
@@ -860,12 +879,14 @@ _CITE_TOKENS: list[tuple[str, re.Pattern]] = [(kind, re.compile(rx)) for kind, r
     ("cite", rf"(?:at )?{_CITE_STAR}(?:, {_CITE_STAR})*(?:(?: &)? nn?\. ?{_CITE_NUM})?"),
     ("cite", rf"(?:at _{{2,}} ?)?[Ss]lip [Oo]p\.,? at {_CITE_NUM}"),
     ("pin", r"at \u00b6 ?\d+(?:[-\u2013]\d+)?"),
-    ("pin", r"at \d+:\d+(?:[-\u2013]\d+)?"),
+    ("pin", r"at \d+:\d+(?:[-\u2013]\d+(?::\d+)?)?"),
+    ("pin", rf"at {_CITE_APP_PAGE}"),
     ("pin", r"ll?\. \d+(?:[-\u2013]\d+)?"),
     ("pin", r"at _{2,}"),
     ("pin", r"at \d+(?:[-\u2013]\d+)?"),
     ("signal", r"[Ss]ee, e\.g\.,(?=\s)"),
     ("signal", r"(?:[Ss]ee also|[Ss]ee|[Cc]f\.|e\.g\.,?|[Aa]ccord|supra)(?=\s)"),
+    ("number", _CITE_APP_PAGE),
     ("number", _CITE_NUM),
     ("sep", r"[,;]"),
     ("end", r"\."),
@@ -946,7 +967,7 @@ def _invalid_citation(entry: dict) -> str | None:
     if entry.get("kind") == "declared" and replacement:
         # A declared cut that keeps the authority its cite quotes: the
         # replacement is exactly that authority, and what goes is citation.
-        lead = removed[:len(removed) - len(removed.lstrip())] or ("; " if removed[:1] == ";" else "")
+        lead = removed[:len(removed) - len(removed.lstrip())] or (removed[0] + " " if removed[:1] in ";," else "")
         inner = replacement[len(lead):]
         tail = "(quoting " + inner + ")"
         if not (replacement.startswith(lead) and inner and removed.endswith(tail)):
@@ -1088,11 +1109,11 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> li
                     problem = "record deletion identifies no record locator"
                 elif stage == "declared":
                     def _join(c):
-                        return "" if c.get("cite", "")[:1] == ";" else " "
+                        return "" if c.get("cite", "")[:1] in ";," else " "
                     def _kept(c):
                         if not c.get("keep"):
                             return ""
-                        return ("; " if _join(c) == "" else " ") + c["keep"]
+                        return (c["cite"][0] + " " if _join(c) == "" else " ") + c["keep"]
                     match = [c for c in cuts
                              if old == _join(c) + c.get("cite", "")
                              and new == _kept(c)
