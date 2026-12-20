@@ -474,13 +474,14 @@ _SUB_CAPS_RE = re.compile(r"^[A-Z][A-Z\u2019'&\- ]*[A-Z]\.?$")
 _HEAD_DESIGNATOR_RE = re.compile(
     r"^(?:(?=[IVX])X{0,3}(?:IX|IV|V?I{0,3})\.|[A-Z]\.|\d{1,2}\.|\([a-z0-9]{1,4}\))\s+(.+)$")
 _HEAD_NUMBER_RE = re.compile(r"^\d{1,2}\.?$")
+_HEAD_STATUTE_RE = re.compile(r"^§\s*\d+[A-Za-z]?(?:\([A-Za-z0-9]+\))*\s+(\S.*)$")
 
 
 def is_bare_heading(text: str) -> bool:
     """A paragraph that is only an opinion heading: a roman numeral, letter
     or number alone (III, B., 3), an all-capitals head (DISCUSSION), or a
     designator with a short title and no closing punctuation (IV. Conclusion,
-    (a) Public Use). Index markers are ignored."""
+    (a) Public Use, 1. § 102(b) on sale and public use bars). Index markers are ignored."""
     t = _LOC_RE.sub("", text).strip()
     if not t or len(t) > 60:
         return False
@@ -491,7 +492,9 @@ def is_bare_heading(text: str) -> bool:
     m = _HEAD_DESIGNATOR_RE.match(t)
     if m:
         title = m.group(1)
-        return (len(title.split()) <= 6 and title[0].isupper()
+        statute = _HEAD_STATUTE_RE.match(title)
+        words = statute.group(1) if statute else title
+        return (len(words.split()) <= 6 and (statute is not None or title[0].isupper())
                 and not re.search(r"[.;:,?!\]\)]$", title))
     return False
 
