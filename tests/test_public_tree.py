@@ -52,3 +52,12 @@ def test_contributor_install_matches_ci_and_venv_is_ignored():
     ci = (REPO_ROOT / ".github/workflows/tests.yml").read_text()
     assert "pip install setuptools wheel" in ci
     assert ".venv/" in (REPO_ROOT / ".gitignore").read_text().splitlines()
+
+
+def test_history_names_no_individual_students():
+    history = REPO_ROOT / "docs" / "history"
+    assert not (history / "2026-05-original-spec.md").exists()
+    text = (history / "README.md").read_text()
+    assert "original student team" in text
+    assert "superseded" in text
+    assert "'27" not in text

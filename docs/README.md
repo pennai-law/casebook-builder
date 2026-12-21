@@ -6,4 +6,4 @@
 - [Printing with KDP](print-and-kdp.md): interior, cover arithmetic, ISBN and proof.
 - [`examples/minimal/`](../examples/minimal/): a two-case book you can build offline.
 - [`tools/review/codex_review.sh`](../tools/review/codex_review.sh): launches a read-only Codex review round.
-- [History](history/): the project's original 2026 specification, which this engine replaced.
+- [History](history/): where the project started, and a summary of the original 2026 design, which this engine superseded.

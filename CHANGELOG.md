@@ -8,6 +8,8 @@
 - Continuous volumes with Selected Statutes, Table of Cases, Index and Contents; KDP print interior (`build-volume --kdp`) with print preflight; student draft PDF.
 - `casebook cover`: builds and checks a KDP paperback cover wrap.
 - Credit line and colophon lockup, configurable with `credit:`.
+- Typst is the only renderer; the legacy ReportLab renderer and its TeX Gyre fonts were removed before release.
+- Distributed as `casebook-builder`; the command and import remain `casebook`.
 
 ## 1.1.0 (planned)
 
