@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -67,10 +68,28 @@ def case_urls(markdown: str, components: list[tuple[dict, int | None]], all_star
         if not url:
             problems.append(f"{component['path']}: no source URL "
                             f"({meta_path_for(component['raw']).as_posix()} "
-                            f"{'has no url' if meta is not None else 'is missing'})")
+                            f"{'has no url' if meta is not None else 'is missing'}); "
+                            "its case name carries no source link")
         else:
             out[caption] = url
+            problem = reader_url_problem(url)
+            if problem:
+                problems.append(f"{component['path']}: source URL {url} {problem}")
     return out, problems
+
+
+_CL_API_RE = re.compile(r"^https?://(?:www\.)?courtlistener\.com/api/")
+
+
+def reader_url_problem(url: str) -> str | None:
+    """Why a source URL is no page for a reader, or None. CourtListener
+    API URLs answer 401 without a token; a bare host names no case."""
+    if _CL_API_RE.match(url):
+        return ("is a CourtListener API endpoint (readers get 401); refetch the case "
+                "or set the meta url to its /opinion/<cluster id>/ page")
+    if urlparse(url).path in ("", "/"):
+        return "names no case (a bare host)"
+    return None
 
 
 def outline_entries(page_map: dict, toc: list[dict], colophon: bool) -> list[list]:

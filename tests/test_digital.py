@@ -12,7 +12,8 @@ import yaml
 
 from _volume_fixture import make_volume
 from casebook.cli import main
-from casebook.digital import compare_page_texts
+from casebook.digital import compare_page_texts, reader_url_problem
+from casebook.fetch import _reader_url
 from casebook.volume import _print_equivalence, build_volume
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "minimal"
@@ -207,3 +208,18 @@ def test_print_equivalence_passes_for_identical_text(tmp_path):
     found = _print_equivalence(digital_pdf, tmp_path, {}, "",
                                lambda _s, dest: _pdf(dest, ["Page one.", "Page two."]), set())
     assert found == []
+
+
+def test_reader_url_problem_flags_api_and_bare_host_urls():
+    assert reader_url_problem("https://www.courtlistener.com/api/rest/v4/opinions/1/")
+    assert reader_url_problem("https://static.case.law/")
+    assert reader_url_problem("https://www.courtlistener.com/opinion/8168051/alice/") is None
+
+
+def test_fetch_links_the_cluster_page_not_the_opinion_id():
+    # Alice: opinion 8129826 sits in cluster 8168051
+    cluster = {"cluster_id": 8168051, "absolute_url": "/opinion/8168051/alice-corp-v-cls-bank-intl/"}
+    assert (_reader_url(cluster, {}, 8129826)
+            == "https://www.courtlistener.com/opinion/8168051/alice-corp-v-cls-bank-intl/")
+    assert _reader_url({"cluster_id": 8168051}, {}, 8129826) == \
+        "https://www.courtlistener.com/opinion/8168051/"

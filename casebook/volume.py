@@ -775,9 +775,7 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool | Non
                     part.case_urls, problems = case_urls(
                         part.markdown, part.components,
                         [start for _c, start in part.components], read_meta)
-                    findings.extend(Finding("case-link", "warning",
-                                            f"{part.manifest}: {problem}; its case name "
-                                            "carries no source link")
+                    findings.extend(Finding("case-link", "warning", f"{part.manifest}: {problem}")
                                     for problem in problems)
             _atomic_json(run_dir / f"{vid}.audit.json",
                          {"volume": vid, "run_id": run_id, "parts": audits,
