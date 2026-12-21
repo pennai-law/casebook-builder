@@ -44,3 +44,11 @@ def test_notice_discloses_third_party_terms():
         assert needle in notice, needle
     readme = (REPO_ROOT / "README.md").read_text()
     assert "AGPL-3.0" in readme and "NOTICE" in readme
+
+
+def test_contributor_install_matches_ci_and_venv_is_ignored():
+    contributing = (REPO_ROOT / "CONTRIBUTING.md").read_text()
+    assert "pip install setuptools wheel" in contributing
+    ci = (REPO_ROOT / ".github/workflows/tests.yml").read_text()
+    assert "pip install setuptools wheel" in ci
+    assert ".venv/" in (REPO_ROOT / ".gitignore").read_text().splitlines()

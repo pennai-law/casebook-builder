@@ -4,9 +4,13 @@
 
 ```bash
 python3 -m venv .venv
+.venv/bin/pip install --upgrade pip
+.venv/bin/pip install setuptools wheel   # tests/test_packaging.py builds a wheel with --no-build-isolation
 .venv/bin/pip install -e . pytest
 .venv/bin/pytest -q
 ```
+
+This is the same install CI runs (`.github/workflows/tests.yml`).
 
 Tests that compile with Typst need `typst` 0.15.1 or newer on PATH
 (`brew install typst`, or see the Typst releases page). Without it those
