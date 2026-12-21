@@ -230,9 +230,13 @@ def editorial_schema() -> dict:
 
 @lru_cache(maxsize=1)
 def schema_registry() -> Registry:
-    """Resolves `editorial.schema.json` refs in the manifest and spec schemas."""
-    return Registry().with_resource("editorial.schema.json",
-                                    Resource.from_contents(editorial_schema()))
+    """Resolves `editorial.schema.json` (and `cover.schema.json`) refs in
+    the manifest and spec schemas."""
+    cover = json.loads((SCHEMA_DIR / "cover.schema.json").read_text())
+    return Registry().with_resources([
+        ("editorial.schema.json", Resource.from_contents(editorial_schema())),
+        ("cover.schema.json", Resource.from_contents(cover)),
+    ])
 
 
 def validator_for(schema: dict) -> jsonschema.Draft202012Validator:
