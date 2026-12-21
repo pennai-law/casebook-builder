@@ -161,7 +161,7 @@ def test_case_name_links_to_its_source_and_a_missing_url_is_reported(tmp_path):
     assert any(f.check == "case-link" and "graver-tank" in f.message for f in findings)
     run = json.loads((pdf.parent / "run.json").read_text())
     assert run["links"]["case_source_links"] == 1
-    assert run["links"]["uri_links"]["www.courtlistener.com"] == 1
+    assert run["links"]["uri_links"]["www.courtlistener.com"] == 2   # the name and its icon
 
 
 def test_compare_page_texts_flags_text_and_page_count():
@@ -287,3 +287,53 @@ def test_cli_case_links_needs_digital(tmp_path, capsys):
     with pytest.raises(SystemExit) as exc:
         main(["build-volume", str(manifest), "--kdp", "--case-links", str(tmp_path / "x.json")])
     assert exc.value.code == 2
+
+
+# ---- caption link icon ----------------------------------------------------------
+
+def _icon_drawings(page, rect):
+    """Vector drawings on `page` inside `rect` (the icon is two stroked shapes)."""
+    return [d for d in page.get_drawings() if rect.contains(d["rect"])]
+
+
+@pytest.mark.requires_typst
+def test_linked_caption_carries_an_icon_inside_its_link_in_digital_only(tmp_path):
+    manifest = _cases_volume(tmp_path)
+    code, findings, pdf = build_volume(manifest, tmp_path / "digital", digital=True)
+    assert code == 0, [f.message for f in findings if f.severity == "error"]
+    run = json.loads((pdf.parent / "run.json").read_text())
+    assert run["caption_icons"] == {"count": 1, "overflow": []}   # milburn only: graver has no URL
+    assert run["print_equivalence"]["identical"]
+    assert not any(f.check == "caption-icon" for f in findings)
+    with pymupdf.open(pdf) as doc:
+        hits = [(page, link["from"]) for page in doc for link in page.get_links()
+                if link["kind"] == pymupdf.LINK_URI and link["uri"] == MILBURN_URL]
+        assert len(hits) == 2      # the name, and the icon after it
+        page = hits[0][0]
+        icon_page = page.number
+        name_rect, icon_rect = sorted((r for _p, r in hits), key=lambda r: r.x0)
+        assert "Milburn" in page.get_textbox(name_rect)
+        assert page.get_textbox(icon_rect + (2, 0, 0, 0)).strip() == ""   # the icon is no text
+        assert abs(icon_rect.x0 - name_rect.x1) < 0.5             # it continues the name's link
+        icon = _icon_drawings(page, icon_rect + (-1, -1, 1, 1))
+        assert len(icon) == 2
+    kdp_manifest = _cases_volume(tmp_path / "k")
+    code, findings, kdp_pdf = build_volume(kdp_manifest, tmp_path / "kdp", kdp=True)
+    assert code == 0
+    with pymupdf.open(pdf) as doc, pymupdf.open(kdp_pdf) as kdp:
+        assert len(doc) == len(kdp)
+        assert [p.get_text() for p in doc] == [p.get_text() for p in kdp]
+        assert not _icon_drawings(kdp[icon_page], icon_rect + (-1, -1, 1, 1))
+        assert not any(p.get_links() for p in kdp)
+
+
+@pytest.mark.requires_typst
+def test_draft_build_has_no_caption_icon(tmp_path):
+    manifest = _cases_volume(tmp_path)
+    code, findings, pdf = build_volume(manifest, tmp_path / "out", kdp=False)
+    assert code == 0
+    run = json.loads((pdf.parent / "run.json").read_text())
+    assert "caption_icons" not in run
+    with pymupdf.open(pdf) as doc:
+        assert not any(link["kind"] == pymupdf.LINK_URI and "courtlistener" in link.get("uri", "")
+                       for page in doc for link in page.get_links())

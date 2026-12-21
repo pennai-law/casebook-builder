@@ -929,6 +929,17 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool | Non
                                                   "author": volume["author"],
                                                   "subject": volume["volume_label"]})
                 record["outline_entries"] = len(rows)
+                icons = raw_map.get("icons", [])
+                over = [i for i in icons if i["right"] > i["text-right"] + 0.01]
+                record["caption_icons"] = {
+                    "count": len(icons),
+                    "overflow": [{"page": i["page"], "name": i["name"],
+                                  "past_text_area_pt": round(i["right"] - i["text-right"], 2)}
+                                 for i in over]}
+                findings.extend(Finding("caption-icon", "warning",
+                                        f"page {i['page']}: the link icon after {i['name']!r} "
+                                        f"reaches {i['right'] - i['text-right']:.1f} pt past the "
+                                        "text area (into the outer margin)") for i in over)
 
         by_id = {part.id: part for part in parts}
         ranges = [(r["unit"], r["first_page"], r["last_page"], by_id[r["unit"]].markdown,

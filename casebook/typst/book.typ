@@ -302,10 +302,62 @@
 // derives it from the citation) prints under the citation. Sticky, as is
 // the judge line, so a caption always keeps company with the opinion's
 // first lines.
+// Content as plain text, for PDF bookmarks: text, spaces and quotes kept,
+// markup dropped.
+#let plain-text(c) = {
+  if c == none { "" }
+  else if type(c) == str { c }
+  else if type(c) != content { str(c) }
+  else if c.has("text") { plain-text(c.text) }
+  else if c.has("children") { c.children.map(plain-text).join("") }
+  else if c.has("body") { plain-text(c.body) }
+  else if c.func() == smartquote { if c.double { "\u{201C}" } else { "\u{2019}" } }
+  else if c == [ ] { " " }
+  else { "" }
+}
+
+// ---- caption link icon (digital edition) ---------------------------------------
+// A small chain link drawn with shapes (no glyph, so text extraction is
+// unchanged): two rounded links at 45 degrees, overlapping by a third,
+// fitting a `size` square, stroked in `fill` (the text colour).
+#let link-icon(size, fill: black) = box(width: size, height: size, {
+  let t = size * 0.36            // each link's thickness
+  let w = size * 0.56            // each link's length
+  let s = size * 0.1             // stroke
+  let link-shape = rect(width: w, height: t, radius: t / 2, stroke: s + fill)
+  place(center + horizon, rotate(-45deg, reflow: false, {
+    box(width: w * 1.65, height: t, {
+      place(left + horizon, link-shape)
+      place(right + horizon, link-shape)
+    })
+  }))
+})
+
+// The icon after the last line of a linked case name: a zero-width box, so
+// the name's lines break exactly as in print, linked to `url`; the icon is placed 0.25em
+// past the name, centred on the x-height, and is labelled <cb-icon> with
+// its right edge and the text area's, so the build can check it stays
+// inside the text area.
+#let caption-icon(name, url) = box(width: 0pt, context {
+  let size = 0.7em
+  let gap = 0.25em
+  let pos = here().position()
+  let left-margin = if calc.odd(pos.page) { margin-inside } else { margin-outside }
+  let text-right = left-margin + text-measure
+  let edge = pos.x + (gap + size).to-absolute()
+  [#metadata((page: pos.page, right: edge.pt(), text-right: text-right.pt(),
+              name: plain-text(name))) <cb-icon>]
+  // its own link annotation (a zero-width box gives the caption's link no
+  // area here), covering the gap and the icon
+  place(left + horizon, dy: -0.25em,
+        link(url, box(width: gap + size, height: size, place(right + horizon, link-icon(size, fill: text.fill)))))
+})
+
 #let case-caption(name, cite, court: none, url: none) = block(above: 20pt, below: 12pt,
                                                    sticky: true, breakable: false, width: 100%, {
   toc-entry("case", none, name)
-  let name = maybe-link(url, name)
+  // with links on, the icon follows the name, linked to the same URL
+  let name = if links-on and url != none { link(url, name) + caption-icon(name, url) } else { name }
   set par(first-line-indent: 0pt, justify: false, leading: 3pt)
   let court = if court-line and court != none { court } else { none }
   if case-heading-style == "centered-bold" {
@@ -840,20 +892,6 @@
   v(54pt)
 }
 
-// Content as plain text, for PDF bookmarks: text, spaces and quotes kept,
-// markup dropped.
-#let plain-text(c) = {
-  if c == none { "" }
-  else if type(c) == str { c }
-  else if type(c) != content { str(c) }
-  else if c.has("text") { plain-text(c.text) }
-  else if c.has("children") { c.children.map(plain-text).join("") }
-  else if c.has("body") { plain-text(c.body) }
-  else if c.func() == smartquote { if c.double { "\u{201C}" } else { "\u{2019}" } }
-  else if c == [ ] { " " }
-  else { "" }
-}
-
 // Every label the page map needs, with its physical page, gathered into
 // one queryable value: `typst eval 'query(<cb-page-map>).first().value'`.
 // With links on, also `toc`: each Contents entry (kind, number, title as
@@ -861,6 +899,7 @@
 #let page-map-export() = context {
   let at(m) = m.location().page()
   [#metadata((
+    icons: if links-on { query(<cb-icon>).map(m => m.value) } else { () },
     toc: if links-on { query(<cb-toc>).map(m => (kind: m.value.kind,
            num: if m.value.num == none { none } else { plain-text(m.value.num) },
            title: plain-text(m.value.title), page: at(m),
