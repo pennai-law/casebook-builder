@@ -173,11 +173,21 @@ def page_labels(pages: int, body_start: int) -> list[str]:
             for p in range(1, pages + 1)]
 
 
+def part_manifest(entry) -> str | None:
+    """The unit manifest path a `parts:` entry names, in either schema form:
+    a bare string or `{unit: ..., opener: ...}`. None for anything else."""
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict) and isinstance(entry.get("unit"), str):
+        return entry["unit"]
+    return None
+
+
 class _Part:
     """One unit as the volume uses it."""
 
     def __init__(self, entry, volume_dir: Path):
-        self.manifest = entry if isinstance(entry, str) else entry["unit"]
+        self.manifest = part_manifest(entry)
         self.opener = None if isinstance(entry, str) else entry.get("opener")
         self.path = (volume_dir / self.manifest).resolve()
         self.dir = self.path.parent

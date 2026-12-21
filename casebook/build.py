@@ -319,23 +319,38 @@ def verify_components(unit: dict, assembled: AssembledUnit, content_dir: Path) -
     return findings
 
 
-def _volume_editorial(unit_path: Path) -> dict | None:
-    """The `editorial:` block of the volume manifest beside `unit_path`
-    that lists it among its parts, so a unit built alone gets the book's
-    options. None when no such volume names it."""
+def _parent_volumes(unit_path: Path) -> list[tuple[Path, bytes, dict]]:
+    """Every volume manifest beside `unit_path` whose `parts:` names it, in
+    either entry form (`part.yaml` or `{unit: part.yaml, ...}`, read with
+    the volume module's own `part_manifest`). Each is (path, bytes, parsed
+    manifest). A sibling YAML that does not parse or is not a volume is
+    skipped, not an error: a unit build must not fail on an unrelated file."""
+    from casebook.volume import part_manifest
     unit_path = Path(unit_path).resolve()
+    found = []
     for candidate in sorted(unit_path.parent.glob("*.yaml")):
         if candidate.resolve() == unit_path:
             continue
         try:
-            data = yaml.safe_load(candidate.read_text())
+            source = candidate.read_bytes()
+            data = yaml.safe_load(source)
         except (OSError, yaml.YAMLError):
             continue
         if not isinstance(data, dict) or not isinstance(data.get("parts"), list):
             continue
-        if any((candidate.parent / str(p)).resolve() == unit_path for p in data["parts"]):
-            return data.get("editorial")
-    return None
+        names = [part_manifest(p) for p in data["parts"]]
+        if any(n is not None and (candidate.parent / n).resolve() == unit_path for n in names):
+            found.append((candidate, source, data))
+    return found
+
+
+def _volume_editorial(unit_path: Path) -> dict | None:
+    """The `editorial:` block of the one volume manifest beside `unit_path`
+    that lists it among its parts, so a unit built alone gets the book's
+    options. None when no volume names it, or when more than one does
+    (build_unit warns: it cannot tell which book's style is meant)."""
+    volumes = _parent_volumes(unit_path)
+    return volumes[0][2].get("editorial") if len(volumes) == 1 else None
 
 
 def build_unit(
@@ -400,8 +415,21 @@ def build_unit(
         unit_source = unit_path.read_bytes()
         unit = _parse_unit(unit_source)
     unit_id = unit["id"]
-    options = resolve(_volume_editorial(unit_path), unit.get("editorial"),
-                      preset_override=preset)
+    # A part built alone takes its book's editorial block from the one
+    # volume manifest beside it that lists it; with two or more it takes
+    # none and warns, rather than guess which book's style is meant.
+    volumes = _parent_volumes(unit_path)
+    volume_notes: list[Finding] = []
+    volume_editorial = None
+    if len(volumes) == 1:
+        volume_editorial = volumes[0][2].get("editorial")
+    elif len(volumes) > 1:
+        names = ", ".join(v[0].name for v in volumes)
+        volume_notes.append(Finding(
+            "volume-ambiguous", "warning",
+            f"{len(volumes)} volume manifests list this unit ({names}); using none of their "
+            f"editorial blocks -- pass --preset or set the unit's own editorial block"))
+    options = resolve(volume_editorial, unit.get("editorial"), preset_override=preset)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     # run_id is caller metadata; generate our own safe, collision-resistant
@@ -417,8 +445,11 @@ def build_unit(
         "inputs": [{"path": unit_path.name, "kind": "manifest",
                     "sha256": _sha256(unit_source)}],
     }
+    if len(volumes) == 1:
+        record["inputs"].append({"path": volumes[0][0].name, "kind": "volume-manifest",
+                                 "sha256": _sha256(volumes[0][1])})
     _atomic_json(run_dir / "run.json", record)
-    findings: list[Finding] = []
+    findings: list[Finding] = list(volume_notes)
     assets: dict[Path, bytes] = {}
     markdown_path = run_dir / f"{unit_id}.md"
     audit_path = run_dir / f"{unit_id}.audit.json"

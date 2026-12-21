@@ -216,3 +216,73 @@ def test_unit_build_reads_the_volume_editorial_block(tmp_path):
     assert _volume_editorial(tmp_path / "part01.yaml") == {"preset": "wagner-patent"}
     (tmp_path / "other.yaml").write_text("id: other\n")
     assert _volume_editorial(tmp_path / "other.yaml") is None
+
+
+def test_unit_build_reads_an_object_form_parts_entry(tmp_path):
+    from casebook.build import _volume_editorial
+    (tmp_path / "part01.yaml").write_text("id: part01\n")
+    (tmp_path / "volume.yaml").write_text(
+        "id: v\nparts: [{unit: part01.yaml, opener: from-title}]\n"
+        "editorial: {preset: baker-torts}\n")
+    assert _volume_editorial(tmp_path / "part01.yaml") == {"preset": "baker-torts"}
+
+
+def test_unit_named_by_two_volumes_inherits_neither(tmp_path):
+    from casebook.build import _parent_volumes, _volume_editorial
+    (tmp_path / "part01.yaml").write_text("id: part01\n")
+    (tmp_path / "a.yaml").write_text("id: a\nparts: [part01.yaml]\neditorial: {preset: baker-torts}\n")
+    (tmp_path / "b.yaml").write_text(
+        "id: b\nparts: [{unit: part01.yaml}]\neditorial: {preset: wagner-patent}\n")
+    assert [p.name for p, _, _ in _parent_volumes(tmp_path / "part01.yaml")] == ["a.yaml", "b.yaml"]
+    assert _volume_editorial(tmp_path / "part01.yaml") is None
+
+
+def _one_case_unit(tmp_path):
+    import json
+    import yaml
+    (tmp_path / "raw.txt").write_text(
+        "Justice NELSON delivered the opinion of the court.\nThe suit concerned doorknobs.\n")
+    (tmp_path / "spec.json").write_text(json.dumps({
+        "id": "hotchkiss", "case_name": "Hotchkiss v. Greenwood", "citation": "52 U.S. 248",
+        "source": {"provider": "cap", "retrieved": "2026-08-14", "rights": "judicial-opinion"},
+        "status": "draft",
+        "blocks": [{"type": "keep", "start": "Justice NELSON", "end": "doorknobs."}]}))
+    unit = tmp_path / "part01.yaml"
+    unit.write_text(yaml.safe_dump({
+        "id": "part01", "title": "Part 1 — Origins", "version": "v1",
+        "components": [{"kind": "case", "path": "spec.json", "raw": "raw.txt",
+                        "rights": "judicial-opinion"}]}))
+    return unit
+
+
+@pytest.mark.requires_typst
+def test_unit_build_records_the_inherited_volume_manifest(tmp_path):
+    import hashlib
+    import json
+    from casebook.build import build_unit
+    unit = _one_case_unit(tmp_path)
+    volume = tmp_path / "volume.yaml"
+    volume.write_text("id: v\nparts: [{unit: part01.yaml, opener: from-title}]\n"
+                      "editorial: {preset: baker-torts}\n")
+    code, findings, pdf = build_unit(unit, tmp_path / "out", timing_log=tmp_path / "t.jsonl")
+    assert code == 0, findings
+    run = json.loads((pdf.parent / "run.json").read_text())
+    assert run["editorial"]["preset"] == "baker-torts"
+    entry = [i for i in run["inputs"] if i["kind"] == "volume-manifest"]
+    assert entry == [{"path": "volume.yaml", "kind": "volume-manifest",
+                      "sha256": hashlib.sha256(volume.read_bytes()).hexdigest()}]
+
+
+@pytest.mark.requires_typst
+def test_unit_build_warns_when_two_volumes_name_it(tmp_path):
+    import json
+    from casebook.build import build_unit
+    unit = _one_case_unit(tmp_path)
+    (tmp_path / "a.yaml").write_text("id: a\nparts: [part01.yaml]\neditorial: {preset: baker-torts}\n")
+    (tmp_path / "b.yaml").write_text("id: b\nparts: [part01.yaml]\neditorial: {preset: wagner-patent}\n")
+    code, findings, pdf = build_unit(unit, tmp_path / "out", timing_log=tmp_path / "t.jsonl")
+    assert code == 0
+    assert any(f.check == "volume-ambiguous" and f.severity == "warning" for f in findings)
+    run = json.loads((pdf.parent / "run.json").read_text())
+    assert run["editorial"]["preset"] == "neutral"
+    assert not [i for i in run["inputs"] if i["kind"] == "volume-manifest"]
