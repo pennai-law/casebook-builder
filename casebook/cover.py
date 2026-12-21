@@ -225,3 +225,140 @@ def resolve_cover(manifest_path: Path) -> dict:
         "trim": block.get("trim") or resolve(manifest.get("editorial")).trim,
         "spine_text_min_pages": block.get("spine_text_min_pages", DEFAULT_SPINE_TEXT_MIN_PAGES),
     }
+
+
+# ------------------------------------------------------------------ build
+
+SIDE_MARGIN_IN = 0.6
+TOP_MARGIN_IN = 0.52
+FRONT_BOTTOM_MARGIN_IN = 0.6
+BACK_BOTTOM_MARGIN_IN = SAFE_IN + 0.005   # the lockup sits on the safe-area line
+SPINE_END_IN = 0.5                        # spine text kept this far from top and bottom trim
+SPINE_ICON_IN = 0.30
+SPINE_ICON_MIN_IN = 0.15
+SPINE_ICON_BOTTOM_IN = 0.40
+SPINE_ICON_GAP_IN = 0.25
+
+
+def _icon_svg(color: str) -> str:
+    """The mono Casebook Builder mark in `color`, its view box tightened to
+    the outline (as on the approved covers)."""
+    svg = ICON.read_text()
+    return (svg.replace('width="64" height="64" viewBox="0 0 64 64"',
+                        'width="56" height="58" viewBox="4 3 56 58"')
+               .replace("#000000", color))
+
+
+def cover_data(content: dict, g: CoverGeometry) -> dict:
+    """data.json for cover.typ (points from the sheet's top-left)."""
+    mark = content["mark"]
+    icon_in = 0.0
+    if mark and mark["icon"]:
+        icon_in = min(SPINE_ICON_IN, g.spine_in - 2 * SPINE_FOLD_PREFERRED_IN)
+        if icon_in < SPINE_ICON_MIN_IN:
+            icon_in = 0.0
+    spine_bottom_in = SPINE_END_IN
+    if icon_in:
+        spine_bottom_in = max(SPINE_END_IN, SPINE_ICON_BOTTOM_IN + icon_in + SPINE_ICON_GAP_IN)
+    art = content["front_art"]
+    return {
+        "geometry": {"bleed": BLEED_IN * 72, "trim_width": g.trim_width_in * 72,
+                     "trim_height": g.trim_height_in * 72, "spine": g.spine_in * 72,
+                     "sheet_width": g.sheet_width_pt, "sheet_height": g.sheet_height_pt},
+        "margins": {"side": SIDE_MARGIN_IN * 72, "top": TOP_MARGIN_IN * 72,
+                    "bottom": BACK_BOTTOM_MARGIN_IN * 72,
+                    "front_bottom": FRONT_BOTTOM_MARGIN_IN * 72},
+        "barcode": list(g.barcode_rect_pt),
+        "scale": min(g.trim_width_in / 7, g.trim_height_in / 10),
+        "colors": content["colors"],
+        "title_lines": content["title_lines"], "title": content["title"],
+        "volume": content["volume"], "subtitle": content["subtitle"],
+        "author": content["author"], "author_bio": content["author_bio"],
+        "back_paragraphs": content["back_paragraphs"], "series": content["series"],
+        "edition": content["edition"], "institution": content["institution"],
+        "front_art": ({"file": "art" + art["path"].suffix.lower(), "caption": art["caption"]}
+                      if art else None),
+        "mark": ({"icon": "icon.svg" if mark["icon"] else None, "line": mark["line"],
+                  "name": mark["name"], "url": mark["url"]} if mark else None),
+        "spine": {"show": g.spine_text_allowed, "top": SPINE_END_IN * 72,
+                  "bottom": spine_bottom_in * 72,
+                  "clear_preferred": SPINE_FOLD_PREFERRED_IN * 72,
+                  "clear_min": SPINE_FOLD_MIN_IN * 72 + 0.5,  # half a point of margin over the check
+                  "icon_size": icon_in * 72, "icon_bottom": SPINE_ICON_BOTTOM_IN * 72},
+    }
+
+
+def page_count_from_pdf(pdf: Path) -> int:
+    import pymupdf
+    with pymupdf.open(pdf) as doc:
+        return len(doc)
+
+
+def _strip_metadata(raw: Path, out: Path) -> None:
+    """Write `raw` to `out` with no document metadata (as the approved
+    covers' prepare-kdp-cover.py does), checking the visible page is
+    unchanged."""
+    import pymupdf
+    with pymupdf.open(raw) as doc:
+        text = doc[0].get_text()
+        pixels = doc[0].get_pixmap(dpi=72, alpha=False).samples
+        doc.set_metadata({})
+        doc.del_xml_metadata()
+        doc.save(out, garbage=4, deflate=True)
+    with pymupdf.open(out) as doc:
+        if doc[0].get_text() != text or doc[0].get_pixmap(dpi=72, alpha=False).samples != pixels:
+            raise CoverError("removing the PDF metadata changed the cover")
+
+
+def build_cover(manifest_path: Path, out_dir: Path, *, pages: int, paper: str = "white",
+                trim: str | None = None, spine_text_min_pages: int | None = None) -> dict:
+    """Build, check and write <out_dir>/cover.pdf, cover-preview.png and
+    cover-check.json. Returns the check report (with `notes` for the
+    operator). Raises CoverError when the cover fails a check."""
+    import pymupdf
+
+    from casebook.cover_check import check_cover, write_report
+    from casebook.typst.toolchain import compile_typst
+
+    content = resolve_cover(manifest_path)
+    trim = trim or content["trim"]
+    min_pages = spine_text_min_pages or content["spine_text_min_pages"]
+    padded, was_padded = padded_page_count(pages)
+    g = cover_geometry(padded, trim=trim, paper=paper, spine_text_min_pages=min_pages)
+    notes = []
+    if was_padded:
+        notes.append(f"{pages} pages is odd; KDP adds a blank page, so the cover is sized "
+                     f"for {padded} pages")
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="casebook-cover-") as tmp:
+        build = Path(tmp)
+        shutil.copyfile(COVER_TYP, build / "cover.typ")
+        (build / "icon.svg").write_text(_icon_svg(content["colors"]["text"]))
+        if content["front_art"]:
+            art = content["front_art"]["path"]
+            shutil.copyfile(art, build / ("art" + art.suffix.lower()))
+        (build / "data.json").write_text(json.dumps(cover_data(content, g), indent=2))
+        raw = build / "cover-raw.pdf"
+        compile_typst(build / "cover.typ", raw, root=build)
+        cover_pdf = out_dir / "cover.pdf"
+        _strip_metadata(raw, cover_pdf)
+    with pymupdf.open(cover_pdf) as doc:
+        doc[0].get_pixmap(dpi=PREVIEW_DPI, alpha=False).save(out_dir / "cover-preview.png")
+    report = check_cover(cover_pdf, pages=padded, trim=trim, paper=paper,
+                         spine_text_min_pages=min_pages)
+    if not g.spine_text_allowed:
+        notes.append(f"no spine text: {padded} pages is below the {min_pages}-page minimum "
+                     f"for spine text")
+    elif not report["measured"]["spine_text_spans"]:
+        notes.append(f"no spine text: the {g.spine_in:.4f} in spine is too narrow for the "
+                     f"spine text at {MIN_TEXT_PT:g} pt")
+    report["notes"] = notes
+    report["manifest"] = str(Path(manifest_path).resolve())
+    write_report(report, out_dir / "cover-check.json")
+    if not report["passed"]:
+        errors = [f"{f['check']}: {f['message']}" for f in report["findings"]
+                  if f["severity"] == "error"]
+        raise CoverError("cover failed its checks (see cover-check.json):\n  "
+                         + "\n  ".join(errors))
+    return report

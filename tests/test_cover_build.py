@@ -1,0 +1,169 @@
+"""`casebook cover`: building, checking and writing a wrap with Typst."""
+
+import json
+from pathlib import Path
+
+import pymupdf
+import pytest
+import yaml
+
+from casebook.cli import main
+from casebook.cover import CoverError, build_cover, cover_geometry
+
+pytestmark = pytest.mark.requires_typst
+
+VOLUME = {
+    "id": "volume-1", "title": "Patent Law & Policy",
+    "volume_label": "Volume I — Patentability", "edition": "Spring 2027 Edition",
+    "author": "R. Polk Wagner", "author_title": "Professor",
+    "institution": "University of Pennsylvania Carey Law School", "version": "v1",
+    "license": "LICENSE.md", "sources_component_suffix": "-sources.md",
+    "parts": ["part01.yaml"],
+    "cover": {
+        "title": ["Patent Law", "& Policy"],
+        "series": {"label": "Penn Carey Law Course Companion",
+                   "other_volumes": ["Volume II — Enforcement"]},
+        "back_text": "Volume I examines *patentability*.\n\nA second paragraph.",
+        "author_bio": "R. Polk Wagner teaches patent law.",
+    },
+}
+ART = ('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">'
+       '<rect x="5" y="5" width="190" height="90" fill="none" stroke="#d5b986" stroke-width="2"/>'
+       '</svg>')
+
+
+def manifest(tmp_path: Path, **cover) -> Path:
+    data = json.loads(json.dumps(VOLUME))
+    data["cover"].update(cover)
+    path = tmp_path / "volume-1.yaml"
+    path.write_text(yaml.safe_dump(data, allow_unicode=True))
+    return path
+
+
+def page_text(pdf: Path) -> str:
+    with pymupdf.open(pdf) as doc:
+        return doc[0].get_text()
+
+
+def test_build_writes_checked_cover_preview_and_report(tmp_path):
+    out = tmp_path / "out"
+    report = build_cover(manifest(tmp_path), out, pages=422)
+    assert report["passed"], report["findings"]
+    for name in ("cover.pdf", "cover-preview.png", "cover-check.json"):
+        assert (out / name).is_file()
+    assert json.loads((out / "cover-check.json").read_text())["passed"]
+    with pymupdf.open(out / "cover.pdf") as doc:
+        assert len(doc) == 1
+        assert doc[0].rect.width == pytest.approx(1094.42, abs=0.01)
+        assert doc[0].rect.height == pytest.approx(738, abs=0.01)
+        assert not any(v for k, v in doc.metadata.items() if k not in ("format", "encryption"))
+    text = page_text(out / "cover.pdf")
+    for phrase in ("Patent Law", "& Policy", "R. Polk Wagner", "Patentability",
+                   "PENN CAREY LAW COURSE COMPANION", "SPRING 2027 EDITION",
+                   "Volume II — Enforcement", "Created by the Penn Carey Law AI Project",
+                   "pennai.law/casebook", "patentability", "A second paragraph."):
+        assert phrase in text, phrase
+    assert report["measured"]["spine_text_spans"] >= 4
+    assert report["measured"]["spine_text_min_fold_clearance_in"] >= 0.125
+    assert pymupdf.Pixmap(str(out / "cover-preview.png")).width == pytest.approx(
+        1094.42 / 72 * 100, abs=2)
+
+
+def test_odd_page_count_is_padded_and_noted(tmp_path):
+    report = build_cover(manifest(tmp_path), tmp_path / "out", pages=433)
+    assert report["geometry"]["pages"] == 434
+    assert report["geometry"]["spine_in"] == pytest.approx(0.977368)
+    assert any("434" in note and "433" in note for note in report["notes"])
+
+
+@pytest.mark.parametrize("trim", ["8x10", "6x9", "8.5x11"])
+def test_other_trims(tmp_path, trim):
+    report = build_cover(manifest(tmp_path, trim=trim), tmp_path / "out", pages=300)
+    g = cover_geometry(300, trim=trim)
+    assert report["passed"], report["findings"]
+    assert report["measured"]["page_size_pt"] == pytest.approx(
+        [g.sheet_width_pt, g.sheet_height_pt], abs=0.01)
+
+
+def test_front_art_and_caption(tmp_path):
+    (tmp_path / "art.svg").write_text(ART)
+    out = tmp_path / "out"
+    report = build_cover(manifest(tmp_path, front_art={"path": "art.svg",
+                                                       "caption": "An original drawing"}),
+                         out, pages=300)
+    assert report["passed"], report["findings"]
+    assert "AN ORIGINAL DRAWING" in page_text(out / "cover.pdf")
+
+
+def test_no_spine_text_below_the_page_minimum(tmp_path):
+    report = build_cover(manifest(tmp_path), tmp_path / "out", pages=60)
+    assert report["passed"], report["findings"]
+    assert report["measured"]["spine_text_spans"] == 0
+    assert any("below the 80-page minimum" in note for note in report["notes"])
+
+
+def test_narrow_spine_still_passes(tmp_path):
+    # 100 white pages: a 0.225 in spine. Text shrinks or is left off; the
+    # cover never breaks the fold clearance.
+    report = build_cover(manifest(tmp_path), tmp_path / "out", pages=100)
+    assert report["passed"], report["findings"]
+
+
+def test_credit_false_leaves_off_the_mark(tmp_path):
+    path = manifest(tmp_path)
+    data = yaml.safe_load(path.read_text())
+    data["credit"] = False
+    path.write_text(yaml.safe_dump(data, allow_unicode=True))
+    build_cover(path, tmp_path / "out", pages=300)
+    assert "Casebook Builder" not in page_text(tmp_path / "out" / "cover.pdf")
+
+
+def test_overlong_back_text_fails_clearly(tmp_path):
+    long = "\n\n".join(["A long paragraph of back-cover copy that goes on and on. " * 6] * 6)
+    with pytest.raises(Exception, match="back-cover text is too long"):
+        build_cover(manifest(tmp_path, back_text=long), tmp_path / "out", pages=300)
+
+
+def test_cli_cover_with_pages(tmp_path, capsys):
+    out = tmp_path / "out"
+    assert main(["cover", str(manifest(tmp_path)), "--pages", "421", "--out", str(out)]) == 0
+    printed = capsys.readouterr().out
+    assert "422" in printed and "blank page" in printed
+    assert "spine 0.950344 in" in printed
+    assert (out / "cover.pdf").is_file()
+
+
+def test_cli_cover_from_pdf(tmp_path, capsys):
+    interior = tmp_path / "interior.pdf"
+    doc = pymupdf.open()
+    for _ in range(301):
+        doc.new_page(width=504, height=720)
+    doc.save(interior)
+    out = tmp_path / "out"
+    assert main(["cover", str(manifest(tmp_path)), "--from-pdf", str(interior),
+                 "--out", str(out), "--paper", "cream"]) == 0
+    report = json.loads((out / "cover-check.json").read_text())
+    assert report["geometry"]["pages"] == 302 and report["geometry"]["paper"] == "cream"
+
+
+def test_cli_check_only(tmp_path, capsys):
+    out = tmp_path / "out"
+    build_cover(manifest(tmp_path), out, pages=422)
+    report_path = tmp_path / "check.json"
+    assert main(["cover", "--check", str(out / "cover.pdf"), "--pages", "422",
+                 "--trim", "7x10", "--paper", "white", "--report", str(report_path)]) == 0
+    assert json.loads(report_path.read_text())["passed"]
+    # The same PDF checked against the wrong page count fails.
+    assert main(["cover", "--check", str(out / "cover.pdf"), "--pages", "300"]) == 1
+
+
+def test_cli_cover_failure_exits_nonzero(tmp_path, capsys):
+    long = "\n\n".join(["A long paragraph of back-cover copy that goes on and on. " * 6] * 6)
+    assert main(["cover", str(manifest(tmp_path, back_text=long)), "--pages", "300",
+                 "--out", str(tmp_path / "out")]) == 1
+    assert "too long" in capsys.readouterr().out
+
+
+def test_cover_error_on_bad_trim(tmp_path):
+    with pytest.raises(CoverError):
+        build_cover(manifest(tmp_path), tmp_path / "out", pages=300, trim="5x8")
