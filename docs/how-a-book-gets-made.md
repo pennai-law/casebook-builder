@@ -66,9 +66,14 @@ A build assembles every component and verifies the assembled text against the ra
 
 Each part was reviewed by Claude and by Codex independently, against a written brief. The brief carries the editorial rules, the review standard ("review as a critical book editor would") and a fixed output format ending in `Verdict: APPROVE` or `Verdict: REVISE`.
 
+The runner needs the [Codex CLI](https://github.com/openai/codex) (`codex`) on PATH and signed in. Run it from the engine checkout and point it at your content repository; the brief, the part and the output directory are yours to supply (the paths below are placeholders, not files this repository ships):
+
 ```bash
-tools/review/codex_review.sh . zz_docs/review-brief.md part07 1 zz_docs/review-loop
+# <engine>: this checkout; <book>: your content repository
+<engine>/tools/review/codex_review.sh <book> zz_docs/review-brief.md part07 1 <book>/zz_docs/review-loop
 ```
+
+The brief path is relative to the content repository; the output directory is resolved to an absolute path before Codex starts, so every round's files land in one place. From round 2 on, the prompt points Codex at the previous round's `<scope>-r<N>-codex-review.md`, `<scope>-r<N>-claude-review.md` and `<scope>-r<N>-response.md` in that directory. The verdict is the review's last line.
 
 The coordinator reads both reviews and fixes what's real. A response file records what changed and what was declined, and why. Then the next round runs, with each reviewer reading the earlier reviews and the response. The loop ends when both approve. Every loop also includes one overall-fit review that asks whether the part works in the book, not just whether it is correct.
 
