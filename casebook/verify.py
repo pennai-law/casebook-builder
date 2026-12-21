@@ -454,7 +454,8 @@ def _expected_markdown(spec: dict, raw: str, opts: EditorialOptions | None = Non
     if not transform:
         return markdown
     markdown, _ = strip_star_pages(markdown)
-    markdown, _ = strip_citations(markdown, spec.get("strip_citations", []), spec.get("cut_citations", []))
+    markdown, _ = strip_citations(markdown, spec.get("strip_citations", []), spec.get("cut_citations", []),
+                                  string_cites=opts.string_cite_keep_first)
     markdown, _ = italicize_citations(markdown, spec)
     return markdown
 
@@ -755,7 +756,7 @@ def verify_case(spec: dict, raw: str, candidate: AssembleResult | None = None,
 
     # 2b. Raw trace: independent of every removal helper (Rex Major 1).
     base_text = _expected_markdown(spec, raw, opts, transform=False)
-    findings.extend(_verify_edit_batches(spec, base_text, result))
+    findings.extend(_verify_edit_batches(spec, base_text, result, opts))
     findings.extend(_lint_unlogged_changes(spec, raw, result.markdown, result.audit, opts))
 
     # Star-page rejoins (rule 20): every one is listed, since a join can
@@ -974,11 +975,69 @@ def _cite_grammar_problem(text: str, comma_quote: bool, brief_paren: bool = Fals
 
 _REPLACEMENT_RE = re.compile(r"[.,;:\"\u201d\u2019']{0,3}")
 
+# Editorial option citations.string_cite_keep_first ("string" stage). An
+# independent grammar, written apart from assemble's: one case citation is
+# a full cite (a name with " v. " or "In re", "Ex parte", "Application of";
+# one or more "volume reporter page[, pin...]" groups; a parenthetical
+# ending in a four-digit year, optionally "(en banc)") or a short form
+# ("Name, 383 U.S., at 36"). A removal must be two or more of them, each
+# after "; ", taken from a string whose first cite stays: the text before
+# the removal ends with one cite opening a citation sentence or clause
+# (sentence end, line start or "(", then at most one signal), and the text
+# after it starts with "." or ")".
+_VS_VOLUME_REPORTER = (
+    r"\d{1,4} (?:U\.\s?S\.|S\.\s?Ct\.|L\.\s?Ed\.(?:\s?2d)?|F\.(?:\s?2d|\s?3d|\s?4th)?"
+    r"|F\.\s?Supp\.(?:\s?2d|\s?3d)?|F\.\s?App'x|Fed\.\s?Appx|Fed\.\s?Cl\.|Cl\.\s?Ct\.|Ct\.\s?Cl\."
+    r"|C\.C\.P\.A\.|USPQ(?:\s?2d)?|U\.\s?S\.\s?P\.\s?Q\.(?:\s?2d)?"
+    r"|(?:[A-Z][a-z]{0,5}\.\s?){1,3}(?:2d|3d|4th)?)"
+)
+_VS_PAGES = r" \d{1,5}(?:, \d{1,5}(?:[-\u2013]\d{1,5})?)*(?:, nn?\. \d{1,3}(?:[-\u2013]\d{1,3})?)?"
+_VS_PARTY = r"[A-Z0-9][^;()\n]{0,100}?"
+_VS_CITE = (
+    r"(?:(?:(?:In re|Ex parte|Application of) [A-Z][^;()\n]{0,80}?"
+    rf"|[A-Z][^;()\n]{{0,100}}? v\. {_VS_PARTY})"
+    rf", {_VS_VOLUME_REPORTER}{_VS_PAGES}(?:, {_VS_VOLUME_REPORTER}{_VS_PAGES})*"
+    r" \((?:[A-Z][\w.' ]{0,30} )?\d{4}\)(?: \(en banc\))?"
+    rf"|[A-Z][\w.'&\- ]{{0,40}}?, {_VS_VOLUME_REPORTER},? at \d{{1,5}}(?:[-\u2013]\d{{1,5}})?"
+    r"(?:, \d{1,5}(?:[-\u2013]\d{1,5})?)*)"
+)
+_VS_REMOVED_RE = re.compile(rf"(?:; {_VS_CITE}){{2,}}")
+_VS_FIRST_RE = re.compile(
+    r"(?:\A|\n|[.?!] |\()(?:(?:[Ss]ee, e\.g\.,|[Ss]ee also|[Ss]ee|[Cc]f\.|[Aa]ccord|citing|quoting) )?"
+    rf"{_VS_CITE}\Z")
+
+
+def _string_removal_problem(removed: str) -> str | None:
+    """Why `removed` is not two or more '; '-joined case citations."""
+    if not _VS_REMOVED_RE.fullmatch(removed):
+        return "is not two or more case citations of a citation string"
+    return None
+
+
+def _string_cite_problem(current: str, start: int, end: int, old: str, new: str) -> str | None:
+    """Why a "string" edit is not the trimming of a citation string of
+    three or more case citations to its first."""
+    if new:
+        return "string-cite trimming may only delete"
+    problem = _string_removal_problem(old)
+    if problem:
+        return problem
+    window = current[max(0, start - 600):start]
+    if start > 600:
+        window = "\n" + window  # never let the window's cut pose as a line start
+    if not _VS_FIRST_RE.search(window):
+        return "the citation kept before it does not open a citation sentence or clause"
+    if current[end:end + 1] not in (".", ")"):
+        return "the string does not end at '.' or ')'"
+    return None
+
 
 def _invalid_citation(entry: dict) -> str | None:
     """Why a citation audit entry is not a citation, or None if it is."""
     removed = entry.get("removed", entry.get("text", ""))
     replacement = entry.get("replacement", "")
+    if entry.get("kind") == "string":
+        return "has a replacement" if replacement else _string_removal_problem(removed)
     if entry.get("kind") == "declared" and replacement:
         # A declared cut that keeps the authority its cite quotes: the
         # replacement is exactly that authority, and what goes is citation.
@@ -1032,7 +1091,8 @@ def _validate_removals(audit: dict) -> tuple[dict, list[str]]:
     return valid, problems
 
 
-def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> list[Finding]:
+def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult,
+                         opts: EditorialOptions | None = None) -> list[Finding]:
     """Independently replay source-authorized exact edits in ordered batches.
 
     Each batch's offsets address its immediate input and cannot overlap.
@@ -1040,6 +1100,8 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> li
     punctuation or whitespace. Replay proves exact candidate equality even
     when a shared transformation helper incorrectly predicts its own output.
     """
+    if opts is None:
+        opts = resolve().for_case(spec)
     findings = []
     current = base
     previous = 0
@@ -1051,11 +1113,18 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> li
         findings.append(Finding("provenance-ledger", "error", "independently reconstructed base text does not match assembly base"))
     for batch in candidate.audit.get("edit_batches", []):
         stage = batch.get("stage")
-        ranks = {"star": 0, "parallel": 1, "pins": 2, "record": 3, "declared": 3.5, "spacing": 3.7, "italic": 4}
+        ranks = {"star": 0, "parallel": 1, "pins": 2, "record": 3, "declared": 3.5,
+                 "string": 3.6, "spacing": 3.7, "italic": 4}
         if stage not in ranks or ranks[stage] < previous:
             return findings + [Finding("provenance-ledger", "error", f"invalid or out-of-order transformation stage {stage!r}")]
         if stage in ("parallel", "pins", "record") and stage not in spec.get("strip_citations", []):
             return findings + [Finding("provenance-ledger", "error", f"undeclared citation transformation {stage!r}")]
+        if stage == "string" and not opts.string_cite_keep_first:
+            return findings + [Finding("provenance-ledger", "error",
+                                       "undeclared citation transformation 'string': the editorial "
+                                       "option citations.string_cite_keep_first is off")]
+        if stage == "string" and "string" in seen_stages:
+            return findings + [Finding("provenance-ledger", "error", "string-cite trimming applied in more than one batch")]
         if stage == "declared":
             if "declared" in seen_stages:
                 return findings + [Finding("provenance-ledger", "error", "declared citation cuts applied in more than one batch")]
@@ -1107,6 +1176,11 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> li
                     problem = "spacing edit intersects protected claim text"
                 elif any(m.start() <= start < m.end() for m in re.finditer(r"`[^`\n]*`", current)):
                     problem = "spacing edit intersects a code span"
+            elif stage == "string":
+                problem = _string_cite_problem(current, start, end, old, new)
+                if not problem and any(m.start() < end and start < m.end() for m in
+                                       re.finditer(r"(?ms)^::: claim\s*\n.*?^:::[ \t]*$", current)):
+                    problem = "citation removal intersects protected claim text"
             elif stage == "italic":
                 if old or new != "*":
                     problem = "emphasis may only insert an asterisk"

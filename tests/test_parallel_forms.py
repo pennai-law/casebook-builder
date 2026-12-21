@@ -100,13 +100,13 @@ def test_verifier_rejects_a_blank_official_cut_with_no_s_ct_cite_after_it():
     orig = a.strip_citations
     old = "607 U.S. \u2014, "
 
-    def drop_blank(md, kinds, cuts=()):
+    def drop_blank(md, kinds, cuts=(), **options):
         log = a.RemovalLog()
         log.begin("parallel")
         at = md.index(old)
         log.edit(md, at, at + len(old))
         log.append({"kind": "parallel", "text": old.strip(" ,"), "removed": old})
-        text, rest = orig(md[:at] + md[at + len(old):], kinds, cuts)
+        text, rest = orig(md[:at] + md[at + len(old):], kinds, cuts, **options)
         log.extend(rest)
         log.batches.extend(rest.batches)
         return text, log

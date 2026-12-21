@@ -880,13 +880,53 @@ def _spacing_exempt(text: str, at: int, protected) -> bool:
     return (text[at + 1:at + 2] in ",;." and text[at - 1:at].islower()
             and not text[at - 2:at - 1].isalnum())
 
+# --- editorial option citations.string_cite_keep_first ----------------------
+#
+# In a string of three or more case citations joined by semicolons, keep
+# the first. Deliberately narrow: every element must be a whole case
+# citation (a full cite with its year, or a short form "Name, 383 U.S., at
+# 36"); the string must open a citation sentence or clause (after a
+# sentence end, a line start or "(", with at most one signal) and end at
+# "." or ")". A signal change, an explanatory parenthetical, a statute or
+# any other text inside the string leaves it whole. verify checks each
+# removal against its own grammar (verify._string_cite_problem).
+_SC_REPORTER = (
+    r"(?:U\.\s?S\.|S\.\s?Ct\.|L\.\s?Ed\.(?:\s?2d)?|F\.\s?Supp\.(?:\s?[23]d)?|F\.\s?App'x"
+    r"|Fed\.\s?Appx|Fed\.\s?Cl\.|Cl\.\s?Ct\.|Ct\.\s?Cl\.|C\.C\.P\.A\.|USPQ(?:\s?2d)?"
+    r"|U\.\s?S\.\s?P\.\s?Q\.(?:\s?2d)?|F\.(?:\s?(?:2d|3d|4th))?"
+    r"|(?:[A-Z][a-z]{0,5}\.\s?){1,3}(?:2d|3d|4th)?)"
+)
+_SC_PINS = r"(?:, \d{1,5}(?:[-\u2013]\d{1,5})?)*(?:, nn?\. \d{1,3}(?:[-\u2013]\d{1,3})?)?"
+_SC_REPORTER_CITE = rf"\d{{1,4}} {_SC_REPORTER} \d{{1,5}}{_SC_PINS}"
+_SC_NAME = (r"(?:(?:In re|Ex parte|Application of) [A-Z][^;()\n]{0,80}?"
+            r"|[A-Z][^;()\n]{0,100}? v\. [A-Z0-9][^;()\n]{0,100}?)")
+_SC_FULL = (rf"{_SC_NAME}, {_SC_REPORTER_CITE}(?:, {_SC_REPORTER_CITE})*"
+            r" \((?:[A-Z][\w.' ]{0,30} )?\d{4}\)(?: \(en banc\))?")
+_SC_SHORT = rf"[A-Z][\w.'&\- ]{{0,40}}?, \d{{1,4}} {_SC_REPORTER},? at \d{{1,5}}(?:[-\u2013]\d{{1,5}})?(?:, \d{{1,5}}(?:[-\u2013]\d{{1,5}})?)*"
+_SC_ELEMENT = rf"(?:{_SC_FULL}|{_SC_SHORT})"
+_SC_SIGNAL = r"(?:(?:See, e\.g\.,|See also|See|Cf\.|Accord|see, e\.g\.,|see also|see|cf\.|accord|citing|quoting) )?"
+_STRING_CITE_RE = re.compile(
+    rf"(?:^|(?<=[.?!] )|(?<=\())(?P<lead>{_SC_SIGNAL}{_SC_ELEMENT})"
+    rf"(?P<rest>(?:; {_SC_ELEMENT}){{2,}})(?=[.)])",
+    re.M,
+)
+
+
+def _string_cite_edits(markdown: str) -> list[tuple[int, int]]:
+    """(start, end) of the cites to remove: everything after the first cite
+    of each qualifying string."""
+    return [match.span("rest") for match in _STRING_CITE_RE.finditer(markdown)
+            if not _citation_protected(markdown, match.start(), match.end())]
+
+
 # An authority a declared cut may keep from its cite's "(quoting ...)":
 # a name and a reporter or supra cite ("Mayo, 566 U.S., at ----",
 # "Flook, supra, at 593").
 _KEEP_AUTHORITY_RE = re.compile(r"[A-Z][^,()]{0,80}, (?:\d{1,4} [A-Z]|supra\b)")
 
 
-def strip_citations(markdown: str, kinds, cuts=()) -> tuple[str, list[dict]]:
+def strip_citations(markdown: str, kinds, cuts=(), *,
+                    string_cites: bool = False) -> tuple[str, list[dict]]:
     """Remove parallel, pin and/or record citations (companion rule 25).
 
     `kinds` is the spec's "strip_citations" list. Returns the cleaned text
@@ -903,6 +943,10 @@ def strip_citations(markdown: str, kinds, cuts=()) -> tuple[str, list[dict]]:
     parenthetical containing only record locators goes with its cite.
     Substantive parentheticals and quotation-alteration signals survive
     removal of their adjacent record number.
+
+    `string_cites` (editorial option citations.string_cite_keep_first)
+    trims each string of three or more case citations to its first, as
+    the "string" stage, after declared cuts.
     """
     removed = RemovalLog()
 
@@ -1016,6 +1060,18 @@ def strip_citations(markdown: str, kinds, cuts=()) -> tuple[str, list[dict]]:
                 entry["replacement"] = kept
             removed.append(entry)
             out.append(markdown[last:start] + kept)
+            last = end
+        out.append(markdown[last:])
+        markdown = "".join(out)
+
+    if string_cites:
+        removed.begin("string")
+        out, last = [], 0
+        for start, end in _string_cite_edits(markdown):
+            removed.edit(markdown, start, end)
+            removed.append({"kind": "string", "text": markdown[start:end].lstrip("; "),
+                            "removed": markdown[start:end]})
+            out.append(markdown[last:start])
             last = end
         out.append(markdown[last:])
         markdown = "".join(out)
@@ -1413,7 +1469,8 @@ def assemble(spec: dict, raw: str, options: EditorialOptions | None = None) -> A
     audit["edit_batches"] = list(getattr(audit["star_pages_removed"], "batches", []))
     audit["footnote_markers_removed"] = [entry["text"] for entry in footnote_plan if entry["remove"]]
     markdown, audit["citations_removed"] = strip_citations(
-        markdown, spec.get("strip_citations", []), spec.get("cut_citations", [])
+        markdown, spec.get("strip_citations", []), spec.get("cut_citations", []),
+        string_cites=opts.string_cite_keep_first,
     )
     audit["edit_batches"].extend(getattr(audit["citations_removed"], "batches", []))
     # After citation stripping, so a removed cite never leaves a stray pair.

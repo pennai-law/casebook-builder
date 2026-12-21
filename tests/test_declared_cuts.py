@@ -47,9 +47,9 @@ _ID_CUT = [{"after": "The court held the claim valid.", "cite": "Id."}]
 def test_p17_declared_cut_applied_twice_is_an_error():
     orig = a.strip_citations
 
-    def twice(md, kinds, cuts=()):
-        first, log = orig(md, kinds, cuts)
-        second, log2 = orig(first, kinds, cuts)
+    def twice(md, kinds, cuts=(), **options):
+        first, log = orig(md, kinds, cuts, **options)
+        second, log2 = orig(first, kinds, cuts, **options)
         log.extend(log2)
         log.batches.extend(log2.batches)
         return second, log
@@ -63,8 +63,8 @@ def test_p17_declared_cut_applied_twice_is_an_error():
 def test_p18_declared_cut_skipped_is_an_error():
     orig = a.strip_citations
 
-    def skip(md, kinds, cuts=()):
-        return orig(md, kinds, ())
+    def skip(md, kinds, cuts=(), **options):
+        return orig(md, kinds, (), **options)
 
     spec = _spec(_ID_TWICE, _ID_CUT, record=False)
     with patch.object(a, "strip_citations", skip), patch.object(v, "strip_citations", skip):
