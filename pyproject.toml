@@ -6,7 +6,7 @@ readme = "README.md"
 license = {text = "MIT"}
 authors = [{name = "R. Polk Wagner"}, {name = "Penn Carey Law AI Project"}]
 requires-python = ">=3.11"
-dependencies = ["requests", "jsonschema", "pyyaml", "reportlab", "pymupdf"]
+dependencies = ["requests", "jsonschema", "pyyaml", "pymupdf"]
 
 [project.urls]
 Homepage = "https://pennai.law/casebook"
@@ -19,7 +19,7 @@ casebook = "casebook.cli:main"
 packages = ["casebook", "casebook.typst"]
 
 # Without these a built wheel ships a broken engine: validate_spec dies on
-# its first call (no schemas) and register_fonts raises (no fonts). Tests
+# its first call (no schemas) and Typst cannot find the book's fonts. Tests
 # never notice, because they run from the repo tree where both are present
 # on disk -- tests/test_packaging.py builds a real wheel to close that.
 [tool.setuptools.package-data]

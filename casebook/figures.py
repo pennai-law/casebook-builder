@@ -1,4 +1,4 @@
-"""Figure-line syntax shared by the ReportLab and Typst renderers."""
+"""Figure-line syntax shared by the Typst renderer and the verifier."""
 
 from __future__ import annotations
 

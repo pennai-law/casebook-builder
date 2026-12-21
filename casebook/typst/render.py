@@ -136,8 +136,9 @@ def render_typst_pdf(
     strip_kdp: bool = True,
     options=None,
 ) -> Path:
-    """Render assembled markdown to a part PDF; same contract as
-    `render.render_pdf`, plus `kdp`.
+    """Render assembled markdown to a part PDF at `out_path` (title and
+    version on the title page and draft line), resolving figures against
+    `base_dir`; `kdp` sets the print interior.
 
     With `kdp=False` (a review draft) every page carries
     "Draft · {title} · {version}" in 7 pt at its foot. With `kdp=True` the

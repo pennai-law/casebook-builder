@@ -84,17 +84,16 @@ def _run_build(args: list[str]) -> int:
     )
     parser.add_argument(
         "--renderer", choices=RENDERERS, default="typst",
-        help="page-setting back end (default: typst; reportlab is the legacy one)",
+        help="page-setting back end; typst is the only one (the legacy reportlab "
+             "renderer has been removed)",
     )
     parser.add_argument(
         "--kdp", action="store_true",
-        help="KDP interior file: no draft line, metadata, bookmarks or links "
-             "(typst only)",
+        help="KDP interior file: no draft line, metadata, bookmarks or links; "
+             "KDP preflight run",
     )
     _add_preset_flag(parser)
     opts = parser.parse_args(args)
-    if opts.kdp and opts.renderer != "typst":
-        parser.error("--kdp needs --renderer typst")
 
     # A build must be self-contained relative to its manifest, not the
     # operator's cwd -- default the output directory (and, inside it, the

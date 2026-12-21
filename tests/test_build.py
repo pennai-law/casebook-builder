@@ -213,15 +213,6 @@ def test_build_defaults_to_typst(tmp_path):
     assert any("Baskervville" in name for name in _pdf_fonts(pdf_path))
 
 
-def test_build_reportlab_still_works(tmp_path):
-    unit_path = _write_unit(tmp_path, [_write_case_component(tmp_path)])
-    exit_code, findings, pdf_path = build_unit(
-        unit_path, tmp_path / "out", timing_log=tmp_path / "t.jsonl",
-        renderer="reportlab")
-    assert exit_code == 0 and pdf_path.exists()
-    assert not any("Baskervville" in name for name in _pdf_fonts(pdf_path))
-
-
 @pytest.mark.requires_typst
 def test_build_kdp_strips_links_and_metadata(tmp_path):
     import pymupdf
@@ -245,11 +236,15 @@ def test_build_rejects_unknown_renderer(tmp_path):
 def test_timing_log_records_the_renderer(tmp_path):
     unit_path = _write_unit(tmp_path, [_write_case_component(tmp_path)])
     log = tmp_path / "t.jsonl"
-    build_unit(unit_path, tmp_path / "out", timing_log=log, renderer="reportlab")
     build_unit(unit_path, tmp_path / "out", timing_log=log)
     rows = [json.loads(l) for l in log.read_text().splitlines()]
-    assert {r["renderer"] for r in rows[:5]} == {"reportlab"}
-    assert {r["renderer"] for r in rows[5:]} == {"typst"}
+    assert rows and {r["renderer"] for r in rows} == {"typst"}
+
+
+def test_the_legacy_reportlab_renderer_is_gone(tmp_path):
+    unit_path = _write_unit(tmp_path, [_write_case_component(tmp_path)])
+    with pytest.raises(ValueError, match="unknown renderer"):
+        build_unit(unit_path, tmp_path / "out", renderer="reportlab")
 
 
 def test_verifies_the_actual_assembly_candidate(tmp_path, monkeypatch):

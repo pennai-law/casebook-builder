@@ -33,13 +33,12 @@ import yaml
 
 from casebook.assemble import AssembleResult, assemble
 from casebook.editorial import EditorialOptions, resolve, validator_for
-from casebook.render import render_pdf
 from casebook.figures import IMAGE_RE
 from casebook.specs import validate_spec
 from casebook.timing import stage as _stage
 from casebook.verify import Finding, verify_case, verify_figures, verify_pdf, verify_unit
 
-RENDERERS = ("typst", "reportlab")
+RENDERERS = ("typst",)
 UNIT_SCHEMA_PATH = Path(__file__).parent / "schemas" / "unit.schema.json"
 
 
@@ -376,10 +375,11 @@ def build_unit(
     correlate this run's rows against anything else); `cli.py` passes its
     own so it can print a this-run summary alongside the lifetime one.
 
-    `renderer` is "typst" (the default KDP-ready book) or "reportlab" (the
-    legacy back end, kept for one release). `kdp` strips the draft line and
-    all metadata, links and bookmarks from the Typst PDF; it has no meaning
-    for ReportLab. Every timing row records the renderer. A missing or too-old
+    `renderer` is "typst", the only back end (the legacy ReportLab one has
+    been removed; the parameter stays so callers that pass it keep working).
+    `kdp` strips the draft line and all metadata, links and bookmarks from
+    the PDF and runs KDP print preflight. Every timing row records the
+    renderer. A missing or too-old
     Typst raises `TypstMissing`, a failed compile `TypstError`; `cli.py`
     reports both as clean one-line failures.
 
@@ -395,8 +395,6 @@ def build_unit(
     """
     if renderer not in RENDERERS:
         raise ValueError(f"unknown renderer {renderer!r}; choose from {', '.join(RENDERERS)}")
-    if kdp and renderer != "typst":
-        raise ValueError("--kdp needs the typst renderer")
     unit_path = Path(unit_path).resolve()
     content_dir = unit_path.parent
     out_dir = Path(out_dir) if out_dir is not None else default_out_dir(unit_path)
@@ -495,22 +493,18 @@ def build_unit(
             return 1, findings, None
 
         with stage("render", unit_id, log_path=timing_log, run_id=run_id):
-            if renderer == "typst":
-                from casebook.typst.render import render_typst_pdf
-                typst_warnings: list[str] = []
-                render_typst_pdf(markdown, out_path, unit["title"], unit["version"],
-                                 base_dir=content_dir, kdp=kdp, warnings=typst_warnings,
-                                 asset_bytes=assets, strip_kdp=False, options=options)
-                findings.extend(Finding("typst-warning", "warning", warning)
-                                for warning in typst_warnings)
-            else:
-                render_pdf(markdown, out_path, unit["title"], unit["version"],
-                           base_dir=content_dir)
+            from casebook.typst.render import render_typst_pdf
+            typst_warnings: list[str] = []
+            render_typst_pdf(markdown, out_path, unit["title"], unit["version"],
+                             base_dir=content_dir, kdp=kdp, warnings=typst_warnings,
+                             asset_bytes=assets, strip_kdp=False, options=options)
+            findings.extend(Finding("typst-warning", "warning", warning)
+                            for warning in typst_warnings)
 
         with stage("verify_pdf", unit_id, log_path=timing_log, run_id=run_id):
             findings.extend(verify_pdf(out_path, markdown, renderer=renderer,
                                        base_dir=content_dir, asset_bytes=assets,
-                                       require_footnote_links=renderer == "typst",
+                                       require_footnote_links=True,
                                        options=options))
             if kdp and not any(f.severity == "error" for f in findings):
                 # Verify live note links before removing them for print, then

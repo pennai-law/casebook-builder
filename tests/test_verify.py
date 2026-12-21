@@ -2,7 +2,13 @@ import random
 
 import pytest
 
-from casebook.render import render_pdf
+
+
+def render_pdf(markdown, out_path, title, version, base_dir=None):
+    """Render with the Typst book (the only renderer since the legacy
+    ReportLab one was removed)."""
+    from casebook.typst.render import render_typst_pdf
+    return render_typst_pdf(markdown, out_path, title, version, base_dir=base_dir)
 from casebook.verify import _CHUNK_BOUNDARY, _chunks, verify_case, verify_pdf, verify_unit
 
 RAW = (
@@ -315,12 +321,14 @@ DOC = "# Unit\n\n" + "\n\n".join(
 )
 
 
+@pytest.mark.requires_typst
 def test_complete_render_reports_no_content_loss(tmp_path):
     pdf = render_pdf(DOC, tmp_path / "u.pdf", title="Unit", version="v1")
     findings = verify_pdf(pdf, DOC)
     assert not [f for f in findings if f.check == "content-loss"]
 
 
+@pytest.mark.requires_typst
 def test_missing_paragraph_is_detected(tmp_path):
     pdf = render_pdf(DOC, tmp_path / "u.pdf", title="Unit", version="v1")
     claimed = DOC + "\n\nParagraph 999 was never rendered at all anywhere."
@@ -366,6 +374,7 @@ REALISTIC_DOC = (
 )
 
 
+@pytest.mark.requires_typst
 def test_realistic_document_with_all_block_types_reports_no_content_loss(tmp_path):
     figure = tmp_path / "figure.png"
     # Minimal valid 1x1 PNG.
@@ -389,6 +398,7 @@ SHORT_LINE = "Held: affirmed."
 DOC_WITH_SHORT_LINE = DOC + "\n\n" + SHORT_LINE
 
 
+@pytest.mark.requires_typst
 def test_short_sentence_substitution_is_detected(tmp_path):
     """A one-line holding (well under the old 40-char floor) is real prose
     and must be compared, not silently skipped."""
@@ -432,6 +442,7 @@ def _varied_doc(seed: int, paragraphs: int = 220) -> str:
 
 
 @pytest.mark.parametrize("seed", [1, 2, 3])
+@pytest.mark.requires_typst
 def test_page_spanning_sentences_produce_no_false_alarm(tmp_path, seed):
     doc = _varied_doc(seed)
     pdf = render_pdf(doc, tmp_path / f"v{seed}.pdf", title="Varied", version="v1")
@@ -567,6 +578,7 @@ A short paragraph before the table so the page has running text.
 """
 
 
+@pytest.mark.requires_typst
 def test_table_and_bullets_render_without_raw_markup(tmp_path):
     pdf = render_pdf(TABLE_DOC, tmp_path / "t.pdf", title="Unit", version="v1")
     findings = verify_pdf(pdf, TABLE_DOC)
@@ -582,6 +594,7 @@ def test_table_and_bullets_render_without_raw_markup(tmp_path):
     assert "- A bullet" not in text
 
 
+@pytest.mark.requires_typst
 def test_lost_table_cell_is_detected(tmp_path):
     rendered = TABLE_DOC.replace("Copying protected expression", "Something else entirely here")
     pdf = render_pdf(rendered, tmp_path / "t.pdf", title="Unit", version="v1")

@@ -105,11 +105,12 @@ def test_wheel_contains_the_schemas_and_the_fonts_and_their_licence(wheel):
     assert "casebook/schemas/cover.schema.json" in names
     # the copyright-page credit icon
     assert "casebook/assets/casebook-builder-icon-mono.svg" in names
-    for face in ("regular", "bold", "italic", "bolditalic"):
-        for ext in ("afm", "pfb"):
-            assert f"casebook/fonts/texgyretermes-{face}.{ext}" in names
-    # the licence must travel with the fonts
-    assert "casebook/fonts/GUST-FONT-LICENSE.txt" in names
+    # the Typst book's OFL fonts and their licence travel together
+    assert "casebook/fonts/Baskervville[wght].ttf" in names
+    assert "casebook/fonts/OFL.txt" in names
+    # the legacy ReportLab renderer and its TeX Gyre fonts are gone
+    assert not any("texgyre" in n or "GUST" in n for n in names)
+    assert "casebook/render.py" not in names
 
 
 @pytest.mark.requires_typst
@@ -129,7 +130,7 @@ def test_a_build_runs_from_an_installed_wheel(wheel, tmp_path):
         env=CLEAN_ENV, text=True,
     ).strip()
     dependency_paths = []
-    for name in ("requests", "jsonschema", "yaml", "reportlab", "pymupdf"):
+    for name in ("requests", "jsonschema", "referencing", "yaml", "pymupdf"):
         dependency = importlib.util.find_spec(name)
         assert dependency is not None and dependency.origin
         directory = str(Path(dependency.origin).resolve().parent.parent)

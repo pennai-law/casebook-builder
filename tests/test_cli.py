@@ -333,12 +333,13 @@ def test_cli_kdp_flag(tmp_path, capsys):
     assert "KDP preflight: FAILED (see preflight.json)" in capsys.readouterr().out
 
 
-def test_cli_renderer_reportlab(tmp_path, capsys):
+def test_cli_renderer_reportlab_is_rejected(tmp_path, capsys):
     unit_path = _write_unit(tmp_path)
-    out_dir = tmp_path / "out"
-    assert main(["build", str(unit_path), "--out", str(out_dir),
-                 "--renderer", "reportlab"]) == 0
-    assert (out_dir / "part00.pdf").exists()
+    with pytest.raises(SystemExit) as exc:
+        main(["build", str(unit_path), "--out", str(tmp_path / "out"),
+              "--renderer", "reportlab"])
+    assert exc.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
 
 
 def test_build_reports_typst_missing_cleanly(tmp_path, capsys, monkeypatch):

@@ -10,7 +10,7 @@ import yaml
 from casebook.assemble import AnchorError, assemble, figure_markdown
 from casebook.build import build_unit
 from casebook.preview import render_preview
-from casebook.render import IMAGE_RE, figure_caption, parse_image_attrs, render_pdf
+from casebook.figures import IMAGE_RE, figure_caption, parse_image_attrs
 from casebook.specs import SpecError, validate_spec
 from casebook.verify import _sentences, verify_case, verify_figures, verify_pdf
 
@@ -236,80 +236,6 @@ def test_verify_figures_reports_missing_source_and_bad_lines(tmp_path):
     assert "no alt text" in messages
     assert "unknown key 'colour'" in messages
     assert "cannot be read" in messages
-
-
-# --- Render -----------------------------------------------------------------
-
-
-def _page_with_image(doc):
-    return next(p for p in doc if p.get_images(full=True))
-
-
-def test_figure_in_a_case_renders_with_caption_and_credit_and_passes_content_check(tmp_path):
-    _png(tmp_path / "figures" / "fig1.png")
-    md = assemble(spec_with(BLOCKS), RAW).markdown
-    pdf = render_pdf(md, tmp_path / "c.pdf", title="Part 4", version="v1", base_dir=tmp_path)
-    doc = fitz.open(pdf)
-    page = _page_with_image(doc)
-    text = page.get_text()
-    # The image sits between the two kept paragraphs, centered.
-    rect = page.get_image_rects(page.get_images(full=True)[0][0])[0]
-    assert abs((rect.x0 + rect.x1) / 2 - page.rect.width / 2) < 2
-    assert "The Graham clamp" in text and "2,627,798, Fig. 1" in text
-    assert "Side view" not in text  # alt is not printed when a caption is given
-    assert text.index("held down by a spring") < text.index("The Graham clamp")
-    assert text.index("The Graham clamp") < text.index("2,627,798") < text.index("obviousness")
-    doc.close()
-    loss = [f for f in verify_pdf(pdf, md) if f.check == "content-loss"]
-    assert not loss, [f.message for f in loss]
-
-
-def test_uncaptioned_figure_prints_no_caption(tmp_path):
-    _png(tmp_path / "figures" / "fig1.png")
-    block = {k: FIGURE[k] for k in ("type", "class", "after", "src", "alt")}
-    md = assemble(spec_with([BLOCKS[0], block, *BLOCKS[2:]]), RAW).markdown
-    pdf = render_pdf(md, tmp_path / "c.pdf", title="Part 4", version="v1", base_dir=tmp_path)
-    doc = fitz.open(pdf)
-    text = "".join(p.get_text() for p in doc)
-    assert any(p.get_images(full=True) for p in doc)
-    assert "Side view" not in text and "Graham clamp" not in text
-    doc.close()
-
-
-def test_width_fraction_scales_the_figure(tmp_path):
-    from casebook.render import FRAME_WIDTH
-
-    _png(tmp_path / "figures" / "fig1.png")
-    md = "Text before.\n\n" + figure_markdown(dict(FIGURE, width=0.5)) + "\n\nText after."
-    pdf = render_pdf(md, tmp_path / "w.pdf", title="T", version="v1", base_dir=tmp_path)
-    doc = fitz.open(pdf)
-    page = _page_with_image(doc)
-    rect = page.get_image_rects(page.get_images(full=True)[0][0])[0]
-    assert abs(rect.width - 0.5 * FRAME_WIDTH) < 1
-    doc.close()
-
-
-def test_apparatus_title_is_printed_as_caption_and_alt_is_not(tmp_path):
-    _png(tmp_path / "figures" / "fig1.png")
-    md = '![A long screen-reader description of the timeline](figures/fig1.png "Figure 3-1. Secret prior art")\n'
-    pdf = render_pdf(md, tmp_path / "a.pdf", title="T", version="v1", base_dir=tmp_path)
-    text = "".join(p.get_text() for p in fitz.open(pdf))
-    assert "Figure 3-1. Secret prior art" in text
-    assert "screen-reader description" not in text
-
-
-def test_apparatus_without_title_still_prints_alt_as_caption(tmp_path):
-    _png(tmp_path / "figures" / "fig1.png")
-    md = "![The legacy alt caption](figures/fig1.png)\n"
-    pdf = render_pdf(md, tmp_path / "a.pdf", title="T", version="v1", base_dir=tmp_path)
-    assert "The legacy alt caption" in "".join(p.get_text() for p in fitz.open(pdf))
-
-
-def test_bad_attribute_fails_the_render(tmp_path):
-    _png(tmp_path / "figures" / "fig1.png")
-    with pytest.raises(ValueError, match="width"):
-        render_pdf('![x](figures/fig1.png){width=2}\n', tmp_path / "b.pdf",
-                   title="T", version="v1", base_dir=tmp_path)
 
 
 # --- End to end -------------------------------------------------------------

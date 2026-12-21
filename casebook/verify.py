@@ -33,19 +33,9 @@ from casebook.assemble import (
     wrap_role,
 )
 from casebook.typst.bindings import footnote_bindings
-from casebook.render import (
-    BOTTOM_MARGIN,
-    LEFT_MARGIN,
-    PAGE_HEIGHT,
-    IMAGE_RE,
-    PAGE_WIDTH,
-    RIGHT_MARGIN,
-    TOP_MARGIN,
-    paired_emphasis_positions,
-    parse_image_attrs,
-    split_case_heading,
-    split_part_heading,
-)
+from casebook.figures import IMAGE_RE, parse_image_attrs
+from casebook.headings import split_case_heading, split_part_heading
+from casebook.inline import paired_emphasis_positions
 from casebook.editorial import EditorialOptions, resolve
 from casebook.italics import italicize_citations
 from casebook.specs import SpecError, validate_spec
@@ -1845,7 +1835,7 @@ def verify_unit(unit: dict, components: dict[str, str],
 
 
 def _strip_consumed_emphasis(text: str) -> str:
-    """Remove exactly the `**`/`*` characters render.py's `pair_emphasis`
+    """Remove exactly the `**`/`*` characters the renderer's `pair_emphasis`
     converts to tags -- mirroring `inline_markdown`'s two-pass order
     (`**` before `*`, since pairing off a `**` run also removes the `*`
     characters a later single-`*` pass would otherwise see). Any `*` that
@@ -1870,7 +1860,7 @@ IMAGE_LINE_RE = re.compile(r"(?m)^!\[.*$")
 
 
 def _figure_as_typeset(match: re.Match) -> str:
-    """What render.py prints for one figure line: its title caption and its
+    """What the renderer prints for one figure line: its title caption and its
     credit, each a separate chunk. Lines IMAGE_RE cannot read are left for
     `verify_figures` to report, and contribute nothing here."""
     image = IMAGE_RE.match(match.group(0))
@@ -1895,7 +1885,7 @@ def verify_figures(components: dict[str, str], base_dir) -> list[Finding]:
 
     Every line that opens like an image must parse as one (otherwise it
     would be typeset as literal markdown), carry alt text, resolve to a
-    file under ``base_dir`` (the unit directory, as render.py resolves it),
+    file under ``base_dir`` (the unit directory, as the renderer resolves it),
     and have well-formed attributes. Reported as findings so a build lists
     every bad figure at once instead of dying in the renderer on the first.
     """
@@ -2037,7 +2027,7 @@ def _normalise(text: str, vocabulary: frozenset[str] = frozenset()) -> str:
 
 
 def _case_heading_as_typeset(match: re.Match) -> str:
-    """render.py sets a case heading's name and citation on separate lines,
+    """the renderer sets a case heading's name and citation on separate lines,
     dropping the comma between them; expect exactly that."""
     split = split_case_heading(match.group(1))
     if not split:
@@ -2046,7 +2036,7 @@ def _case_heading_as_typeset(match: re.Match) -> str:
 
 
 def _part_heading_as_typeset(match: re.Match) -> str:
-    """render.py's part opener sets "Part 4" and the title on separate
+    """the renderer's part opener sets "Part 4" and the title on separate
     lines, without the dash."""
     split = split_part_heading(match.group(1))
     if not split:
@@ -2134,7 +2124,7 @@ def _presentation() -> EditorialOptions:
     return options if options is not None else resolve()
 
 
-def _sentences(markdown: str, renderer: str = "reportlab", *, exact: bool = False) -> list[str]:
+def _sentences(markdown: str, renderer: str = "typst", *, exact: bool = False) -> list[str]:
     """Pull the substantial prose sentences out of assembled markdown --
     the text the renderer is expected to typeset onto the page verbatim
     (modulo markup). Strips everything the renderer treats as a directive
@@ -2143,7 +2133,7 @@ def _sentences(markdown: str, renderer: str = "reportlab", *, exact: bool = Fals
 
     - fenced ``:::statute``/``:::claim`` delimiter lines (the fence *body*
       is real prose and is kept; a label on the opening line is kept too,
-      since render.py typesets it as its own paragraph)
+      since the renderer typesets it as its own paragraph)
     - image embeds (``![alt](src "caption"){credit="..."}``) -- the
       markdown line never reaches the page. A printed caption given as a
       title, and a credit, are expected on the page as their own chunks;
@@ -2152,7 +2142,7 @@ def _sentences(markdown: str, renderer: str = "reportlab", *, exact: bool = Fals
     - ``\\newpage`` and bare ``---`` rule markers -- layout-only, no text
     - heading ``#`` prefixes and blockquote ``>`` prefixes; a case heading's
       name and citation, and a part heading's number and title, are split
-      where render.py splits them (the comma or dash between them never
+      where the renderer splits them (the comma or dash between them never
       reaches the page)
     - footnote definition prefixes (``[^label]: ``), which are dropped
       entirely (the definition is re-typeset as a leading numeral)
@@ -2165,12 +2155,12 @@ def _sentences(markdown: str, renderer: str = "reportlab", *, exact: bool = Fals
       the page actually reads "reference[superscript-1] points": a one
       character narrower gap than the source, but still a gap.
     - markdown link syntax -- rendered as just the link label
-    - code markers (backtick) -- render.py always converts a paired code
+    - code markers (backtick) -- the renderer always converts a paired code
       span to a font tag, so the backticks themselves never reach the page
-    - ``_``/``~`` -- render.py's ``inline_markdown`` does nothing special
+    - ``_``/``~`` -- the renderer's ``inline_markdown`` does nothing special
       with these; they are stripped here only because they are not
       meaningful prose punctuation, not because the renderer removes them
-    - ``*``/``**`` emphasis markers, but *only* the ones render.py's
+    - ``*``/``**`` emphasis markers, but *only* the ones the renderer's
       ``pair_emphasis`` actually consumes into `<b>`/`<i>` tags
       (``paired_emphasis_positions``). Star pagination (``*4``), a
       bracketed footnote-style marker (``[*]``), and any other `*`
@@ -2222,11 +2212,11 @@ def _sentences(markdown: str, renderer: str = "reportlab", *, exact: bool = Fals
     text = re.sub(r"(?m)^##\s+(.+)$", _case_heading_as_typeset, text)
     text = re.sub(r"(?m)^#{1,6}\s+", "", text)
     text = re.sub(r"(?m)^>\s*", "", text)
-    # Pipe tables: render.py typesets each cell as its own paragraph, so the
+    # Pipe tables: the renderer typesets each cell as its own paragraph, so the
     # separator row disappears and a cell boundary is a chunk boundary, not
     # adjacent prose. Bullets: the "- " marker becomes a typeset bullet.
     text = re.sub(r"(?m)^\|(\s*:?-{3,}:?\s*\|)+\s*$", "", text)
-    # The Typst table prints no period after a row; ReportLab's does.
+    # The Typst table prints no period after a row.
     row_end = _CHUNK_BOUNDARY if typst else _CHUNK_BOUNDARY + "."
     text = re.sub(
         r"(?m)^\|(.*)\|\s*$",
@@ -2244,7 +2234,7 @@ def _sentences(markdown: str, renderer: str = "reportlab", *, exact: bool = Fals
         text = re.sub(r"\[\^[^\]]+\]", _CHUNK_BOUNDARY, text)
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
     text = _strip_consumed_emphasis(text)
-    # Only a *paired* backtick becomes a font tag; render.py's code-span
+    # Only a *paired* backtick becomes a font tag; the renderer's code-span
     # regex needs both. A lone backtick stays literal on the page, and legal
     # sources are full of them -- OCR renders an opening single quote as a
     # backtick, so Ariad carries "actual `possession'" and Graham carries
@@ -2252,7 +2242,7 @@ def _sentences(markdown: str, renderer: str = "reportlab", *, exact: bool = Fals
     # PDF was never going to contain. `_` and `~` are not stripped at all:
     # inline_markdown does nothing with them, so they reach the page as-is.
     #
-    # The newline exclusion is not cosmetic. render.py applies its code-span
+    # The newline exclusion is not cosmetic. the renderer applies its code-span
     # regex one paragraph at a time, so a pair can never span a break. This
     # function sees the whole document, and without the guard it paired a
     # stray backtick in one paragraph with an unrelated one paragraphs away,
@@ -2304,23 +2294,6 @@ def _chunks(normalised_sentence: str, size: int = 10) -> list[str]:
     return chunks
 
 
-# Clip rectangle for the body frame the ReportLab renderer (render.py) lays
-# running text out in (see render.py's Frame(LEFT_MARGIN, BOTTOM_MARGIN,
-# ...)), expressed in pymupdf's top-left-origin page coordinates rather than
-# PDF/reportlab's bottom-left-origin ones -- pymupdf flips the y-axis for
-# you, so the frame's reportlab y-span [BOTTOM_MARGIN, PAGE_HEIGHT -
-# TOP_MARGIN] (measured up from the bottom) becomes [TOP_MARGIN, PAGE_HEIGHT
-# - BOTTOM_MARGIN] (measured down from the top) here. Validated empirically
-# against a real rendered page, not derived from arithmetic alone: with
-# this clip, `make_draw_running_page`'s running head and folio (drawn well
-# outside the frame, on a baseline 0.6in from the top against a 0.9in top
-# margin; nothing is drawn below the frame) are excluded from every content
-# page's extracted text, while every body paragraph -- including ones
-# running to a page's last visible line -- survives intact. The Typst book
-# mirrors its margins and uses `body_clip` instead.
-_REPORTLAB_BODY_CLIP = (LEFT_MARGIN, TOP_MARGIN, PAGE_WIDTH - RIGHT_MARGIN,
-                        PAGE_HEIGHT - BOTTOM_MARGIN)
-
 # The Typst book's page comes from the editorial layout option
 # (editorial.trim_geometry): 7 x 10 is 504 x 720 pt with mirrored margins,
 # inside 76, outside 70, top and bottom 66; other trims scale them.
@@ -2346,19 +2319,6 @@ def body_clip(page_number: int, geometry=None) -> tuple[float, float, float, flo
     else:
         left, right = g.outside, g.inside
     return (left, g.top, g.width - right, g.height - g.bottom)
-
-
-def _detect_renderer(doc) -> str:
-    """Return "typst" for the Typst book's configured trim (504 x 720 pt
-    by default), else "reportlab"."""
-    g = _presentation().geometry()
-    if len(doc) and all(
-        abs(page.rect.width - g.width) < 0.5
-        and abs(page.rect.height - g.height) < 0.5
-        for page in doc
-    ):
-        return "typst"
-    return "reportlab"
 
 
 def _footnote_rule_y(page, clip) -> float | None:
@@ -2994,8 +2954,8 @@ def verify_pdf(pdf_path, markdown: str, renderer: str | None = None, *,
     the link-free KDP interior; the final print PDF still receives the
     ordered note and reference text checks.
 
-    `renderer` is detected from page dimensions when omitted. ReportLab's
-    legacy verifier checks source sentence survival with word boundaries.
+    `renderer` is "typst" (or None, the same); the legacy ReportLab
+    renderer and its verifier have been removed.
     """
     import pymupdf
 
@@ -3012,32 +2972,13 @@ def _verify_pdf(pdf_path, markdown, renderer, vocabulary, base_dir, asset_bytes,
                 require_footnote_links, statute_callout) -> list[Finding]:
     import pymupdf
 
+    if renderer not in (None, "typst"):
+        raise ValueError(f"unknown renderer {renderer!r}; the engine renders with typst only")
     with pymupdf.open(str(pdf_path)) as doc:
-        if renderer is None:
-            renderer = _detect_renderer(doc)
-        if renderer == "typst":
-            # a sentence the source repeats reports one shortfall once
-            token = _STATUTE_CALLOUT.set(statute_callout)
-            try:
-                return list(dict.fromkeys(_verify_typst(doc, markdown, vocabulary, base_dir,
-                                                        asset_bytes, require_footnote_links)))
-            finally:
-                _STATUTE_CALLOUT.reset(token)
-        if renderer != "reportlab":
-            raise ValueError(f"unknown renderer {renderer!r}")
-        rendered = _normalise(
-            " ".join(page.get_text(clip=_REPORTLAB_BODY_CLIP) for page in doc), vocabulary)
-
-    findings: list[Finding] = []
-    for sentence in _sentences(markdown):
-        normalised = _normalise(sentence, vocabulary)
-        if any(_occurrences(chunk, rendered, {}, "reportlab") == 0 for chunk in _chunks(normalised)):
-            findings.append(
-                Finding(
-                    "content-loss",
-                    "error",
-                    f"text present in markdown but absent from the rendered "
-                    f"PDF: {sentence[:100]!r}",
-                )
-            )
-    return findings
+        # a sentence the source repeats reports one shortfall once
+        token = _STATUTE_CALLOUT.set(statute_callout)
+        try:
+            return list(dict.fromkeys(_verify_typst(doc, markdown, vocabulary, base_dir,
+                                                    asset_bytes, require_footnote_links)))
+        finally:
+            _STATUTE_CALLOUT.reset(token)
