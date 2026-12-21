@@ -38,6 +38,8 @@ if [ "$K" -gt 1 ]; then
   PREV=" Also read $OUTDIR/$SCOPE-r$P-codex-review.md, $OUTDIR/$SCOPE-r$P-claude-review.md and $OUTDIR/$SCOPE-r$P-response.md, and report the status of every earlier major finding."
 fi
 PROMPT="You are the Codex reviewer for $SCOPE, review round $K. Read $BRIEF and follow it exactly. Review only $SCOPE.$PREV Do not modify any files. Return the review as your final message. Its last line must be exactly 'Verdict: APPROVE' or 'Verdict: REVISE'."
-nohup bash -c 'cd "$1" && codex exec -s read-only --skip-git-repo-check -C "$1" -o "$2" "$3" > "$4" 2>&1 < /dev/null; echo "exit=$?" > "$5"' _ \
+# The .done marker is written to a temporary name and renamed, so a reader
+# never sees it half-written.
+nohup bash -c 'cd "$1" && codex exec -s read-only --skip-git-repo-check -C "$1" -o "$2" "$3" > "$4" 2>&1 < /dev/null; rc=$?; echo "exit=$rc" > "$5.tmp" && mv "$5.tmp" "$5"' _ \
   "$ROOT" "$OUT" "$PROMPT" "$LOG" "$DONE" > /dev/null 2>&1 &
 echo "started pid $! -> $OUT"

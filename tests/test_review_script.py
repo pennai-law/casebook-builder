@@ -33,11 +33,15 @@ def test_round_two_prompt_names_every_prior_file_under_the_absolute_out_dir(tmp_
     assert proc.returncode == 0, proc.stderr
     out_dir = (caller / "loop").resolve()
     done = out_dir / "part07-r2-codex.done"
-    for _ in range(100):
-        if done.exists():
-            break
+    log = out_dir / "part07-r2-codex.log"
+    deadline = time.monotonic() + 30
+    while not done.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
+    if not done.exists():
+        runner_log = log.read_text() if log.exists() else "(no runner log)"
+        pytest.fail(f"no .done marker after 30 s; runner log:\n{runner_log}")
     assert done.read_text().strip() == "exit=0"
+    assert not (out_dir / "part07-r2-codex.done.tmp").exists()
     prompt = record.read_text()
     for name in ("part07-r1-codex-review.md", "part07-r1-claude-review.md",
                  "part07-r1-response.md"):
