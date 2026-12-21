@@ -198,6 +198,8 @@ class _Part:
         self.marks: dict[int, str] = {}
         self.sources: list[tuple[dict, str]] = []
         self.assets: dict[Path, bytes] = {}
+        self.components: list[tuple[dict, int | None]] = []  # body components, first lines
+        self.case_urls: dict[int, str] = {}  # digital edition: caption line -> source URL
 
     @property
     def id(self) -> str:
@@ -511,10 +513,73 @@ def locate(page_map_path: Path, component: str, snippet: str, *, unit: str | Non
     raise LookupError(f"snippet {snippet[:60]!r} not found in component {component!r}")
 
 
-def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = True,
+def _print_equivalence(digital_pdf: Path, run_dir: Path, record: dict, print_source: str,
+                       compile_print, case_urls: set[str]) -> list[Finding]:
+    """The digital edition's integrity check (casebook/digital.py).
+
+    Strips a copy of the digital PDF exactly as the KDP edition is
+    stripped, compiles the print interior from the same inputs
+    (`print_source`, via `compile_print(source, dest)`) and strips it,
+    then compares the text of every page: digital against its stripped
+    copy, and stripped copy against the print interior. Also takes the
+    link inventory and checks that every case source URL is linked.
+    Records everything under `print_equivalence` and `links`."""
+    import shutil
+
+    from casebook.digital import compare_page_texts, link_inventory, page_texts
+    from casebook.typst.render import strip_for_kdp
+
+    findings: list[Finding] = []
+    stripped = run_dir / ".digital-stripped.pdf"
+    printed = run_dir / ".print-equivalent.pdf"
+    try:
+        shutil.copyfile(digital_pdf, stripped)
+        strip_for_kdp(stripped)
+        compile_print(print_source, printed)
+        strip_for_kdp(printed)
+        digital_text = page_texts(digital_pdf)
+        stripped_text = page_texts(stripped)
+        print_text = page_texts(printed)
+        self_check = compare_page_texts(digital_text, stripped_text)
+        print_check = compare_page_texts(stripped_text, print_text)
+        record["print_equivalence"] = {
+            "digital_pages": len(digital_text), "print_pages": len(print_text),
+            "digital_vs_stripped": self_check, "stripped_vs_print": print_check,
+            "print_sha256": _file_hash(printed), "stripped_sha256": _file_hash(stripped),
+            "identical": self_check["identical"] and print_check["identical"],
+        }
+    finally:
+        stripped.unlink(missing_ok=True)
+        printed.unlink(missing_ok=True)
+        printed.with_suffix(".typ").unlink(missing_ok=True)
+    for name, check in (("its stripped copy", self_check), ("the print interior", print_check)):
+        if not check["same_page_count"]:
+            findings.append(Finding("print-equivalence", "error",
+                                    f"digital edition has {check['pages']} pages, "
+                                    f"{name} {check['other_pages']}"))
+        if check["differing_pages"]:
+            pages = ", ".join(str(p) for p in check["differing_pages"][:20])
+            findings.append(Finding("print-equivalence", "error",
+                                    f"digital edition text differs from {name} on "
+                                    f"{len(check['differing_pages'])} page(s): {pages}"))
+    inventory = link_inventory(digital_pdf)
+    uris = set(inventory.pop("_uris"))
+    missing = sorted(case_urls - uris)
+    inventory["case_source_links"] = len(case_urls) - len(missing)
+    record["links"] = inventory
+    if missing:
+        findings.append(Finding("case-link", "error",
+                                f"{len(missing)} case source URL(s) are not linked in the "
+                                f"digital PDF: {', '.join(missing[:5])}"))
+    return findings
+
+
+def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool | None = None,
                  timing_log: Path | None = None, run_id: str | None = None,
                  allow_unresolved: bool = False,
-                 preset: str | None = None) -> tuple[int, list[Finding], Path | None]:
+                 preset: str | None = None,
+                 digital: bool = False,
+                 case_links: Path | None = None) -> tuple[int, list[Finding], Path | None]:
     """Build the volume end to end; returns (exit_code, findings, pdf_path).
 
     `kdp=True` builds the print interior (no draft line; links, metadata and
@@ -523,7 +588,18 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
     as warnings and written to `preflight.json`; they do not fail the build,
     so a draft with TODO-METADATA metadata still builds, but the preflight
     itself fails (`casebook preflight` exits 1). `kdp=False` builds the
-    student edition, with the draft line and live footnote links.
+    student edition, with the draft line and live footnote links. `kdp`
+    defaults to True.
+
+    `digital=True` (not with `kdp`) builds the digital edition
+    (casebook/digital.py): the print layout and text with live links, a
+    PDF outline and document metadata. It also compiles the print interior
+    from the same inputs and fails unless, stripped as the KDP edition is,
+    both files have the same pages with the same text (`run.json`
+    `print_equivalence`). No preflight: the file is not for KDP.
+
+    `case_links` (digital only) is a case-links ledger to use in place of
+    the manifest's `apparatus.case_links` (the CLI's `--case-links`).
 
     `allow_unresolved` (temporary) turns apparatus anchors that are missing
     or repeated in their part into warnings, so the book still builds; the
@@ -537,6 +613,10 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
     """
     from casebook.typst.render import BOOK_TEMPLATE, compile_private, strip_for_kdp
 
+    if digital and kdp:
+        raise ValueError("build_volume: digital and kdp are different editions; pass one")
+    kdp = (not digital) if kdp is None else bool(kdp)
+    edition = "digital" if digital else "kdp" if kdp else "draft"
     volume_path = Path(volume_path).resolve()
     volume_dir = volume_path.parent
     run_id = run_id or uuid.uuid4().hex
@@ -555,7 +635,8 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
     (run_dir / "parts").mkdir(parents=True)
     record = {
         "volume": vid, "title": volume["title"], "version": volume["version"],
-        "run_id": run_id, "status": "started", "kdp": kdp,
+        "run_id": run_id, "status": "started", "kdp": kdp, "digital": digital,
+        "edition": edition,
         "editorial": dataclasses.asdict(options),
         "started": datetime.now(timezone.utc).isoformat(),
         "engine": _engine_identity("typst"),
@@ -629,6 +710,8 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
                 texts = [t for _c, t in body]
                 starts = _starts(texts, offset=2 if prefix else 0)
                 part.markdown = prefix + join_pieces(texts)
+                part.components = [(component, start) for (component, _t), start
+                                   in zip(body, starts)]
                 for (component, _t), start in zip(body, starts):
                     if start is not None:
                         line = 0 if prefix and start == 2 else start
@@ -692,6 +775,37 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
                 except (ApparatusError, KeyError, json.JSONDecodeError) as exc:
                     findings.append(Finding("apparatus-ledger", "error",
                                             f"apparatus ledger: {exc}"))
+            if digital:
+                from casebook.digital import CaseLinksError, case_urls, load_case_links, meta_path_for
+
+                ledger = None
+                try:
+                    if case_links is not None:
+                        data = Path(case_links).read_bytes()
+                        record["inputs"].append({"path": str(Path(case_links).resolve()),
+                                                 "kind": "case-links", "sha256": _sha256(data)})
+                        ledger = load_case_links(data)
+                    elif volume.get("apparatus", {}).get("case_links"):
+                        ledger = load_case_links(read_source(volume["apparatus"]["case_links"],
+                                                             "case-links"))
+                except (CaseLinksError, OSError) as exc:
+                    findings.append(Finding("case-links-ledger", "error", str(exc)))
+                record["case_links_ledger"] = len(ledger) if ledger is not None else None
+                for part in parts:
+                    case_ids = {a["component"]: a["case_id"] for a in part.assembled.audits
+                                if a.get("case_id")}
+                    def read_meta(component, _dir=part.dir):
+                        meta = (_dir / meta_path_for(component["raw"])).resolve()
+                        try:
+                            data = read_source(os.path.relpath(meta, volume_dir), "raw-meta")
+                            return json.loads(data)
+                        except (OSError, json.JSONDecodeError):
+                            return None
+                    part.case_urls, problems = case_urls(
+                        part.markdown, part.components,
+                        [start for _c, start in part.components], read_meta, ledger, case_ids)
+                    findings.extend(Finding("case-link", "warning", f"{part.manifest}: {problem}")
+                                    for problem in problems)
             _atomic_json(run_dir / f"{vid}.audit.json",
                          {"volume": vid, "run_id": run_id, "parts": audits,
                           "sources_sha256": _sha256(sources_md.encode("utf-8"))})
@@ -724,7 +838,11 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
                 colophon = (colophon_md, (volume_dir / volume["colophon"]).resolve().parent)
             front, front_expected = _front_matter(volume, license_md, license_dir, credits, root,
                                                   colophon, kdp=kdp)
-            draft = ("none" if kdp else
+            # the digital edition prints the print interior's pages; its
+            # front matter differs only in the credit line's live link
+            front_print = (_front_matter(volume, license_md, license_dir, credits, root,
+                                         colophon, kdp=True)[0] if digital else None)
+            draft = ("none" if kdp or digital else
                      tstr(f"Draft \u00b7 {volume['title']}, {volume['volume_label']} \u00b7 {volume['version']}"))
             if apparatus is not None:
                 from casebook.apparatus import index_typst, insert_locations, table_of_cases_typst
@@ -735,22 +853,29 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
                 findings.extend(anchor_findings)
                 record["apparatus"] = {"locations": len(apparatus.locs),
                                        "unresolved": len(apparatus.unresolved)}
-            body = []
-            for part in parts:
-                typ = markdown_to_typst(part.markdown, part.dir, root=root, marks=part.marks,
-                                        omission_mark=part.options.omission_mark,
-                                        court_line=options.case_heading_court_line)
-                if apparatus is not None and apparatus.part_locs.get(part.id):
-                    marked = markdown_to_typst(apparatus.rendered[part.id], part.dir, root=root,
-                                               marks=part.marks, locs=apparatus.part_locs[part.id],
-                                               omission_mark=part.options.omission_mark,
-                                        court_line=options.case_heading_court_line)
-                    # the markers print nothing and change nothing else
-                    if LOC_CALL_RE.sub("", marked) != typ:
-                        findings.append(Finding("apparatus-anchor", "error",
-                            f"{part.manifest}: location markers changed the part's markup"))
-                    typ = marked
-                body.append(typ)
+            def render_body(links: bool, check: bool) -> list[str]:
+                out = []
+                for part in parts:
+                    urls = part.case_urls if links else None
+                    typ = markdown_to_typst(part.markdown, part.dir, root=root, marks=part.marks,
+                                            omission_mark=part.options.omission_mark,
+                                            court_line=options.case_heading_court_line,
+                                            case_urls=urls)
+                    if apparatus is not None and apparatus.part_locs.get(part.id):
+                        marked = markdown_to_typst(apparatus.rendered[part.id], part.dir,
+                                                   root=root, marks=part.marks,
+                                                   locs=apparatus.part_locs[part.id],
+                                                   omission_mark=part.options.omission_mark,
+                                                   court_line=options.case_heading_court_line,
+                                                   case_urls=urls)
+                        # the markers print nothing and change nothing else
+                        if check and LOC_CALL_RE.sub("", marked) != typ:
+                            findings.append(Finding("apparatus-anchor", "error",
+                                f"{part.manifest}: location markers changed the part's markup"))
+                        typ = marked
+                    out.append(typ)
+                return out
+            body = render_body(links=digital, check=True)
             back = ""
             if sources_md:
                 back = (f"#back-opener({tstr(SOURCES_TITLE)})\n\n"
@@ -774,14 +899,20 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
             if any(f.severity == "error" for f in findings):
                 finish("failed")
                 return 1, findings, None
-            source_text = (
-                f'#import "{BOOK_TEMPLATE.name}": *\n'
-                f"#show: book.with(part-title: none, draft: {draft}, folio-numbering: \"i\")\n\n"
-                + front + "\n#body-start()\n\n" + "\n\n".join(body) + "\n\n" + back
-                + "#page-map-export()\n")
+            def volume_source(front_src: str, body_src: list[str]) -> str:
+                return (
+                    f'#import "{BOOK_TEMPLATE.name}": *\n'
+                    f"#show: book.with(part-title: none, draft: {draft}, folio-numbering: \"i\")\n\n"
+                    + front_src + "\n#body-start()\n\n" + "\n\n".join(body_src) + "\n\n" + back
+                    + "#page-map-export()\n")
+            source_text = volume_source(front, body)
+            inputs = options.typst_inputs()
+            if digital:
+                inputs = {**inputs, "cb-links": "true", "cb-doc-title": volume["title"],
+                          "cb-doc-author": volume["author"],
+                          "cb-doc-subject": volume["volume_label"]}
             warnings, raw_map = compile_private(source_text, out_pdf, root, list(assets),
-                                                assets, query=PAGE_MAP_QUERY,
-                                                inputs=options.typst_inputs())
+                                                assets, query=PAGE_MAP_QUERY, inputs=inputs)
             findings.extend(Finding("typst-warning", "warning", w) for w in warnings)
 
         import pymupdf
@@ -794,6 +925,31 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
         _atomic_json(run_dir / "page-map.json", page_map)
         record["pages"] = pages
         record["body_start"] = page_map["body_start"]
+
+        if digital:
+            from casebook.digital import apply_outline, outline_entries
+            with stage("outline"):
+                rows = outline_entries(page_map, raw_map.get("toc", []),
+                                       bool(volume.get("colophon")))
+                if not rows:
+                    findings.append(Finding("digital-outline", "error",
+                                            "the digital edition has no outline entries"))
+                else:
+                    apply_outline(out_pdf, rows, {"title": volume["title"],
+                                                  "author": volume["author"],
+                                                  "subject": volume["volume_label"]})
+                record["outline_entries"] = len(rows)
+                icons = raw_map.get("icons", [])
+                over = [i for i in icons if i["right"] > i["text-right"] + 0.01]
+                record["caption_icons"] = {
+                    "count": len(icons),
+                    "overflow": [{"page": i["page"], "name": i["name"],
+                                  "past_text_area_pt": round(i["right"] - i["text-right"], 2)}
+                                 for i in over]}
+                findings.extend(Finding("caption-icon", "warning",
+                                        f"page {i['page']}: the link icon after {i['name']!r} "
+                                        f"reaches {i['right'] - i['text-right']:.1f} pt past the "
+                                        "text area (into the outer margin)") for i in over)
 
         by_id = {part.id: part for part in parts}
         ranges = [(r["unit"], r["first_page"], r["last_page"], by_id[r["unit"]].markdown,
@@ -831,6 +987,15 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
             if kdp and not any(f.severity == "error" for f in findings):
                 strip_for_kdp(out_pdf)
                 record["verify_ranges_stripped"] = verify_ranges(linked=False)
+
+        if digital and not any(f.severity == "error" for f in findings):
+            with stage("print_equivalence"):
+                findings.extend(_print_equivalence(
+                    out_pdf, run_dir, record, volume_source(front_print,
+                                                            render_body(links=False, check=False)),
+                    lambda src, dest: compile_private(src, dest, root, list(assets), assets,
+                                                      inputs=options.typst_inputs()),
+                    {url for part in parts for url in part.case_urls.values()}))
 
         if kdp:
             from casebook.preflight import kdp_preflight

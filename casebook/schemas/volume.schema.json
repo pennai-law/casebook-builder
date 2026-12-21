@@ -49,7 +49,9 @@
       "description": "Optional ledgers for the back-matter Table of Cases and Index (casebook/apparatus.py). Each is JSON; anchors are verbatim, unique substrings of a part's markdown, and pages are computed on every build.",
       "properties": {
         "table_of_cases": {"type": "string", "minLength": 1},
-        "index": {"type": "string", "minLength": 1}
+        "index": {"type": "string", "minLength": 1},
+        "case_links": {"type": "string", "minLength": 1,
+                       "description": "Optional JSON ledger of checked reader URLs for the digital edition's case-name links, keyed by case spec id (case-links.schema.json). An entry takes precedence over the url in cases/raw/<id>.meta.json."}
       }
     },
     "sources_component_suffix": {"type": "string", "minLength": 1,

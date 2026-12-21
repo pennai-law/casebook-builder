@@ -198,8 +198,8 @@ def test_distribution_name_and_version_match_the_release():
     from casebook import __version__
     meta = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]
     assert meta["name"] == "casebook-builder"
-    assert meta["version"] == __version__ == "1.0.0"
-    assert "## 1.0.0" in (REPO_ROOT / "CHANGELOG.md").read_text()
+    assert meta["version"] == __version__ == "1.1.0"
+    assert "## 1.1.0\n" in (REPO_ROOT / "CHANGELOG.md").read_text()
     assert (REPO_ROOT / "README.md").read_text().startswith("# Casebook Builder")
     deps = meta["dependencies"]
     assert not any(d.startswith("reportlab") for d in deps)

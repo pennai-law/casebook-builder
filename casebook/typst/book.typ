@@ -32,6 +32,14 @@
 #let case-heading-style = option("cb-case-heading", "ruled-sans")
 #let court-line = option("cb-court-line", "false") == "true"
 
+// Live links (the digital edition, `cb-links` = "true"): Contents entries,
+// Table of Cases and Index page numbers, and case names linked to the
+// opinion's source. A link changes nothing on the page (Typst gives links
+// no colour or underline), so the digital and print editions print the
+// same text on the same pages; off, these calls set exactly the print text.
+#let links-on = option("cb-links", "false") == "true"
+#let maybe-link(dest, body) = if links-on and dest != none { link(dest, body) } else { body }
+
 // ---- page geometry (trim and mirrored margins) -----------------------------
 #let trim-width = points("cb-trim-width", 504)
 #let trim-height = points("cb-trim-height", 720)
@@ -153,7 +161,10 @@
 
 // ---- the book ----------------------------------------------------------------
 #let book(part-title: none, draft: none, folio-numbering: "1", body) = {
-  set document(title: none)
+  // Document metadata: the digital edition passes the manifest's title,
+  // author and subject; the print interior carries none (strip_for_kdp).
+  set document(title: option("cb-doc-title", none), author: option("cb-doc-author", ()),
+               description: option("cb-doc-subject", none))
   set page(
     width: trim-width, height: trim-height,
     margin: (inside: margin-inside, outside: margin-outside,
@@ -291,9 +302,62 @@
 // derives it from the citation) prints under the citation. Sticky, as is
 // the judge line, so a caption always keeps company with the opinion's
 // first lines.
-#let case-caption(name, cite, court: none) = block(above: 20pt, below: 12pt, sticky: true,
-                                                   breakable: false, width: 100%, {
+// Content as plain text, for PDF bookmarks: text, spaces and quotes kept,
+// markup dropped.
+#let plain-text(c) = {
+  if c == none { "" }
+  else if type(c) == str { c }
+  else if type(c) != content { str(c) }
+  else if c.has("text") { plain-text(c.text) }
+  else if c.has("children") { c.children.map(plain-text).join("") }
+  else if c.has("body") { plain-text(c.body) }
+  else if c.func() == smartquote { if c.double { "\u{201C}" } else { "\u{2019}" } }
+  else if c == [ ] { " " }
+  else { "" }
+}
+
+// ---- caption link icon (digital edition) ---------------------------------------
+// A small chain link drawn with shapes (no glyph, so text extraction is
+// unchanged): two rounded links at 45 degrees, overlapping by a third,
+// fitting a `size` square, stroked in `fill` (the text colour).
+#let link-icon(size, fill: black) = box(width: size, height: size, {
+  let t = size * 0.36            // each link's thickness
+  let w = size * 0.56            // each link's length
+  let s = size * 0.1             // stroke
+  let link-shape = rect(width: w, height: t, radius: t / 2, stroke: s + fill)
+  place(center + horizon, rotate(-45deg, reflow: false, {
+    box(width: w * 1.65, height: t, {
+      place(left + horizon, link-shape)
+      place(right + horizon, link-shape)
+    })
+  }))
+})
+
+// The icon after the last line of a linked case name: a zero-width box, so
+// the name's lines break exactly as in print, linked to `url`; the icon is placed 0.25em
+// past the name, centred on the x-height, and is labelled <cb-icon> with
+// its right edge and the text area's, so the build can check it stays
+// inside the text area.
+#let caption-icon(name, url) = box(width: 0pt, context {
+  let size = 0.7em
+  let gap = 0.25em
+  let pos = here().position()
+  let left-margin = if calc.odd(pos.page) { margin-inside } else { margin-outside }
+  let text-right = left-margin + text-measure
+  let edge = pos.x + (gap + size).to-absolute()
+  [#metadata((page: pos.page, right: edge.pt(), text-right: text-right.pt(),
+              name: plain-text(name))) <cb-icon>]
+  // its own link annotation (a zero-width box gives the caption's link no
+  // area here), covering the gap and the icon
+  place(left + horizon, dy: -0.25em,
+        link(url, box(width: gap + size, height: size, place(right + horizon, link-icon(size, fill: text.fill)))))
+})
+
+#let case-caption(name, cite, court: none, url: none) = block(above: 20pt, below: 12pt,
+                                                   sticky: true, breakable: false, width: 100%, {
   toc-entry("case", none, name)
+  // with links on, the icon follows the name, linked to the same URL
+  let name = if links-on and url != none { link(url, name) + caption-icon(name, url) } else { name }
   set par(first-line-indent: 0pt, justify: false, leading: 3pt)
   let court = if court-line and court != none { court } else { none }
   if case-heading-style == "centered-bold" {
@@ -729,10 +793,14 @@
 
 // One line: `indent`, then the title (wrapping under itself), the folio at
 // the right margin on the title's last line.
-#let toc-line(indent, num, title, folio, above: 0pt, weight: "regular", num-width: 2.6em) = block(
+// `dest` (a location): with links on, the title and folio link to it.
+#let toc-line(indent, num, title, folio, above: 0pt, weight: "regular", num-width: 2.6em,
+              dest: none) = block(
     above: above, below: 3pt, breakable: false, width: 100%, {
   set par(first-line-indent: 0pt, justify: false, hanging-indent: 0pt)
   set text(weight: weight, hyphenate: false)
+  let title = maybe-link(dest, title)
+  let folio = maybe-link(dest, folio)
   grid(columns: (indent, 1fr, auto), column-gutter: (0pt, 10pt),
     [], if num == none { title } else { grid(columns: (num-width, 1fr), num, title) },
     align(bottom + right, folio))
@@ -748,9 +816,10 @@
     for m in toc-entries() {
       let e = m.value
       if e.kind == "part" {
-        toc-line(0pt, [Part #e.num], e.title, toc-folio(m.location()), above: 5pt, num-width: 4em)
+        toc-line(0pt, [Part #e.num], e.title, toc-folio(m.location()), above: 5pt, num-width: 4em,
+                 dest: m.location())
       } else if e.kind == "back" {
-        toc-line(0pt, none, e.title, toc-folio(m.location()), above: 5pt)
+        toc-line(0pt, none, e.title, toc-folio(m.location()), above: 5pt, dest: m.location())
       }
     }
     toc-mode.update(false)
@@ -766,16 +835,19 @@
     for m in toc-entries() {
       let e = m.value
       let f = toc-folio(m.location())
+      let d = m.location()
       if e.kind == "part" {
-        toc-line(0pt, [Part #e.num], e.title, f, above: 14pt, weight: "bold", num-width: 4em)
+        toc-line(0pt, [Part #e.num], e.title, f, above: 14pt, weight: "bold", num-width: 4em,
+                 dest: d)
       } else if e.kind == "section" {
-        toc-line(0pt, e.num, e.title, f, above: 3pt)
+        toc-line(0pt, e.num, e.title, f, above: 3pt, dest: d)
       } else if e.kind == "case" {
-        toc-line(4em, none, emph(e.title), f)
+        toc-line(4em, none, emph(e.title), f, dest: d)
       } else if e.kind == "notes" {
-        toc-line(4em, none, e.title, f)
+        toc-line(4em, none, e.title, f, dest: d)
       } else if e.kind == "back" {
-        toc-line(0pt, none, e.title, f, above: if first-back { 14pt } else { 3pt }, weight: "bold")
+        toc-line(0pt, none, e.title, f, above: if first-back { 14pt } else { 3pt }, weight: "bold",
+                 dest: d)
         first-back = false
       }
     }
@@ -822,9 +894,16 @@
 
 // Every label the page map needs, with its physical page, gathered into
 // one queryable value: `typst eval 'query(<cb-page-map>).first().value'`.
+// With links on, also `toc`: each Contents entry (kind, number, title as
+// plain text) with its page and height, for the PDF outline.
 #let page-map-export() = context {
   let at(m) = m.location().page()
   [#metadata((
+    icons: if links-on { query(<cb-icon>).map(m => m.value) } else { () },
+    toc: if links-on { query(<cb-toc>).map(m => (kind: m.value.kind,
+           num: if m.value.num == none { none } else { plain-text(m.value.num) },
+           title: plain-text(m.value.title), page: at(m),
+           y: m.location().position().y.pt())) } else { () },
     comps: query(<cb-comp>).map(m => (id: m.value, page: at(m),
                                       folio: counter(page).at(m.location()).first(),
                                       y: m.location().position().y.pt())),
@@ -856,10 +935,30 @@
   out
 }
 
+// id -> location of every location marker (the first), with links on;
+// empty otherwise.
+#let cb-loc-places() = {
+  let out = (:)
+  if not links-on { return out }
+  for m in query(<cb-loc>) {
+    if m.value not in out { out.insert(m.value, m.location()) }
+  }
+  out
+}
+
 // Pages for `ids`, with the pages of `bold` ids in bold (a principal
 // case's opening page; where an index term is defined). A bold page
 // always starts its own run, so it is never hidden inside one.
-#let cb-pages(ids, folios, bold: ()) = {
+//
+// With links on, each printed page number links to its page (`places`,
+// from cb-loc-places), and `tail` (what follows the last number, e.g.
+// ". " before "See") is set inside the last link. A link reaches from its
+// number to the next number, punctuation and space included: a link that
+// ended between a number and the comma after it would change how the line
+// breaks (the comma no longer hangs), and the digital edition must break
+// every line where the print edition does. Links off, the print text,
+// built exactly as before.
+#let cb-pages(ids, folios, bold: (), places: (:), tail: none) = {
   let pages = ids.filter(i => i in folios).map(i => folios.at(i)).dedup().sorted()
   let ital = bold.filter(i => i in folios).map(i => folios.at(i))
   let runs = ()
@@ -870,10 +969,29 @@
     } else { runs.push((p, p)) }
   }
   if runs.len() == 0 { return none }
-  runs.map(((a, b)) => {
+  if not links-on {
+    return runs.map(((a, b)) => {
+      let first = if a in ital { strong(str(a)) } else { str(a) }
+      if a == b { first } else { first + "\u{2013}" + str(b) }
+    }).join(", ")
+  }
+  let dest = (:)
+  for i in ids {
+    if i in places and i in folios and str(folios.at(i)) not in dest {
+      dest.insert(str(folios.at(i)), places.at(i))
+    }
+  }
+  let num(p, body) = maybe-link(dest.at(str(p), default: none), body)
+  let items = ()
+  for (k, (a, b)) in runs.enumerate() {
+    let after = if k == runs.len() - 1 { if tail == none { [] } else { tail } } else { [, ] }
     let first = if a in ital { strong(str(a)) } else { str(a) }
-    if a == b { first } else { first + "\u{2013}" + str(b) }
-  }).join(", ")
+    if a == b { items.push(num(a, first + after)) } else {
+      items.push(num(a, first + "\u{2013}"))
+      items.push(num(b, str(b) + after))
+    }
+  }
+  items.join()
 }
 
 #let apparatus-letter(letter) = block(above: 9pt, below: 5pt, sticky: true, breakable: false,
@@ -893,6 +1011,7 @@
         align(center, text(style: "italic", size: 9pt, note)))
   apparatus-body(context {
     let folios = cb-loc-folios()
+    let places = cb-loc-places()
     let letter = none
     for e in entries {
       if e.letter != letter {
@@ -901,7 +1020,7 @@
       }
       let name = if e.principal { strong(e.name) } else { e.name }
       if e.paren != none { name = name + [ ] + e.paren }
-      let pages = cb-pages(e.ids, folios, bold: e.heads)
+      let pages = cb-pages(e.ids, folios, bold: e.heads, places: places)
       par(hanging-indent: 1em, if pages == none { name } else { name + [, ] + pages })
     }
   })
@@ -917,28 +1036,34 @@
         align(center, text(style: "italic", size: 9pt, note)))
   apparatus-body(context {
     let folios = cb-loc-folios()
+    let places = cb-loc-places()
     let letter = none
     for e in entries {
       if e.letter != letter {
         letter = e.letter
         apparatus-letter(letter)
       }
-      let pages = cb-pages(e.ids, folios, bold: e.defined)
-      let line = e.heading
-      if pages != none { line = line + [, ] + pages }
-      if e.see.len() > 0 {
-        line = line + [. ] + emph[See] + [ ] + e.see.join([; ])
-      }
       // Chicago 16.20: without subentries "See also" follows the pages;
       // with them it closes the entry as its last subentry line.
       let trailing = e.subs.len() > 0 and e.see-also.len() > 0
+      // with links on, the ". " after the pages goes inside the last link
+      let follows = e.see.len() > 0 or (e.see-also.len() > 0 and not trailing)
+      let pages = cb-pages(e.ids, folios, bold: e.defined, places: places,
+                           tail: if links-on and follows { [. ] } else { none })
+      let dot = if links-on and follows and pages != none { [] } else { [. ] }
+      let line = e.heading
+      if pages != none { line = line + [, ] + pages }
+      if e.see.len() > 0 {
+        line = line + dot + emph[See] + [ ] + e.see.join([; ])
+        dot = [. ]
+      }
       if e.see-also.len() > 0 and not trailing {
-        line = line + [. ] + emph[See also] + [ ] + e.see-also.join([; ])
+        line = line + dot + emph[See also] + [ ] + e.see-also.join([; ])
       }
       block(above: 0pt, below: 0pt, sticky: e.subs.len() > 0,
             par(hanging-indent: 2em, line))
       for s in e.subs {
-        let sp = cb-pages(s.ids, folios, bold: s.defined)
+        let sp = cb-pages(s.ids, folios, bold: s.defined, places: places)
         pad(left: 1em, par(hanging-indent: 2em,
                            if sp == none { s.text } else { s.text + [, ] + sp }))
       }

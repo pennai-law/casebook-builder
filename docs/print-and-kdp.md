@@ -39,6 +39,8 @@ The `--kdp` build drops the draft line, strips links and bookmarks, reverifies t
 
 Note the page count. **KDP pads an odd-length interior with a blank last page**, so a 433-page PDF prints as 434. Size the cover for the padded count.
 
+For the hyperlinked PDF that ships beside the print book, build the same volume with `--digital` instead; see [The digital edition](digital-edition.md). For a text edition that AI tools can read, run `casebook export-ai` on the digital build; see [The AI-ready text edition](ai-edition.md).
+
 In KDP, choose print options that match the build: black-and-white interior, white paper, the manifest's trim size (the patent books are 7 × 10 in), no bleed, and the cover finish you prefer (the patent books use matte).
 
 Every volume prints a credit line at the foot of the copyright page, with the Casebook Builder icon: "Created by the Penn Carey Law AI Project Casebook Builder · pennai.law/casebook." The URL prints in every edition; in the digital edition the line is also a link. Change or remove it with the `credit` key in the volume manifest (a unit manifest has no copyright page and does not take `credit`; for a unit's cover use `cover.mark: false`). The same settings shape the cover's lockup, `show_url: false` included:

@@ -19,8 +19,8 @@ from casebook.typst.render import FigureOutsideRoot
 from casebook.typst.toolchain import TypstError, TypstMissing
 
 COMMANDS = ("fetch", "assemble", "verify", "render", "build", "preview",
-            "build-volume", "preflight", "locate", "cover")
-IMPLEMENTED = ("build", "preview", "build-volume", "preflight", "locate", "cover")
+            "build-volume", "preflight", "locate", "cover", "export-ai")
+IMPLEMENTED = ("build", "preview", "build-volume", "preflight", "locate", "cover", "export-ai")
 
 # Errors that mean "the operator's input is wrong", as opposed to a bug in
 # the engine. AnchorError belongs here: a spec anchor that no longer matches
@@ -173,20 +173,31 @@ def _run_build_volume(args: list[str]) -> int:
     parser.add_argument("volume", type=Path, help="path to the volume manifest (YAML)")
     parser.add_argument("--out", type=Path, default=None,
                         help="output directory (default: <manifest dir>/build/<volume id>)")
-    parser.add_argument("--kdp", action="store_true",
-                        help="KDP print interior: no draft line; links, metadata and "
-                             "bookmarks stripped and the stripped file reverified; "
-                             "KDP preflight run (white paper). A failed preflight still "
-                             "exits 0 and promotes the PDF; see below")
+    edition = parser.add_mutually_exclusive_group()
+    edition.add_argument("--kdp", action="store_true",
+                         help="KDP print interior: no draft line; links, metadata and "
+                              "bookmarks stripped and the stripped file reverified; "
+                              "KDP preflight run (white paper). A failed preflight still "
+                              "exits 0 and promotes the PDF; see below")
+    edition.add_argument("--digital", action="store_true",
+                         help="digital edition: the print interior's pages and text with "
+                              "live links, a PDF outline and document metadata; fails "
+                              "unless every page's text matches the print interior")
+    parser.add_argument("--case-links", type=Path, default=None,
+                        help="with --digital: a case-links ledger (JSON) to use in place of "
+                             "the manifest's apparatus.case_links")
     _add_preset_flag(parser)
     opts = parser.parse_args(args)
+    if opts.case_links and not opts.digital:
+        parser.error("--case-links needs --digital")
     run_id = uuid.uuid4().hex
     try:
         out_dir = opts.out or default_volume_out_dir(opts.volume, load_volume(opts.volume)["id"])
         timing_log = out_dir / "timings.jsonl"
         exit_code, findings, pdf_path = build_volume(opts.volume, out_dir, kdp=opts.kdp,
                                                      timing_log=timing_log, run_id=run_id,
-                                                     preset=opts.preset)
+                                                     preset=opts.preset, digital=opts.digital,
+                                                     case_links=opts.case_links)
     except INPUT_ERRORS as exc:
         print(f"build-volume failed: {exc}")
         return 1
@@ -197,6 +208,14 @@ def _run_build_volume(args: list[str]) -> int:
         print(f"page map: {page_map.resolve()}")
         print(f"current PDF copy: {(out_dir / pdf_path.name).resolve()}")
         _print_preflight_status(pdf_path.parent / "preflight.json")
+        if opts.digital:
+            import json
+            run = json.loads((pdf_path.parent / "run.json").read_text())
+            eq, links = run.get("print_equivalence", {}), run.get("links", {})
+            print(f"print equivalence: {eq.get('digital_pages')} pages, text identical to the "
+                  f"print interior on every page: {eq.get('identical')}")
+            print(f"links: {links.get('internal_links')} internal, URI by host "
+                  f"{links.get('uri_links')}, outline entries {links.get('outline_entries')}")
     else:
         print("build-volume failed verification (see errors and the last-attempt manifest)")
     _print_timing_summary(timing_log, run_id)
@@ -225,6 +244,48 @@ def _run_preflight(args: list[str]) -> int:
     errors = [f for f in findings if f.severity == "error"]
     print(f"KDP preflight: {'FAILED, ' + str(len(errors)) + ' error(s)' if errors else 'passed'}")
     return 1 if errors else 0
+
+
+def _run_export_ai(args: list[str]) -> int:
+    """Export built volumes as the AI-ready text edition (casebook/ai_edition.py)."""
+    from casebook.ai_edition import CHUNK_WORDS, AIEditionError, export_ai_edition
+    from casebook.volume import default_volume_out_dir, load_volume
+
+    parser = argparse.ArgumentParser(
+        prog="casebook export-ai",
+        description="Export the current verified build of each volume as Markdown for AI "
+                    "tools: whole volumes, one file per component, chunks.jsonl and "
+                    "llms.txt, with printed page markers. Fails unless the text is word for "
+                    "word the build's and every page marker checks against the PDF.")
+    parser.add_argument("volumes", type=Path, nargs="+", help="volume manifest(s), in order")
+    parser.add_argument("--out", type=Path, required=True, help="a new, empty output directory")
+    parser.add_argument("--build-root", type=Path, default=None,
+                        help="directory holding each volume's build directory, <root>/<volume "
+                             "id> (e.g. the --out parent of a digital build); default: each "
+                             "manifest's own build/<volume id>")
+    parser.add_argument("--readme", type=Path, default=None,
+                        help="a README to ship in place of the generated one")
+    parser.add_argument("--chunk-words", type=int, default=CHUNK_WORDS,
+                        help=f"word limit for a chunk in chunks.jsonl (default {CHUNK_WORDS})")
+    opts = parser.parse_args(args)
+    try:
+        pairs = []
+        for manifest in opts.volumes:
+            vid = load_volume(manifest)["id"]
+            build_dir = (opts.build_root / vid) if opts.build_root else \
+                default_volume_out_dir(manifest, vid)
+            pairs.append((manifest, build_dir))
+        code, findings, summary = export_ai_edition(pairs, opts.out, readme=opts.readme,
+                                                    chunk_words=opts.chunk_words)
+    except (AIEditionError, *INPUT_ERRORS) as exc:
+        print(f"export-ai failed: {exc}")
+        return 1
+    _print_findings(findings)
+    for v in summary["volumes"]:
+        print(f"{v['volume']}: {v['components']} components, {v['pages_marked']} page markers, "
+              f"{v['chunks']} chunks (from {v['edition']} run {v['run']})")
+    print(f"{'exported' if code == 0 else 'export FAILED its checks:'} {summary['out']}")
+    return code
 
 
 def _run_locate(args: list[str]) -> int:
@@ -301,6 +362,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_preflight(opts.args)
     if opts.command == "locate":
         return _run_locate(opts.args)
+    if opts.command == "export-ai":
+        return _run_export_ai(opts.args)
     if opts.command == "cover":
         from casebook.cover_cli import run_cover
         return run_cover(opts.args, INPUT_ERRORS)

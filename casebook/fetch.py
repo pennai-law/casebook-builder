@@ -337,6 +337,19 @@ def _citation_matches(requested: str, returned: list[str]) -> bool:
     return any(_normalize_cite(c) == target for c in returned)
 
 
+def _reader_url(cluster: dict, opinion: dict, opinion_id) -> str:
+    """The opinion's page for readers. CourtListener's pages are keyed by
+    cluster, not opinion: /opinion/<cluster id>/<slug>/. An opinion id in
+    that slot opens a different case whenever the two ids differ (Alice:
+    opinion 8129826, cluster 8168051), so prefer the absolute_url the API
+    gives, then the cluster id; the opinion id only as a last resort."""
+    for path in (opinion.get("absolute_url"), cluster.get("absolute_url")):
+        if path:
+            return "https://www.courtlistener.com" + path if path.startswith("/") else path
+    cluster_id = cluster.get("cluster_id") or opinion.get("cluster_id")
+    return f"https://www.courtlistener.com/opinion/{cluster_id or opinion_id}/"
+
+
 def _courtlistener_search(citation: str, token: str | None, session) -> dict:
     if not token:
         raise SourceMiss(
@@ -430,7 +443,7 @@ def _courtlistener_search(citation: str, token: str | None, session) -> dict:
                     "text": text,
                     "id": opinion_id,
                     "field": field,
-                    "url": f"https://www.courtlistener.com/opinion/{opinion_id}/",
+                    "url": _reader_url(top, body, opinion_id),
                     "opinion_type": chosen.get("type"),
                     "citation_match": returned_citations,
                     "result_count": len(results),

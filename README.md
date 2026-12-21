@@ -48,7 +48,7 @@ The last command builds the offline example and writes
 `/tmp/minimal-build/minimal.pdf`, its audit and its run record. Commands
 below assume the virtualenv is active (or call `.venv/bin/casebook`).
 
-Six subcommands are implemented:
+Seven subcommands are implemented:
 
 - `casebook build <manifest.yaml>` runs a unit end to end — load and
   validate the manifest, assemble each case from its spec and raw text,
@@ -85,13 +85,18 @@ Six subcommands are implemented:
   the neutral preset).
 - `casebook build-volume <volume.yaml>` builds a continuous volume (front
   matter, parts, statutes, table of cases, index); `--kdp` adds print
-  preflight. See [print-and-kdp.md](docs/print-and-kdp.md).
+  preflight (see [print-and-kdp.md](docs/print-and-kdp.md)), and
+  `--digital` builds the hyperlinked edition, checked page by page against
+  print (see [digital-edition.md](docs/digital-edition.md)).
 - `casebook preflight <interior.pdf>` runs the KDP print preflight on a PDF.
 - `casebook locate <page-map.json> <component> <snippet>` prints the page
   and folio where a snippet of a component starts in a built volume.
 - `casebook cover <manifest.yaml> --pages N` (or `--from-pdf
   interior.pdf`) builds and checks a KDP paperback cover wrap; `casebook
   cover --check cover.pdf --pages N` checks an existing one.
+- `casebook export-ai <volume.yaml>...` exports built volumes as Markdown
+  for AI tools, with printed page markers, one file per component,
+  `chunks.jsonl` and `llms.txt`. See [ai-edition.md](docs/ai-edition.md).
 
 `fetch`, `assemble`, `verify` and `render` have no subcommand yet — they are
 library-only: the functions behind them are implemented and used by
