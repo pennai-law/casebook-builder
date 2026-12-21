@@ -13,6 +13,12 @@ built from them live in separate content repositories. Worked guides to the
 manifests, specs and workflow live in [`docs/`](docs/README.md); start with
 [How a book gets made](docs/how-a-book-gets-made.md).
 
+House style is set by editorial options in the manifests (omission mark,
+citation trimming, Notes banner, case heading, trim size), with presets for
+a neutral default, *Patent Law & Policy* (`wagner-patent`) and Tom Baker's
+*Torts* (`baker-torts`); see [manifests-and-specs.md](docs/manifests-and-specs.md#editorial-options-editorial-editorialschemajson).
+`--preset NAME` overrides the preset for one build.
+
 A runnable offline example (two Supreme Court opinions, one unit) is in
 [`examples/minimal/`](examples/minimal/README.md).
 
