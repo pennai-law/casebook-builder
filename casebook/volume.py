@@ -568,7 +568,8 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool | Non
                  timing_log: Path | None = None, run_id: str | None = None,
                  allow_unresolved: bool = False,
                  preset: str | None = None,
-                 digital: bool = False) -> tuple[int, list[Finding], Path | None]:
+                 digital: bool = False,
+                 case_links: Path | None = None) -> tuple[int, list[Finding], Path | None]:
     """Build the volume end to end; returns (exit_code, findings, pdf_path).
 
     `kdp=True` builds the print interior (no draft line; links, metadata and
@@ -586,6 +587,9 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool | Non
     from the same inputs and fails unless, stripped as the KDP edition is,
     both files have the same pages with the same text (`run.json`
     `print_equivalence`). No preflight: the file is not for KDP.
+
+    `case_links` (digital only) is a case-links ledger to use in place of
+    the manifest's `apparatus.case_links` (the CLI's `--case-links`).
 
     `allow_unresolved` (temporary) turns apparatus anchors that are missing
     or repeated in their part into warnings, so the book still builds; the
@@ -762,9 +766,24 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool | Non
                     findings.append(Finding("apparatus-ledger", "error",
                                             f"apparatus ledger: {exc}"))
             if digital:
-                from casebook.digital import case_urls, meta_path_for
+                from casebook.digital import CaseLinksError, case_urls, load_case_links, meta_path_for
 
+                ledger = None
+                try:
+                    if case_links is not None:
+                        data = Path(case_links).read_bytes()
+                        record["inputs"].append({"path": str(Path(case_links).resolve()),
+                                                 "kind": "case-links", "sha256": _sha256(data)})
+                        ledger = load_case_links(data)
+                    elif volume.get("apparatus", {}).get("case_links"):
+                        ledger = load_case_links(read_source(volume["apparatus"]["case_links"],
+                                                             "case-links"))
+                except (CaseLinksError, OSError) as exc:
+                    findings.append(Finding("case-links-ledger", "error", str(exc)))
+                record["case_links_ledger"] = len(ledger) if ledger is not None else None
                 for part in parts:
+                    case_ids = {a["component"]: a["case_id"] for a in part.assembled.audits
+                                if a.get("case_id")}
                     def read_meta(component, _dir=part.dir):
                         meta = (_dir / meta_path_for(component["raw"])).resolve()
                         try:
@@ -774,7 +793,7 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool | Non
                             return None
                     part.case_urls, problems = case_urls(
                         part.markdown, part.components,
-                        [start for _c, start in part.components], read_meta)
+                        [start for _c, start in part.components], read_meta, ledger, case_ids)
                     findings.extend(Finding("case-link", "warning", f"{part.manifest}: {problem}")
                                     for problem in problems)
             _atomic_json(run_dir / f"{vid}.audit.json",

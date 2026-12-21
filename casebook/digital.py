@@ -40,8 +40,32 @@ def meta_path_for(raw_path: Path) -> Path:
     return raw_path.with_name(raw_path.name.rsplit(".", 1)[0] + ".meta.json")
 
 
+CASE_LINKS_SCHEMA_PATH = Path(__file__).parent / "schemas" / "case-links.schema.json"
+
+
+class CaseLinksError(ValueError):
+    """A case-links ledger is not valid JSON or fails its schema."""
+
+
+def load_case_links(data: bytes) -> dict[str, dict]:
+    """Parse and validate a case-links ledger (case-links.schema.json)."""
+    from casebook.editorial import validator_for
+    try:
+        ledger = json.loads(data)
+    except json.JSONDecodeError as exc:
+        raise CaseLinksError(f"case-links ledger is not JSON: {exc}") from exc
+    schema = json.loads(CASE_LINKS_SCHEMA_PATH.read_text())
+    errors = sorted(validator_for(schema).iter_errors(ledger), key=lambda e: list(e.path))
+    if errors:
+        raise CaseLinksError("case-links ledger failed validation:\n" + "\n".join(
+            f"  at {'/'.join(str(p) for p in e.absolute_path) or '(root)'}: {e.message}"
+            for e in errors))
+    return ledger
+
+
 def case_urls(markdown: str, components: list[tuple[dict, int | None]], all_starts: list[int],
-              read_meta) -> tuple[dict[int, str], list[str]]:
+              read_meta, ledger: dict[str, dict] | None = None,
+              case_ids: dict[str, str] | None = None) -> tuple[dict[int, str], list[str]]:
     """{caption line: source URL} for the case components of one part.
 
     `components` is [(component, first line)] for every component of the
@@ -49,7 +73,11 @@ def case_urls(markdown: str, components: list[tuple[dict, int | None]], all_star
     the caption search); `read_meta(component)` returns the parsed
     `<raw>.meta.json` or None. Returns the map and a list of problems (a
     captioned case with no meta file or no URL). A case component with no
-    caption of its own (a dissent set as its own component) is skipped."""
+    caption of its own (a dissent set as its own component) is skipped.
+
+    `ledger` (a case-links ledger) and `case_ids` (component path -> case
+    spec id): a case with a ledger entry links to the entry's checked URL;
+    one without falls back to its meta url."""
     problems: list[str] = []
     starts_sorted = sorted(s for s in all_starts if s is not None)
     lines = markdown.split("\n")
@@ -61,6 +89,11 @@ def case_urls(markdown: str, components: list[tuple[dict, int | None]], all_star
         caption = next((i for i in range(start, end)
                         if lines[i].strip().startswith("## ")
                         and CASE_HEADING_RE.match(lines[i].strip()[3:].strip())), None)
+        entry = (ledger or {}).get((case_ids or {}).get(component["path"], ""))
+        if entry is not None:
+            if caption is not None:
+                out[caption] = entry["url"]
+            continue
         meta = read_meta(component)
         url = meta.get("url") if isinstance(meta, dict) else None
         if caption is None:

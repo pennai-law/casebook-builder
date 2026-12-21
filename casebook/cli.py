@@ -159,15 +159,21 @@ def _run_build_volume(args: list[str]) -> int:
                          help="digital edition: the print interior's pages and text with "
                               "live links, a PDF outline and document metadata; fails "
                               "unless every page's text matches the print interior")
+    parser.add_argument("--case-links", type=Path, default=None,
+                        help="with --digital: a case-links ledger (JSON) to use in place of "
+                             "the manifest's apparatus.case_links")
     _add_preset_flag(parser)
     opts = parser.parse_args(args)
+    if opts.case_links and not opts.digital:
+        parser.error("--case-links needs --digital")
     run_id = uuid.uuid4().hex
     try:
         out_dir = opts.out or default_volume_out_dir(opts.volume, load_volume(opts.volume)["id"])
         timing_log = out_dir / "timings.jsonl"
         exit_code, findings, pdf_path = build_volume(opts.volume, out_dir, kdp=opts.kdp,
                                                      timing_log=timing_log, run_id=run_id,
-                                                     preset=opts.preset, digital=opts.digital)
+                                                     preset=opts.preset, digital=opts.digital,
+                                                     case_links=opts.case_links)
     except INPUT_ERRORS as exc:
         print(f"build-volume failed: {exc}")
         return 1

@@ -19,6 +19,25 @@ casebook build-volume units/volume-1.yaml --digital --out units/build/digital/vo
 
 Links take no colour or underline, so the page looks as it does in print. The draft line is off, as in the KDP edition.
 
+## Case links ledger
+
+Checked reader URLs can live in a ledger instead of the meta files: name it under the volume manifest's `apparatus:` block,
+
+```yaml
+apparatus:
+  case_links: "../apparatus-data/volume-1/case-links.json"
+```
+
+or pass one for a single run with `--case-links <file>` (digital only; it replaces the manifest's ledger). The ledger is a JSON object keyed by case spec id, validated against `casebook/schemas/case-links.schema.json`:
+
+```json
+{"alice": {"url": "https://www.courtlistener.com/opinion/8168051/alice-corp-v-cls-bank-intl/",
+           "cluster_id": 8168051, "case_name": "Alice Corp. v. CLS Bank International",
+           "citation": "573 U.S. 208", "checked": "2026-12-21"}}
+```
+
+A case with an entry links to its `url`; a case without one falls back to its meta `url`, with the warnings above. An invalid ledger fails the build. `run.json` records the ledger's entry count as `case_links_ledger`.
+
 ## The integrity check
 
 A digital build checks word-exactness itself, every time; a failure fails the build. After rendering the linked PDF it:

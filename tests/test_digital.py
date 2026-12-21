@@ -132,8 +132,7 @@ def test_digital_edition_prints_no_draft_line(digital):
         assert not any("Draft \u00b7" in page.get_text() for page in doc)
 
 
-@pytest.mark.requires_typst
-def test_case_name_links_to_its_source_and_a_missing_url_is_reported(tmp_path):
+def _cases_volume(tmp_path, apparatus=None):
     shutil.copytree(EXAMPLE, tmp_path / "minimal")
     (tmp_path / "minimal" / "cases" / "raw" / "milburn.meta.json").write_text(
         json.dumps({"id": "milburn", "url": MILBURN_URL}))
@@ -144,7 +143,13 @@ def test_case_name_links_to_its_source_and_a_missing_url_is_reported(tmp_path):
         "edition": "Test Edition", "author": "A. Author", "author_title": "Professor",
         "institution": "Test School", "version": "v1", "isbn": "000",
         "license": "../LICENSE.md", "sources_component_suffix": "-sources-and-reuse.md",
-        "parts": ["minimal.yaml"]}))
+        "parts": ["minimal.yaml"], **({"apparatus": apparatus} if apparatus else {})}))
+    return manifest
+
+
+@pytest.mark.requires_typst
+def test_case_name_links_to_its_source_and_a_missing_url_is_reported(tmp_path):
+    manifest = _cases_volume(tmp_path)
     code, findings, pdf = build_volume(manifest, tmp_path / "out", digital=True)
     assert code == 0, [f.message for f in findings if f.severity == "error"]
     with pymupdf.open(pdf) as doc:
@@ -223,3 +228,62 @@ def test_fetch_links_the_cluster_page_not_the_opinion_id():
             == "https://www.courtlistener.com/opinion/8168051/alice-corp-v-cls-bank-intl/")
     assert _reader_url({"cluster_id": 8168051}, {}, 8129826) == \
         "https://www.courtlistener.com/opinion/8168051/"
+
+
+GRAVER = {"url": "https://www.courtlistener.com/opinion/112437/graver-tank-mfg-co-v-linde-air-products-co/",
+          "cluster_id": 112437, "case_name": "Graver Tank & Mfg. Co. v. Linde Air Products Co.",
+          "citation": "339 U.S. 605", "checked": "2026-12-21"}
+
+
+def _uris(pdf):
+    with pymupdf.open(pdf) as doc:
+        return {link["uri"] for page in doc for link in page.get_links()
+                if link["kind"] == pymupdf.LINK_URI}
+
+
+@pytest.mark.requires_typst
+def test_case_links_ledger_takes_precedence_over_meta(tmp_path):
+    """The manifest's apparatus.case_links: graver-tank (no meta file) links
+    to its ledger URL; milburn (meta only) falls back to the meta url."""
+    (tmp_path / "links.json").write_text(json.dumps({"graver-tank": GRAVER}))
+    manifest = _cases_volume(tmp_path, apparatus={"case_links": "../links.json"})
+    code, findings, pdf = build_volume(manifest, tmp_path / "out", digital=True)
+    assert code == 0, [f.message for f in findings if f.severity == "error"]
+    assert {GRAVER["url"], MILBURN_URL} <= _uris(pdf)
+    assert not any(f.check == "case-link" for f in findings)
+    run = json.loads((pdf.parent / "run.json").read_text())
+    assert run["case_links_ledger"] == 1 and run["links"]["case_source_links"] == 2
+
+
+@pytest.mark.requires_typst
+def test_case_links_override_replaces_the_manifest_ledger(tmp_path):
+    other = {**GRAVER, "url": "https://www.courtlistener.com/opinion/1/other/", "cluster_id": 1}
+    milburn = {"url": "https://www.courtlistener.com/opinion/2/milburn/", "cluster_id": 2,
+               "case_name": "Alexander Milburn Co. v. Davis-Bournonville Co.",
+               "citation": "270 U.S. 390", "checked": "2026-12-21"}
+    (tmp_path / "links.json").write_text(json.dumps({"graver-tank": other}))
+    (tmp_path / "override.json").write_text(json.dumps({"graver-tank": GRAVER, "milburn": milburn}))
+    manifest = _cases_volume(tmp_path, apparatus={"case_links": "../links.json"})
+    code, findings, pdf = build_volume(manifest, tmp_path / "out", digital=True,
+                                       case_links=tmp_path / "override.json")
+    assert code == 0, [f.message for f in findings if f.severity == "error"]
+    uris = _uris(pdf)
+    assert {GRAVER["url"], milburn["url"]} <= uris and other["url"] not in uris
+    assert MILBURN_URL not in uris
+
+
+@pytest.mark.requires_typst
+def test_an_invalid_case_links_ledger_fails_the_build(tmp_path):
+    (tmp_path / "links.json").write_text(json.dumps(
+        {"graver-tank": {**GRAVER, "url": "https://www.courtlistener.com/api/rest/v4/opinions/1/"}}))
+    manifest = _cases_volume(tmp_path, apparatus={"case_links": "../links.json"})
+    code, findings, _pdf = build_volume(manifest, tmp_path / "out", digital=True)
+    assert code == 1
+    assert any(f.check == "case-links-ledger" and f.severity == "error" for f in findings)
+
+
+def test_cli_case_links_needs_digital(tmp_path, capsys):
+    manifest = make_volume(tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        main(["build-volume", str(manifest), "--kdp", "--case-links", str(tmp_path / "x.json")])
+    assert exc.value.code == 2
