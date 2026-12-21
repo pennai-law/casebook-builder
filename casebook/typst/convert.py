@@ -466,7 +466,7 @@ _CLAIM_LABEL_RE = re.compile(
     r"|(?:\d{1,3}|" + _ROMAN_LO + r")\.)\s+(\S.*)$")
 
 
-# Opinion subdivision heads, as a commercial casebook sets them (see book.typ `subdivision`):
+# Opinion subdivision heads, as casebooks set them (see book.typ `subdivision`):
 # an all-capital word head, a roman numeral alone, a letter alone, or a
 # head with words (a label and words, or words alone).
 _SUB_ROMAN_RE = re.compile(r"^(?=[IVX])X{0,3}(?:IX|IV|V?I{0,3})\.?$")

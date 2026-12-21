@@ -1,4 +1,4 @@
-// a commercial casebook-style casebook template: 7 x 10 in KDP paperback, no bleed.
+// Casebook template (the conventional casebook layout): 7 x 10 in KDP paperback, no bleed.
 //
 // Used as `#show: book.with(part-title: [...], draft: "...")`. Defines every
 // call casebook/typst/convert.py emits (see its module docstring) and
@@ -88,7 +88,7 @@
          folio-text(n), head-text(part-title-state.get()))
   } else {
     // right-hand page: the section in force at the top of the page, then
-    // the folio (the a commercial casebook convention). That is the last section begun
+    // the folio (the casebook convention). That is the last section begun
     // before the page, or one whose head opens the page itself; a section
     // that begins lower down waits for the next recto. Only sections of
     // the current part count (those after the last opener); with none in
@@ -351,7 +351,7 @@
   body
 })
 
-// A claim, as in a commercial casebook: a block indented 1.5 em on both sides, body size,
+// A claim, as casebooks conventionally print it: a block indented 1.5 em on both sides, body size,
 // ragged right, no quotation marks. Items come from the converter. A
 // preamble, `(num: [1.] or none, pre: [...])`, hangs its number so wrapped
 // lines align after it; a span can hold several claims, each with its own
@@ -418,7 +418,7 @@
 #let noindent(body) = par(first-line-indent: (amount: 0pt, all: true), body)
 
 // ---- opinion structure ------------------------------------------------------------------------
-// Subdivision heads, as a commercial casebook sets them; `kind` comes from the converter
+// Subdivision heads, as casebooks conventionally set them; `kind` comes from the converter
 // (convert.subdivision_kind), which reads the head's text:
 //   "caps"   an all-capital word head (BACKGROUND, DISCUSSION): bold small
 //            capitals (the converter sets them), flush left;
@@ -456,7 +456,7 @@
 
 // ---- figure ---------------------------------------------------------------------------------------------
 // Centered, never split from its caption and credit (7.5 pt). A float, as
-// in a commercial casebook: it goes to the top or foot of the page it is called on, or the
+// casebooks conventionally place it: it goes to the top or foot of the page it is called on, or the
 // top of the next page if it does not fit, and the text runs on around it
 // instead of leaving the rest of the page empty.
 //
@@ -637,7 +637,7 @@
 #let copyright-head(body) = block(above: 10pt, below: 4pt, sticky: true,
                                   text(weight: "bold", body))
 
-// ---- Summary of Contents and Contents (a commercial casebook) ------------------------------------
+// ---- Summary of Contents and Contents --------------------------------------------
 // Both are built from the <cb-toc> entries the openers, section heads, case
 // captions and notes heads leave, with the folio each one lands on, so they
 // are regenerated on every build. Front-matter pages: no head or folio.
@@ -841,7 +841,7 @@
   })
 }
 
-// An index heading: its pages, then "See X" (See in italics, a commercial casebook style),
+// An index heading: its pages, then "See X" (See in italics, casebook style),
 // then its subentries indented one step, "See also X; Y" last. A heading
 // with subentries stays with its first one.
 #let index-section(title, note, entries) = {

@@ -1,7 +1,7 @@
 """Italicize case names and Id. in assembled opinion text.
 
 West- and CourtListener-sourced opinions reach the engine with no italics
-(fetch drops every inline tag), but the a commercial casebook casebook this book follows
+(fetch drops every inline tag), but the conventional casebook layout
 sets case names, Id., Ibid. and supra in italics in opinion text, block
 quotes included. Signals ("See", "Cf.") stay roman.
 
@@ -28,7 +28,7 @@ Guards. Only `*` pairs are inserted, so the stage must never upset how
     as star pagination; so is a span touching another `*`.
 Never touched: headings, `:::` fence lines, figure lines, and the bodies of
 claim, statute, subdivision and disposition fences. Quote fences are
-italicized, as a commercial casebook does in quoted opinion text.
+italicized, as casebooks conventionally do in quoted opinion text.
 """
 
 from __future__ import annotations

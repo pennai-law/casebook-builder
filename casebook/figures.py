@@ -17,7 +17,7 @@ class AltTextMissing(ValueError):
 # Without a title the alt text is printed as the caption (the original
 # behaviour, kept for existing apparatus). An empty title (``""``) prints no
 # caption at all -- the form a case-spec figure insert without a caption
-# assembles to, matching a commercial casebook's uncaptioned patent drawings.
+# assembles to, matching the conventional uncaptioned patent drawing.
 IMAGE_RE = re.compile(
     r'^!\[(?P<alt>[^\]]*)\]'
     r'\((?P<src>[^)"]+?)(?:\s+"(?P<title>[^"]*)")?\s*\)'

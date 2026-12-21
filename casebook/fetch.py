@@ -25,8 +25,8 @@ TOKEN_FILE = Path.home() / ".config" / "courtlistener" / "api-key"
 def courtlistener_token() -> str | None:
     """Environment variable first, then the machine's credential file.
 
-    Matches the convention used by (another tool's credential file) and
-    (another tool's credential file). Never logged, never written to output.
+    The file follows the common ~/.config/<service>/api-key convention.
+    Never logged, never written to output.
     """
     from_env = os.environ.get("COURTLISTENER_TOKEN")
     if from_env and from_env.strip():

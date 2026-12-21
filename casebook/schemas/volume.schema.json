@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Casebook volume manifest",
-  "description": "One printed volume: the title and copyright matter, and the unit manifests that make up its body, in order. Paths are relative to this manifest. A value of exactly 'TODO-POLK' (or one starting 'TODO-POLK') marks metadata the author has yet to supply: draft builds print it, KDP preflight fails on it.",
+  "description": "One printed volume: the title and copyright matter, and the unit manifests that make up its body, in order. Paths are relative to this manifest. A value of exactly 'TODO-METADATA' (or one starting 'TODO-METADATA'; the legacy 'TODO-POLK' is also recognized) marks metadata the author has yet to supply: draft builds print it, KDP preflight fails on it.",
   "type": "object",
   "required": ["id", "title", "volume_label", "edition", "author", "author_title",
                "institution", "version", "parts", "license", "sources_component_suffix"],

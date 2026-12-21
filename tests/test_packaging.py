@@ -167,3 +167,13 @@ def test_a_build_runs_from_an_installed_wheel(wheel, tmp_path):
     assert pdf.exists() and pdf.stat().st_size > 1000
     assert (content / "build" / "part00.audit.json").exists()
     assert (content / "build" / "part00.current.json").exists()
+
+
+def test_project_metadata_for_public_release():
+    import tomllib
+    meta = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]
+    assert meta["readme"] == "README.md"
+    assert meta["license"] == {"text": "MIT"}
+    assert {"name": "Penn Carey Law AI Project"} in meta["authors"]
+    assert meta["urls"]["Homepage"] == "https://pennai.law/projects/casebook-builder/"
+    assert meta["urls"]["Repository"] == "https://github.com/pennai-law/casebook-builder"

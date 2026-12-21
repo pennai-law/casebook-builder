@@ -68,7 +68,7 @@ def render_preview(spec: dict, raw: str) -> str:
                 fences.append((start, _mark(f"::: {block['role']}") + "\n"))
                 fences.append((end, "\n" + _mark(":::")))
                 if block["role"] in ("quote", "claim"):
-                    # Rule 27 (and claims, as a commercial casebook prints them): the
+                    # Rule 27 (and claims, as casebooks print them): the
                     # outermost quotation marks come off.
                     marks = outer_quotation_marks(working[start:end])
                     if marks:

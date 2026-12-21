@@ -1,4 +1,4 @@
-"""Summary of Contents and Contents (a commercial casebook's front matter): generated from the
+"""Summary of Contents and Contents (conventional casebook front matter): generated from the
 compiled book on every build, so the pages can never drift. Parts, sections,
 principal cases and notes heads list with their folios; back matter follows."""
 import json

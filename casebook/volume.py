@@ -78,7 +78,11 @@ from casebook.typst.convert import LOC_CALL_RE, PART_HEADING_RE, markdown_to_typ
 from casebook.verify import Finding, _normalise, _sentences, _vocabulary, verify_pdf
 
 VOLUME_SCHEMA_PATH = Path(__file__).parent / "schemas" / "volume.schema.json"
-TODO_MARK = "TODO-POLK"
+TODO_MARK = "TODO-METADATA"
+# Markers earlier manifests used; still detected so old drafts keep failing
+# KDP preflight until their metadata is supplied.
+LEGACY_TODO_MARKS = ("TODO-POLK",)
+TODO_MARKS = (TODO_MARK, *LEGACY_TODO_MARKS)
 SOURCES_TITLE = "Sources and Reuse"
 STATUTES_TITLE = "Selected Patent Statutes"
 BACK_TITLES = {None: SOURCES_TITLE, "sources": SOURCES_TITLE, "statutes": STATUTES_TITLE,
@@ -113,8 +117,10 @@ def default_volume_out_dir(volume_path: Path, volume_id: str) -> Path:
 
 
 def todo_fields(volume: dict) -> list[str]:
-    """Metadata fields still marked TODO-POLK (or missing, for the ISBN)."""
-    missing = [k for k in METADATA_FIELDS if TODO_MARK in str(volume.get(k, ""))]
+    """Metadata fields still marked TODO-METADATA (or the legacy marker), or
+    missing, for the ISBN."""
+    missing = [k for k in METADATA_FIELDS
+               if any(mark in str(volume.get(k, "")) for mark in TODO_MARKS)]
     if "isbn" not in volume:
         missing.append("isbn")
     return missing
@@ -452,7 +458,7 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
     bookmarks stripped after verification, then the stripped file verified
     again) and runs `kdp_preflight` on it. Preflight findings are reported
     as warnings and written to `preflight.json`; they do not fail the build,
-    so a draft with TODO-POLK metadata still builds, but the preflight
+    so a draft with TODO-METADATA metadata still builds, but the preflight
     itself fails (`casebook preflight` exits 1). `kdp=False` builds the
     student edition, with the draft line and live footnote links.
 
@@ -507,8 +513,8 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
         return data
 
     for name in todo_fields(volume):
-        findings.append(Finding("todo-polk", "warning",
-                                f"volume metadata {name!r} is still {TODO_MARK}; "
+        findings.append(Finding("todo-metadata", "warning",
+                                f"volume metadata {name!r} is still a TODO placeholder; "
                                 "KDP preflight fails until it is supplied"))
 
     parts = [_Part(entry, volume_dir) for entry in volume["parts"]]

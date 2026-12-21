@@ -109,8 +109,8 @@ _DOCKET_DATE_RE = re.compile(rf"\(([^()]*?{_MONTH}\s*\d{{1,2}},\s*(?:1[6-9]|20)\
 
 
 def reporter_cite(citation: str | None) -> str | None:
-    """"(378 F. Supp. 2d 780)" from "378 F.Supp.2d 780 (E.D.Mich. 2005)", a commercial casebook's
-    form for telling same-named cases apart; for an unreported order with no
+    """"(378 F. Supp. 2d 780)" from "378 F.Supp.2d 780 (E.D.Mich. 2005)", the
+    conventional casebook form for telling same-named cases apart; for an unreported order with no
     reporter, its court and full date, "(E.D. Mich. Jan. 26, 2005)". None
     when the citation gives neither."""
     if not citation:
@@ -128,7 +128,7 @@ def reporter_cite(citation: str | None) -> str | None:
 
 def disambiguators(entries: list[dict]) -> dict[int, str]:
     """index -> parenthetical for every entry whose display name another entry
-    shares: its reporter citation, as a commercial casebook prints it ("(797 F.3d 1020)").
+    shares: its reporter citation, as casebooks conventionally print it ("(797 F.3d 1020)").
     An entry with no citation gets none."""
     by_name: dict[str, list[int]] = {}
     for k, e in enumerate(entries):

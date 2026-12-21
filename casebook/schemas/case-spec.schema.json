@@ -73,7 +73,7 @@
       }
     },
     "italicize_case_names": {
-      "description": "Italicize full case names (X v. Y, In re X, Ex parte X, Application of X) in the assembled opinion text, as a commercial casebook sets them. Default true. Id., id., Ibid. and supra are italicized regardless. Headings, fence lines, and claim, statute, subdivision and disposition fences are never touched; block quotes are. Spans already in emphasis are skipped. verify re-derives the same italics, and the assembly audit lists each one under 'italicized'.",
+      "description": "Italicize full case names (X v. Y, In re X, Ex parte X, Application of X) in the assembled opinion text, as casebooks conventionally set them. Default true. Id., id., Ibid. and supra are italicized regardless. Headings, fence lines, and claim, statute, subdivision and disposition fences are never touched; block quotes are. Spans already in emphasis are skipped. verify re-derives the same italics, and the assembly audit lists each one under 'italicized'.",
       "type": "boolean"
     },
     "italicize": {
@@ -329,7 +329,7 @@
       ]
     },
     "insert": {
-      "description": "Non-source text (or a figure) added to the assembled case. Classes other than `figure` are positional: they land where they sit in the block list, and carry `text`. A `figure` insert is anchored instead: it places an image after the paragraph of kept opinion text that contains `after`, wherever the block sits in the list (by convention, right after the keep block holding the anchor). `after` must occur exactly once in the kept text and nowhere else in the assembled case. `src` resolves from the unit manifest's directory, like an apparatus image. `alt` is the screen-reader description and is required; `caption` is the short printed caption -- omit it to print no caption, as a commercial casebook prints patent drawings; `credit`, if present, prints as a small source line beneath; `width` is the figure's width as a fraction of the text width.",
+      "description": "Non-source text (or a figure) added to the assembled case. Classes other than `figure` are positional: they land where they sit in the block list, and carry `text`. A `figure` insert is anchored instead: it places an image after the paragraph of kept opinion text that contains `after`, wherever the block sits in the list (by convention, right after the keep block holding the anchor). `after` must occur exactly once in the kept text and nowhere else in the assembled case. `src` resolves from the unit manifest's directory, like an apparatus image. `alt` is the screen-reader description and is required; `caption` is the short printed caption -- omit it to print no caption, as casebooks conventionally print patent drawings; `credit`, if present, prints as a small source line beneath; `width` is the figure's width as a fraction of the text width.",
       "type": "object",
       "required": [
         "type",

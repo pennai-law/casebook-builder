@@ -9,10 +9,9 @@ excerpts, front matter) lives in a content manifest supplied at run time —
 the engine itself has no course- or institution-specific content baked in.
 
 This repository is MIT-licensed code; content manifests and the casebooks
-built from them live in separate content repositories. For an example of how
-a manifest and workflow are structured, see
-`the content repository's workflow plan` in the
-companion content repository.
+built from them live in separate content repositories. Worked guides to the
+manifests, specs and workflow live in [`docs/`](docs/README.md); start with
+[How a book gets made](docs/how-a-book-gets-made.md).
 
 ## Quickstart
 
@@ -114,7 +113,7 @@ marks came off. The typesetter reads `::: quote` as `#blockquote`; a markdown
 `>` block quote keeps working.
 
 A `claim` span loses its outermost quotation marks the same way, by the same
-rule, because a commercial casebook prints a claim set apart without them. `verify` and
+rule, because casebooks conventionally print a claim set apart without them. `verify` and
 `casebook preview` mirror this, and the audit lists each claim span under
 `claim_quotes_lifted` with whether marks came off. A claim whose marks do not
 pair (a straight opening mark with a curly closing one, or extra straight
@@ -245,8 +244,8 @@ may not begin or end with whitespace. The figure is never bracketed.
 ```
 
 `after`, `src` and `alt` are required; `caption`, `credit` and `width` are
-optional. Leave out `caption` to print the drawing uncaptioned, as a commercial casebook
-does with patent drawings. The schema rejects characters that would break
+optional. Leave out `caption` to print the drawing uncaptioned, as casebooks
+conventionally print patent drawings. The schema rejects characters that would break
 the image line (`]` in alt, `"` in caption or credit, `}` in credit). The
 provenance check re-derives the figure's placement independently, the
 assembly audit records each figure, and the content-loss check expects a

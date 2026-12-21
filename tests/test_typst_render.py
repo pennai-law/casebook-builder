@@ -1,4 +1,4 @@
-"""a commercial casebook-style book template (casebook/typst/book.typ) and the single-part
+"""Conventional casebook template (casebook/typst/book.typ) and the single-part
 Typst renderer (casebook/typst/render.py).
 
 Each test renders a small unit of assembled markdown through
@@ -465,7 +465,7 @@ def test_two_large_figures_in_one_paragraph_land_within_a_page(tmp_path, img_h, 
             assert b1[3] <= b2[1], "figure order on the page"
 
 
-# --- claims, set as a commercial casebook sets them ------------------------------------------------
+# --- claims, set as casebooks set them---------------------------------------------
 
 def _claim_md():
     return "\n".join([
@@ -647,7 +647,7 @@ def test_short_claim_never_breaks_and_preamble_keeps_first_element(tmp_path):
                 page_of(doc, f"step 0 of claim {k} "), k
 
 
-# --- opinion subdivision heads, a commercial casebook style ---------------------------------------
+# --- opinion subdivision heads, casebook style------------------------------------
 
 def _spans(page):
     return [s for b in page.get_text("dict")["blocks"] for l in b.get("lines", [])

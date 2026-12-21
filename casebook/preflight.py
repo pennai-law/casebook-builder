@@ -22,7 +22,8 @@ preflight. Checks, each its own `check` name:
   title page and half-titles); without one, a blank must at least be a
   left-hand page followed by a page with content. A page with nothing in
   its text block but a running head, folio or draft line is an error;
-- todo-polk: no page prints "TODO-POLK" (unsupplied volume metadata);
+- todo-metadata: no page prints "TODO-METADATA" or the legacy "TODO-POLK"
+  (unsupplied volume metadata);
 - apparatus-unplaced: with a page map from a volume with apparatus, every
   table-of-cases entry and index heading or subentry that has locations
   prints at least one page.
@@ -111,6 +112,8 @@ def _body_empty(page) -> bool:
 def kdp_preflight(pdf: Path, page_map: dict | Path | None = None) -> list[Finding]:
     import pymupdf
 
+    from casebook.volume import TODO_MARKS
+
     pdf = Path(pdf)
     page_map = _load_map(pdf, page_map)
     findings: list[Finding] = []
@@ -176,7 +179,8 @@ def kdp_preflight(pdf: Path, page_map: dict | Path | None = None) -> list[Findin
             if thin:
                 add("stroke-weight", f"page {p}: {len(thin)} lines thinner than {MIN_STROKE} pt "
                                      f"(thinnest {min(thin):.2f} pt)")
-            if "TODO-POLK" in page.get_text():
+            text = page.get_text()
+            if any(mark in text for mark in TODO_MARKS):
                 todo_pages.append(p)
             if not _is_blank(page) and _body_empty(page):
                 add("blank-page", f"page {p} has no content but carries a running head, "
@@ -200,6 +204,6 @@ def kdp_preflight(pdf: Path, page_map: dict | Path | None = None) -> list[Findin
                         f"{len(missing)} {title} item(s) print with no page: "
                         + "; ".join(missing[:10]) + (" ..." if len(missing) > 10 else ""))
         if todo_pages:
-            add("todo-polk", f"TODO-POLK printed on page(s) {', '.join(map(str, todo_pages))}: "
+            add("todo-metadata", f"TODO metadata placeholder printed on page(s) {', '.join(map(str, todo_pages))}: "
                              "supply the volume metadata before printing")
     return findings

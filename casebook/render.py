@@ -54,7 +54,7 @@ FENCE_RE = re.compile(r"^:::(statute|claim)\s*(.*)$")
 # --- Page design ------------------------------------------------------------
 #
 # The default design follows the page conventions of a mid-market American
-# law casebook (modelled on a commercial casebook, *a commercial casebook*): all-black ink, a
+# law casebook: all-black ink, a
 # Times-style serif set justified with a first-line indent and no space
 # between paragraphs, sans-serif case captions over a full-width rule,
 # bold-italic section heads, and mirrored running heads with the folio at

@@ -126,11 +126,11 @@ def make_volume(root: Path, *, part0_paragraphs: int = 1, todo: bool = False, co
 
     volume = {
         "id": "vol-test", "title": "Patent Law", "volume_label": "Volume I: Patentability",
-        "edition": "TODO-POLK" if todo else "Test Edition",
+        "edition": "TODO-METADATA" if todo else "Test Edition",
         "author": "Polk Wagner",
-        "author_title": "Professor of Law" if not todo else "TODO-POLK",
+        "author_title": "Professor of Law" if not todo else "TODO-METADATA",
         "institution": "Test Law School", "version": "v1",
-        "isbn": "TODO-POLK" if todo else "000-0-00-000000-0",
+        "isbn": "TODO-METADATA" if todo else "000-0-00-000000-0",
         "license": "../LICENSE.md",
         "sources_component_suffix": "-sources-and-reuse.md",
         "parts": [{"unit": "p0.yaml", "opener": "from-title"}, "p1.yaml"],

@@ -2,8 +2,15 @@
 name = "open-casebook"
 version = "0.1.0"
 description = "Assemble law school casebooks from public-domain judicial opinions"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "R. Polk Wagner"}, {name = "Penn Carey Law AI Project"}]
 requires-python = ">=3.11"
 dependencies = ["requests", "jsonschema", "pyyaml", "reportlab", "pymupdf"]
+
+[project.urls]
+Homepage = "https://pennai.law/projects/casebook-builder/"
+Repository = "https://github.com/pennai-law/casebook-builder"
 
 [project.scripts]
 casebook = "casebook.cli:main"

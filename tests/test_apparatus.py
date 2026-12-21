@@ -108,7 +108,7 @@ def test_court_year_and_disambiguation():
     assert court_year("598 F.3d 1336 (Fed. Cir. 2010) (en banc)") == "(Fed. Cir. 2010)"
     assert court_year("No. 01-CV-1 (E.D. Mich. Jan. 26, 2005)") == "(E.D. Mich. 2005)"
     assert court_year(None) is None
-    # a commercial casebook's form: entries sharing a name carry their reporter citation
+    # The conventional casebook form: entries sharing a name carry their reporter citation
     entries = [{"name": "X v. Y", "citation": "1 F.3d 1 (Fed. Cir. 2001)"},
                {"name": "X v. Y", "citation": "2 F.Supp.2d 2 (D. Del. 2000)"},
                {"name": "P v. Q", "citation": "598 U.S. 594 (2023)"},

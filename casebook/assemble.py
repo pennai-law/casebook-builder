@@ -1323,7 +1323,7 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
                     }
                 )
             elif role == "claim":
-                # a commercial casebook prints a claim set apart without the quotation marks
+                # Casebooks print a claim set apart without the quotation marks
                 # an opinion wraps it in; the same outermost pair comes off.
                 text, removed = lift_quotation(text)
                 audit["claim_quotes_lifted"].append(

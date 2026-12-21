@@ -1,5 +1,5 @@
 """The recto running head names the section in force at the top of the
-page (engine fix pass, 2026-12-20), as the a commercial casebook casebook does: the last
+page (engine fix pass, 2026-12-20), as casebooks conventionally do: the last
 section that began before the page, or a section that begins at the very
 top of it. A section that begins lower down waits for the next recto, so
 "Sources and reuse" no longer stands over a page that is mostly EcoFactor.

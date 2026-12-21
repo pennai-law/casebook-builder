@@ -1,7 +1,7 @@
 """Render assembled casebook markdown to a single-part PDF through Typst.
 
 The markdown goes through `convert.markdown_to_typst`, is wrapped in the
-a commercial casebook-style book template (`book.typ`) and is compiled with
+conventional casebook template (`book.typ`) and is compiled with
 `toolchain.compile_typst` against the content root (`compile_root`). The
 source and template are written in a private temporary root containing
 only the image assets used by this build. The PDF and a debug copy of the

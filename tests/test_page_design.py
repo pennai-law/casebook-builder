@@ -1,5 +1,5 @@
-"""The default page design: casebook conventions (modelled on a commercial casebook, The Law
-of Patents) -- black ink, case captions split from their citations, part
+"""The default page design: the conventional casebook
+layout -- black ink, case captions split from their citations, part
 openers, small-capital judge lines, bold-italic lead-ins, and mirrored
 running heads naming the part (verso) and the current section (recto)."""
 

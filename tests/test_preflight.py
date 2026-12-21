@@ -1,6 +1,6 @@
 """KDP preflight (casebook/preflight.py): each check fires on a PDF broken in
 exactly that way, a clean synthetic PDF passes, and the KDP volume build
-passes apart from TODO-POLK metadata."""
+passes apart from TODO-METADATA metadata."""
 from pathlib import Path
 
 import pymupdf
@@ -91,6 +91,11 @@ def _blank(doc):
 
 
 def _todo(doc):
+    doc[0].insert_text((80, 300), "Edition: TODO-METADATA", fontfile=str(FONT),
+                       fontname="bask", fontsize=10)
+
+
+def _legacy_todo(doc):
     doc[0].insert_text((80, 300), "Edition: TODO-POLK", fontfile=str(FONT),
                        fontname="bask", fontsize=10)
 
@@ -105,7 +110,8 @@ def _todo(doc):
     (_parity, "folio-parity"),
     (_low_dpi, "image-resolution"),
     (_blank, "blank-page"),
-    (_todo, "todo-polk"),
+    (_todo, "todo-metadata"),
+    (_legacy_todo, "todo-metadata"),
 ])
 def test_preflight_flags(tmp_path, edit, check):
     findings = kdp_preflight(_clean(tmp_path / "bad.pdf", edit=edit), page_map={"openers": []})
@@ -145,9 +151,20 @@ def test_preflight_passes_on_kdp_volume(kdp_volume):
     assert _checks(findings) <= {"page-count"}, findings
 
 
-def test_todo_polk_blocks_kdp_preflight(tmp_path):
+def test_todo_metadata_blocks_kdp_preflight(tmp_path):
     code, findings, pdf = build_volume(make_volume(tmp_path, todo=True), tmp_path / "out", kdp=True)
-    assert code == 0  # a draft with TODO-POLK metadata still builds
+    assert code == 0  # a draft with TODO-METADATA metadata still builds
     pre = kdp_preflight(pdf)
-    assert "todo-polk" in _checks(pre)
-    assert any(f.check == "todo-polk" for f in findings)
+    assert "todo-metadata" in _checks(pre)
+    assert any(f.check == "todo-metadata" for f in findings)
+
+
+def test_todo_marker_neutral():
+    from casebook import volume
+    assert volume.TODO_MARK == "TODO-METADATA"
+    assert "TODO-POLK" in volume.LEGACY_TODO_MARKS
+    base = {"title": "T", "volume_label": "V", "edition": "E", "author": "A",
+            "author_title": "AT", "institution": "I", "version": "v1", "isbn": "0"}
+    assert volume.todo_fields(base) == []
+    assert volume.todo_fields({**base, "edition": "TODO-METADATA"}) == ["edition"]
+    assert volume.todo_fields({**base, "edition": "TODO-POLK"}) == ["edition"]

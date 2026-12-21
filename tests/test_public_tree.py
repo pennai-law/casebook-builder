@@ -1,0 +1,28 @@
+"""The public tree carries no private paths, personal tool names, or
+references to a particular commercial casebook as a layout model."""
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+THIS_FILE = "tests/test_public_tree.py"
+
+
+def _git_grep(*args: str) -> list[str]:
+    proc = subprocess.run(
+        ["git", "grep", "-n", "-I", *args, "--", ".", f":!{THIS_FILE}"],
+        cwd=REPO_ROOT, capture_output=True, text=True,
+    )
+    if proc.returncode not in (0, 1):  # 1 = no match
+        pytest.skip(f"git grep unavailable: {proc.stderr.strip()}")
+    return [line for line in proc.stdout.splitlines() if line]
+
+
+def test_no_private_strings():
+    if not (REPO_ROOT / ".git").exists():
+        pytest.skip("not a git checkout")
+    hits = _git_grep("-E", r"Box-Box|/Users/|another-tool|\.granola")
+    hits += _git_grep("-w", "-e", "a commercial casebook")
+    assert hits == [], "private strings in tracked files:\n" + "\n".join(hits)
