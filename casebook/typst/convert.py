@@ -624,8 +624,12 @@ _MARK_PREFIX = "#cb-mark("
 class _Converter:
     def __init__(self, markdown: str, base_dir: Path, root: Path | None,
                  marks: dict[int, str] | None = None, locs: list[str] | None = None,
-                 omission_mark: str | None = None, court_line: bool = False):
+                 omission_mark: str | None = None, court_line: bool = False,
+                 case_urls: dict[int, str] | None = None):
         self.lines = markdown.splitlines()
+        # line index of a case caption -> the opinion's source URL (the
+        # digital edition links the case name to it)
+        self.case_urls = dict(case_urls or {})
         # A paragraph that is exactly the omission mark is set as #ellipsis.
         self.omission_mark = omission_mark if omission_mark is not None else resolve().omission_mark
         self.court_line = court_line
@@ -981,6 +985,8 @@ class _Converter:
                 if case:
                     court = court_for_citation(case.group("cite")) if self.court_line else None
                     court_arg = f", court: {tstr(court)}" if court else ""
+                    if i in self.case_urls:
+                        court_arg += f", url: {tstr(self.case_urls[i])}"
                     out.append(f"#case-caption([{self._inline(case.group('name').strip(), i)}], "
                                f"[{self._inline(case.group('cite').strip(), i)}]{court_arg})")
                     case_scope = True
@@ -1121,16 +1127,19 @@ class _Converter:
 
 def convert(markdown: str, base_dir: Path, root: Path | None = None,
             marks: dict[int, str] | None = None, locs: list[str] | None = None,
-            omission_mark: str | None = None, court_line: bool = False) -> Conversion:
+            omission_mark: str | None = None, court_line: bool = False,
+            case_urls: dict[int, str] | None = None) -> Conversion:
     """Like markdown_to_typst, also returning the lines that fell through
     to a plain paragraph although they look like structure."""
-    return _Converter(markdown, base_dir, root, marks, locs, omission_mark, court_line).convert()
+    return _Converter(markdown, base_dir, root, marks, locs, omission_mark, court_line,
+                      case_urls).convert()
 
 
 def markdown_to_typst(markdown: str, base_dir: Path, root: Path | None = None,
                       marks: dict[int, str] | None = None,
                       locs: list[str] | None = None,
-                      omission_mark: str | None = None, court_line: bool = False) -> str:
+                      omission_mark: str | None = None, court_line: bool = False,
+                      case_urls: dict[int, str] | None = None) -> str:
     """Typst markup for assembled casebook markdown.
 
     `base_dir` resolves figure paths, as in render.build_story. Figure paths
@@ -1154,5 +1163,10 @@ def markdown_to_typst(markdown: str, base_dir: Path, root: Path | None = None,
     a paragraph that is exactly the mark is set as `#ellipsis(mark)`.
     `court_line` (option case_heading.court_line) passes each case
     caption the court its citation names (`court_for_citation`), if any.
+
+    `case_urls` (markdown line index of a `## Name, cite` caption -> URL)
+    passes that caption `url:`; the template links the case name to it
+    only when the build turns links on (the digital edition).
     """
-    return convert(markdown, base_dir, root, marks, locs, omission_mark, court_line).typst
+    return convert(markdown, base_dir, root, marks, locs, omission_mark, court_line,
+                   case_urls).typst

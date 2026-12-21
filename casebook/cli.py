@@ -150,10 +150,15 @@ def _run_build_volume(args: list[str]) -> int:
     parser.add_argument("volume", type=Path, help="path to the volume manifest (YAML)")
     parser.add_argument("--out", type=Path, default=None,
                         help="output directory (default: <manifest dir>/build/<volume id>)")
-    parser.add_argument("--kdp", action="store_true",
-                        help="KDP print interior: no draft line; links, metadata and "
-                             "bookmarks stripped and the stripped file reverified; "
-                             "KDP preflight run")
+    edition = parser.add_mutually_exclusive_group()
+    edition.add_argument("--kdp", action="store_true",
+                         help="KDP print interior: no draft line; links, metadata and "
+                              "bookmarks stripped and the stripped file reverified; "
+                              "KDP preflight run")
+    edition.add_argument("--digital", action="store_true",
+                         help="digital edition: the print interior's pages and text with "
+                              "live links, a PDF outline and document metadata; fails "
+                              "unless every page's text matches the print interior")
     _add_preset_flag(parser)
     opts = parser.parse_args(args)
     run_id = uuid.uuid4().hex
@@ -162,7 +167,7 @@ def _run_build_volume(args: list[str]) -> int:
         timing_log = out_dir / "timings.jsonl"
         exit_code, findings, pdf_path = build_volume(opts.volume, out_dir, kdp=opts.kdp,
                                                      timing_log=timing_log, run_id=run_id,
-                                                     preset=opts.preset)
+                                                     preset=opts.preset, digital=opts.digital)
     except INPUT_ERRORS as exc:
         print(f"build-volume failed: {exc}")
         return 1
@@ -177,6 +182,14 @@ def _run_build_volume(args: list[str]) -> int:
             import json
             passed = json.loads(preflight.read_text())["passed"]
             print(f"KDP preflight: {'passed' if passed else 'FAILED (see preflight.json)'}")
+        if opts.digital:
+            import json
+            run = json.loads((pdf_path.parent / "run.json").read_text())
+            eq, links = run.get("print_equivalence", {}), run.get("links", {})
+            print(f"print equivalence: {eq.get('digital_pages')} pages, text identical to the "
+                  f"print interior on every page: {eq.get('identical')}")
+            print(f"links: {links.get('internal_links')} internal, URI by host "
+                  f"{links.get('uri_links')}, outline entries {links.get('outline_entries')}")
     else:
         print("build-volume failed verification (see errors and the last-attempt manifest)")
     _print_timing_summary(timing_log, run_id)
