@@ -1,0 +1,95 @@
+"""The engine credit line at the foot of the copyright page: printed by
+default with a small icon, off with `credit: false`, and customizable."""
+import json
+
+import pymupdf
+import pytest
+import yaml
+
+from _volume_fixture import make_volume
+from casebook.volume import (CREDIT_ICON, DEFAULT_CREDIT_TEXT, DEFAULT_CREDIT_URL,
+                             VolumeError, build_volume, load_volume)
+
+COPYRIGHT = 3  # page iv, the verso after the title page
+
+
+def _build(root, credit="absent", kdp=False):
+    manifest = make_volume(root, part0_paragraphs=1)
+    if credit != "absent":
+        data = yaml.safe_load(manifest.read_text())
+        data["credit"] = credit
+        manifest.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
+    code, findings, pdf = build_volume(manifest, root / "out", kdp=kdp)
+    assert code == 0, [f.message for f in findings if f.severity == "error"]
+    return pdf
+
+
+def _copyright(pdf):
+    with pymupdf.open(pdf) as doc:
+        page = doc[COPYRIGHT]
+        return (" ".join(page.get_text().split()), page.get_links(),
+                len(page.get_drawings()))
+
+
+def test_credit_defaults():
+    assert DEFAULT_CREDIT_TEXT == "Created by the Penn Carey Law AI Project Casebook Builder"
+    assert DEFAULT_CREDIT_URL == "https://pennai.law/projects/casebook-builder/"
+    assert CREDIT_ICON.name == "casebook-builder-icon-mono.svg" and CREDIT_ICON.exists()
+
+
+def test_credit_schema(tmp_path):
+    manifest = make_volume(tmp_path, part0_paragraphs=1)
+    data = yaml.safe_load(manifest.read_text())
+    for good in (False, {}, {"text": "Made here", "icon": False,
+                             "url": "https://example.org/"}):
+        manifest.write_text(yaml.safe_dump({**data, "credit": good}))
+        load_volume(manifest)
+    for bad in (True, {"text": ""}, {"colour": "red"}, "yes"):
+        manifest.write_text(yaml.safe_dump({**data, "credit": bad}))
+        with pytest.raises(VolumeError):
+            load_volume(manifest)
+
+
+@pytest.mark.requires_typst
+def test_default_credit_printed(tmp_path):
+    with_credit = _build(tmp_path / "on")
+    without = _build(tmp_path / "off", credit=False)
+    text, links, drawings = _copyright(with_credit)
+    assert DEFAULT_CREDIT_TEXT in text
+    # the credit sits at the foot: last thing on the page
+    assert text.rstrip().endswith(DEFAULT_CREDIT_TEXT)
+    # the digital edition links it
+    assert any(link.get("uri") == DEFAULT_CREDIT_URL for link in links)
+    # the icon is drawn (vector paths) beside it
+    assert drawings > _copyright(without)[2]
+    # front matter pagination is unchanged: same body start, same page count
+    on_map = json.loads((with_credit.parent / "page-map.json").read_text())
+    off_map = json.loads((without.parent / "page-map.json").read_text())
+    assert on_map["body_start"] == off_map["body_start"]
+    with pymupdf.open(with_credit) as a, pymupdf.open(without) as b:
+        assert a.page_count == b.page_count
+
+
+@pytest.mark.requires_typst
+def test_credit_false_omits(tmp_path):
+    text, links, _ = _copyright(_build(tmp_path, credit=False))
+    assert "Casebook Builder" not in text
+    assert not any(link.get("uri") == DEFAULT_CREDIT_URL for link in links)
+
+
+@pytest.mark.requires_typst
+def test_credit_custom_text(tmp_path):
+    pdf = _build(tmp_path / "custom", credit={"text": "Set with the Casebook Builder engine",
+                                              "icon": False})
+    text, _, drawings = _copyright(pdf)
+    assert "Set with the Casebook Builder engine" in text
+    assert DEFAULT_CREDIT_TEXT not in text
+    assert drawings == _copyright(_build(tmp_path / "off", credit=False))[2]
+    assert "casebook-builder-icon" not in (pdf.parent / "vol-test.typ").read_text()
+
+
+@pytest.mark.requires_typst
+def test_kdp_build_prints_credit_without_link(tmp_path):
+    text, links, _ = _copyright(_build(tmp_path, kdp=True))
+    assert DEFAULT_CREDIT_TEXT in text
+    assert links == []

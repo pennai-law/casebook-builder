@@ -100,6 +100,8 @@ def test_wheel_contains_the_schemas_and_the_fonts_and_their_licence(wheel):
     assert "casebook/schemas/case-spec.schema.json" in names
     assert "casebook/schemas/unit.schema.json" in names
     assert "casebook/typst/book.typ" in names
+    # the copyright-page credit icon
+    assert "casebook/assets/casebook-builder-icon-mono.svg" in names
     for face in ("regular", "bold", "italic", "bolditalic"):
         for ext in ("afm", "pfb"):
             assert f"casebook/fonts/texgyretermes-{face}.{ext}" in names

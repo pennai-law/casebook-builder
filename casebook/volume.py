@@ -74,11 +74,14 @@ from casebook.build import (
 )
 from casebook.figures import IMAGE_RE, figure_caption, parse_image_attrs
 from casebook.timing import stage as _stage
+from casebook.typst.render import CREDIT_ICON  # noqa: F401  (re-exported)
 from casebook.typst.convert import LOC_CALL_RE, PART_HEADING_RE, markdown_to_typst, tstr
 from casebook.verify import Finding, _normalise, _sentences, _vocabulary, verify_pdf
 
 VOLUME_SCHEMA_PATH = Path(__file__).parent / "schemas" / "volume.schema.json"
 TODO_MARK = "TODO-METADATA"
+DEFAULT_CREDIT_TEXT = "Created by the Penn Carey Law AI Project Casebook Builder"
+DEFAULT_CREDIT_URL = "https://pennai.law/projects/casebook-builder/"
 # Markers earlier manifests used; still detected so old drafts keep failing
 # KDP preflight until their metadata is supplied.
 LEGACY_TODO_MARKS = ("TODO-POLK",)
@@ -124,6 +127,18 @@ def todo_fields(volume: dict) -> list[str]:
     if "isbn" not in volume:
         missing.append("isbn")
     return missing
+
+
+def _builder_credit(volume: dict, kdp: bool) -> tuple[str, bool, str | None] | None:
+    """(text, icon, url) for the engine credit line, or None when the
+    manifest turns it off with `credit: false`. The print (KDP) interior
+    carries no link."""
+    credit = volume.get("credit", {})
+    if credit is False:
+        return None
+    url = credit.get("url", DEFAULT_CREDIT_URL)
+    return (credit.get("text", DEFAULT_CREDIT_TEXT), credit.get("icon", True),
+            None if kdp else url)
 
 
 def _roman(n: int) -> str:
@@ -219,7 +234,8 @@ def _plain(markdown: str) -> str:
 
 
 def _front_matter(volume: dict, license_md: str, license_dir: Path, credits: list[str],
-                  root: Path, colophon: tuple[str, Path] | None = None) -> tuple[str, list[str]]:
+                  root: Path, colophon: tuple[str, Path] | None = None,
+                  kdp: bool = False) -> tuple[str, list[str]]:
     """Typst for the front matter, and the texts it must print, in order."""
     lines = license_md.strip().split("\n")
     license_head = lines[0][2:].strip() if lines and lines[0].startswith("# ") else None
@@ -240,12 +256,19 @@ def _front_matter(volume: dict, license_md: str, license_dir: Path, credits: lis
         # its own line under the ISBN, as a copyright page sets the imprint
         copyright_parts.append(f"#text({tstr(volume['imprint'])})")
         expected.append(volume["imprint"])
+    builder = _builder_credit(volume, kdp)
     if credits:
         credit_md = "\n".join(f"- {c}" for c in credits)
         copyright_parts.append("#copyright-head[Figure credits]")
         copyright_parts.append("#[#set text(size: 8pt)\n"
                                + markdown_to_typst(credit_md, license_dir, root=root) + "]")
         expected += ["Figure credits", *credits]
+    if builder is not None:
+        text, icon, url = builder
+        copyright_parts.append(
+            f"#builder-credit({tstr(text)}, icon: {'true' if icon else 'false'}, "
+            f"url: {tstr(url) if url else 'none'})")
+        expected.append(text)
     colophon_src = ""
     if colophon:
         c_md, c_dir = colophon
@@ -644,7 +667,7 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
             if volume.get("colophon"):
                 colophon = (colophon_md, (volume_dir / volume["colophon"]).resolve().parent)
             front, front_expected = _front_matter(volume, license_md, license_dir, credits, root,
-                                                  colophon)
+                                                  colophon, kdp=kdp)
             draft = ("none" if kdp else
                      tstr(f"Draft \u00b7 {volume['title']}, {volume['volume_label']} \u00b7 {volume['version']}"))
             if apparatus is not None:

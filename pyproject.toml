@@ -23,7 +23,7 @@ packages = ["casebook", "casebook.typst"]
 # never notice, because they run from the repo tree where both are present
 # on disk -- tests/test_packaging.py builds a real wheel to close that.
 [tool.setuptools.package-data]
-casebook = ["schemas/*.json", "fonts/*"]
+casebook = ["schemas/*.json", "fonts/*", "assets/*"]
 "casebook.typst" = ["book.typ"]
 
 [build-system]

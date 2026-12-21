@@ -634,6 +634,19 @@
   })
 }
 
+// The engine credit, last on the copyright page and so at its foot: one
+// point smaller than the page's body, with the icon (0.22 in) inline before
+// the text when `icon` is true, the whole line a link when `url` is given.
+#let builder-credit(body, icon: true, url: none) = block(above: 12pt, {
+  set text(size: 7.5pt)
+  let line = if icon {
+    box(baseline: 30%, image("casebook-builder-icon-mono.svg", height: 0.22in))
+    h(4pt)
+    body
+  } else { body }
+  if url != none { link(url, line) } else { line }
+})
+
 #let copyright-head(body) = block(above: 10pt, below: 4pt, sticky: true,
                                   text(weight: "bold", body))
 

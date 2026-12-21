@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- PLACEHOLDER icon: a plain open-book outline, to be replaced by the final mark. -->
+  <path d="M32 16 C24 11 14 10 6 12 L6 52 C14 50 24 51 32 56 Z" fill="none" stroke="#000" stroke-width="3.5" stroke-linejoin="round"/>
+  <path d="M32 16 C40 11 50 10 58 12 L58 52 C50 50 40 51 32 56 Z" fill="none" stroke="#000" stroke-width="3.5" stroke-linejoin="round"/>
+</svg>

@@ -19,6 +19,9 @@ from casebook.typst.convert import PART_HEADING_RE, markdown_to_typst, tstr
 from casebook.typst.toolchain import compile_typst, eval_typst
 
 BOOK_TEMPLATE = Path(__file__).resolve().parent / "book.typ"
+# The engine credit icon (copyright page); copied beside the template so
+# book.typ can place it by its bare name.
+CREDIT_ICON = Path(__file__).resolve().parent.parent / "assets" / "casebook-builder-icon-mono.svg"
 
 
 BUILD_DIR = ".typst-build"
@@ -107,6 +110,7 @@ def compile_private(source_text: str, out_path: Path, root: Path, figures: list[
             target.write_bytes(asset_bytes[figure] if asset_bytes is not None
                                else figure.read_bytes())
         shutil.copyfile(BOOK_TEMPLATE, build / BOOK_TEMPLATE.name)
+        shutil.copyfile(CREDIT_ICON, build / CREDIT_ICON.name)
         source = build / f"{out_path.stem}.typ"
         source.write_text(source_text, encoding="utf-8")
         typst_warnings = compile_typst(source, out_path, private_root)
