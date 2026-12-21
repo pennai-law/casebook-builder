@@ -83,7 +83,12 @@ from casebook.verify import Finding, _normalise, _sentences, _vocabulary, verify
 VOLUME_SCHEMA_PATH = Path(__file__).parent / "schemas" / "volume.schema.json"
 TODO_MARK = "TODO-METADATA"
 DEFAULT_CREDIT_TEXT = "Created by the Penn Carey Law AI Project Casebook Builder"
-DEFAULT_CREDIT_URL = "https://pennai.law/projects/casebook-builder/"
+DEFAULT_CREDIT_URL = "https://pennai.law/casebook"
+
+
+def credit_url_display(url: str) -> str:
+    """The printed form of a credit URL: no scheme, no trailing slash."""
+    return re.sub(r"^https?://", "", url).rstrip("/")
 # Markers earlier manifests used; still detected so old drafts keep failing
 # KDP preflight until their metadata is supplied.
 LEGACY_TODO_MARKS = ("TODO-POLK",)
@@ -135,16 +140,19 @@ def todo_fields(volume: dict) -> list[str]:
     return missing
 
 
-def _builder_credit(volume: dict, kdp: bool) -> tuple[str, bool, str | None] | None:
-    """(text, icon, url) for the engine credit line, or None when the
-    manifest turns it off with `credit: false`. The print (KDP) interior
-    carries no link."""
+def _builder_credit(volume: dict, kdp: bool) -> tuple[str, bool, str | None, str | None] | None:
+    """(text, icon, link, shown) for the engine credit line, or None when
+    the manifest turns it off with `credit: false`. `shown` is the URL as
+    printed after the text (None with `show_url: false`); every edition
+    prints it. `link` makes the line a live link; the print (KDP)
+    interior carries none."""
     credit = volume.get("credit", {})
     if credit is False:
         return None
     url = credit.get("url", DEFAULT_CREDIT_URL)
+    shown = credit_url_display(url) if credit.get("show_url", True) else None
     return (credit.get("text", DEFAULT_CREDIT_TEXT), credit.get("icon", True),
-            None if kdp else url)
+            None if kdp else url, shown)
 
 
 def _roman(n: int) -> str:
@@ -271,11 +279,11 @@ def _front_matter(volume: dict, license_md: str, license_dir: Path, credits: lis
                                + markdown_to_typst(credit_md, license_dir, root=root) + "]")
         expected += ["Figure credits", *credits]
     if builder is not None:
-        text, icon, url = builder
+        text, icon, url, shown = builder
         copyright_parts.append(
             f"#builder-credit({tstr(text)}, icon: {'true' if icon else 'false'}, "
-            f"url: {tstr(url) if url else 'none'})")
-        expected.append(text)
+            f"url: {tstr(url) if url else 'none'}, shown: {tstr(shown) if shown else 'none'})")
+        expected.append(f"{text} \u00b7 {shown}" if shown else text)
     colophon_src = ""
     if colophon:
         c_md, c_dir = colophon

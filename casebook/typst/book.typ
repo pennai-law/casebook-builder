@@ -663,14 +663,18 @@
 
 // The engine credit, last on the copyright page and so at its foot: one
 // point smaller than the page's body, with the icon (0.22 in) inline before
-// the text when `icon` is true, the whole line a link when `url` is given.
-#let builder-credit(body, icon: true, url: none) = block(above: 12pt, {
+// the text when `icon` is true, then " · " and the URL as printed (`shown`),
+// the whole line a link when `url` is given. If the line is too long, the
+// URL wraps as a unit to a short second line rather than breaking.
+#let builder-credit(body, icon: true, url: none, shown: none) = block(above: 12pt, {
   set text(size: 7.5pt)
+  set par(justify: false)
+  let words = if shown != none { [#body#box[~·~#shown]] } else { body }
   let line = if icon {
     box(baseline: 30%, image("casebook-builder-icon-mono.svg", height: 0.22in))
     h(4pt)
-    body
-  } else { body }
+    words
+  } else { words }
   if url != none { link(url, line) } else { line }
 })
 

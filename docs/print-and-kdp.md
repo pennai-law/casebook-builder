@@ -6,11 +6,13 @@ The patent volumes print through Amazon KDP as 7 × 10 in paperbacks: black and 
 
 `units/volume-N.yaml` holds the title matter: title, volume label, edition, author, ISBN, imprint, copyright and license text, and the ordered list of part manifests. Leave the ISBN as `TODO-METADATA` until KDP assigns one. The preflight refuses to pass a PDF that still prints the marker.
 
-Every book prints a credit line at the foot of the copyright page: "Created by the Penn Carey Law AI Project Casebook Builder," with the Casebook Builder icon. Change or remove it with the `credit` key:
+Every book prints a credit line at the foot of the copyright page, with the Casebook Builder icon: "Created by the Penn Carey Law AI Project Casebook Builder · pennai.law/casebook." The URL prints in every edition; in the digital edition the line is also a link. Change or remove it with the `credit` key:
 
 ```yaml
 credit: false                     # no credit line
 credit: {text: "Built with Casebook Builder", icon: false}
+credit: {show_url: false}         # the text without the URL
+credit: {url: "https://example.org/books/"}   # links there and prints example.org/books
 ```
 
 ## Interior

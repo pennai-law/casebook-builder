@@ -33,18 +33,18 @@ def _copyright(pdf):
 
 def test_credit_defaults():
     assert DEFAULT_CREDIT_TEXT == "Created by the Penn Carey Law AI Project Casebook Builder"
-    assert DEFAULT_CREDIT_URL == "https://pennai.law/projects/casebook-builder/"
+    assert DEFAULT_CREDIT_URL == "https://pennai.law/casebook"
     assert CREDIT_ICON.name == "casebook-builder-icon-mono.svg" and CREDIT_ICON.exists()
 
 
 def test_credit_schema(tmp_path):
     manifest = make_volume(tmp_path, part0_paragraphs=1)
     data = yaml.safe_load(manifest.read_text())
-    for good in (False, {}, {"text": "Made here", "icon": False,
+    for good in (False, {}, {"text": "Made here", "icon": False, "show_url": False,
                              "url": "https://example.org/"}):
         manifest.write_text(yaml.safe_dump({**data, "credit": good}))
         load_volume(manifest)
-    for bad in (True, {"text": ""}, {"colour": "red"}, "yes"):
+    for bad in (True, {"text": ""}, {"colour": "red"}, "yes", {"show_url": "no"}):
         manifest.write_text(yaml.safe_dump({**data, "credit": bad}))
         with pytest.raises(VolumeError):
             load_volume(manifest)
@@ -55,9 +55,9 @@ def test_default_credit_printed(tmp_path):
     with_credit = _build(tmp_path / "on")
     without = _build(tmp_path / "off", credit=False)
     text, links, drawings = _copyright(with_credit)
-    assert DEFAULT_CREDIT_TEXT in text
+    assert DEFAULT_CREDIT_TEXT + " \u00b7 pennai.law/casebook" in text
     # the credit sits at the foot: last thing on the page
-    assert text.rstrip().endswith(DEFAULT_CREDIT_TEXT)
+    assert text.rstrip().endswith("pennai.law/casebook")
     # the digital edition links it
     assert any(link.get("uri") == DEFAULT_CREDIT_URL for link in links)
     # the icon is drawn (vector paths) beside it
@@ -91,5 +91,21 @@ def test_credit_custom_text(tmp_path):
 @pytest.mark.requires_typst
 def test_kdp_build_prints_credit_without_link(tmp_path):
     text, links, _ = _copyright(_build(tmp_path, kdp=True))
-    assert DEFAULT_CREDIT_TEXT in text
+    assert DEFAULT_CREDIT_TEXT + " \u00b7 pennai.law/casebook" in text
     assert links == []
+
+
+@pytest.mark.requires_typst
+def test_show_url_false_omits_the_url(tmp_path):
+    text, links, _ = _copyright(_build(tmp_path, credit={"show_url": False}))
+    assert text.rstrip().endswith(DEFAULT_CREDIT_TEXT)
+    assert "pennai.law" not in text
+    assert any(link.get("uri") == DEFAULT_CREDIT_URL for link in links)
+
+
+@pytest.mark.requires_typst
+def test_custom_url_is_displayed_and_linked(tmp_path):
+    text, links, _ = _copyright(_build(tmp_path, credit={"url": "https://example.org/books/"}))
+    assert DEFAULT_CREDIT_TEXT + " \u00b7 example.org/books" in text
+    assert "pennai.law" not in text
+    assert any(link.get("uri") == "https://example.org/books/" for link in links)

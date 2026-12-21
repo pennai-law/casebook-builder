@@ -178,5 +178,5 @@ def test_project_metadata_for_public_release():
     assert meta["readme"] == "README.md"
     assert meta["license"] == {"text": "MIT"}
     assert {"name": "Penn Carey Law AI Project"} in meta["authors"]
-    assert meta["urls"]["Homepage"] == "https://pennai.law/projects/casebook-builder/"
+    assert meta["urls"]["Homepage"] == "https://pennai.law/casebook"
     assert meta["urls"]["Repository"] == "https://github.com/pennai-law/casebook-builder"

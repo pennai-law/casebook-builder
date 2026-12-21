@@ -20,7 +20,7 @@
     "imprint": {"type": "string", "minLength": 1,
                 "description": "Optional imprint line (e.g. 'Independently published'), printed on the copyright page under the ISBN."},
     "credit": {
-      "description": "The engine credit line printed at the foot of the copyright page. Omit it for the default (text 'Created by the Penn Carey Law AI Project Casebook Builder', icon true, url https://pennai.law/projects/casebook-builder/); false leaves it out. The url is a live link in the digital edition only.",
+      "description": "The engine credit line printed at the foot of the copyright page. Omit it for the default (text 'Created by the Penn Carey Law AI Project Casebook Builder', icon true, url https://pennai.law/casebook, show_url true); false leaves it out. With show_url the line ends ' \u00b7 ' and the url without its scheme (pennai.law/casebook), in every edition; the url is a live link in the digital edition only.",
       "oneOf": [
         {"const": false},
         {
@@ -29,6 +29,7 @@
           "properties": {
             "text": {"type": "string", "minLength": 1},
             "icon": {"type": "boolean"},
+            "show_url": {"type": "boolean"},
             "url": {"type": "string", "format": "uri", "pattern": "^https?://"}
           }
         }

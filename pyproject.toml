@@ -9,7 +9,7 @@ requires-python = ">=3.11"
 dependencies = ["requests", "jsonschema", "pyyaml", "reportlab", "pymupdf"]
 
 [project.urls]
-Homepage = "https://pennai.law/projects/casebook-builder/"
+Homepage = "https://pennai.law/casebook"
 Repository = "https://github.com/pennai-law/casebook-builder"
 
 [project.scripts]
