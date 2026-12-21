@@ -1,10 +1,43 @@
-# Printing with Kindle Direct Publishing
+# From finished book to Amazon: the KDP pipeline
 
-The patent volumes print through Amazon KDP as 7 × 10 in paperbacks: black and white, white paper, matte cover, no bleed. Other print-on-demand services work the same way. Only the cover arithmetic and the upload screens differ.
+*Patent Law & Policy* is printed and sold through Amazon Kindle Direct Publishing (KDP) as print-on-demand paperbacks. Nothing is printed until someone orders a copy, so a book can stay inexpensive and be corrected between terms. This page walks through the pipeline as the patent volumes went through it. Other print-on-demand services work much the same way; only the upload screens and the cover arithmetic differ.
 
-## The volume manifest
+## The pipeline at a glance
 
-`units/volume-N.yaml` holds the title matter: title, volume label, edition, author, ISBN, imprint, copyright and license text, and the ordered list of part manifests. Leave the ISBN as `TODO-METADATA` until KDP assigns one. The preflight refuses to pass a PDF that still prints the marker.
+| Step | Who | What happens |
+|---|---|---|
+| 1. Lock the content | Author | The text is final and recorded in a content lock. |
+| 2. Create the paperback in KDP | Author | Title, author, description and categories; KDP assigns a free ISBN. |
+| 3. Build the print interior | Engine | `build-volume --kdp` with the ISBN in the manifest; the print preflight runs. |
+| 4. Make the cover | Engine (or a designer) | `casebook cover` builds one PDF wrap sized to the page count, with room for KDP's barcode, and checks it. |
+| 5. Upload and preview | Author | Interior and cover go to KDP; the Print Previewer checks them. |
+| 6. Order a proof | Author | A printed copy arrives in about a week. |
+| 7. Correct and publish | Author + engine | Fix what the proof shows, rebuild, re-upload, set the price, publish. |
+| 8. Update between terms | Author + engine | Re-upload new files to the same title; the ISBN and listing stay. |
+
+## 1. Lock the content
+
+Print only from a locked, verified build ([how-a-book-gets-made.md](how-a-book-gets-made.md), step 6). The lock records the hash of every input, so the printed book can always be traced back to the reviewed text. If the proof shows a mistake, the fix goes through a documented lock revision, not a quiet edit to the PDF.
+
+## 2. Create the paperback in KDP
+
+Sign in to KDP with an Amazon account and create a paperback. The first page asks for title, subtitle, series, edition, author, a description, categories and keywords. For a multi-volume casebook, set a series so Amazon links the volumes.
+
+On the content page, take KDP's **free ISBN**; the imprint becomes "Independently published." Save the draft. You need the ISBN before the final interior build, because it prints on the copyright page.
+
+## 3. Build the print interior
+
+Put the ISBN and imprint in the volume manifest (`units/volume-N.yaml`), then:
+
+```bash
+casebook build-volume units/volume-1.yaml --kdp --out units/build/kdp/volume-1
+```
+
+The `--kdp` build drops the draft line, strips links and bookmarks, reverifies the stripped file and runs the print preflight: fonts embedded, page size, folio parity and no leftover `TODO-METADATA` markers. Run `casebook preflight <pdf>` to repeat the check by itself.
+
+Note the page count. **KDP pads an odd-length interior with a blank last page**, so a 433-page PDF prints as 434. Size the cover for the padded count.
+
+In KDP, choose print options that match the build: black-and-white interior, white paper, the manifest's trim size (the patent books are 7 × 10 in), no bleed, and the cover finish you prefer (the patent books use matte).
 
 Every book prints a credit line at the foot of the copyright page, with the Casebook Builder icon: "Created by the Penn Carey Law AI Project Casebook Builder · pennai.law/casebook." The URL prints in every edition; in the digital edition the line is also a link. Change or remove it with the `credit` key:
 
@@ -18,27 +51,7 @@ credit: {colophon_mark: false}    # no lockup on the colophon page
 
 A book with a colophon page also carries the large Casebook Builder lockup under the colophon text: the icon with "Created by the Penn Carey Law AI Project / Casebook Builder · pennai.law/casebook", centred. `credit: false` removes it along with the credit line.
 
-## Interior
-
-```bash
-casebook build-volume units/volume-1.yaml --kdp --out units/build/kdp/volume-1
-```
-
-Check the page count. KDP pads an odd-length interior with a blank last page, so a 433-page PDF prints as 434 pages.
-
-## Cover
-
-KDP wants one PDF covering back, spine and front, with 0.125 in bleed on each outer edge.
-
-- Spine width (white paper) = printed pages × 0.002252 in.
-- Full width = 2 × trim width + spine + 2 × 0.125 in. Height = trim height + 2 × 0.125 in.
-- For 434 pages at 7 × 10: spine 0.977 in, sheet 15.227 × 10.25 in.
-- Keep text at least 0.125 in inside the spine edges. Leave the lower right of the back cover clear for KDP's barcode.
-- Put the Casebook Builder mark on the back cover, lower left (clear of the barcode), with the two-line credit "Created by the Penn Carey Law AI Project / Casebook Builder", and the icon alone at the foot of the spine. The icon files are in `docs/assets/`; use the mono or a light recolour on dark covers.
-
-Rebuild the cover whenever the page count changes.
-
-## Make the cover
+## 4. Make the cover
 
 `casebook cover` builds the whole wrap (back, spine and front on one page) from the volume manifest's `cover:` block and checks it before writing it.
 
@@ -64,10 +77,33 @@ It checks one page, the exact sheet size, embedded fonts, the 7 pt minimum, live
 
 Back-cover text that will not fit above the barcode reserve stops the build with a message; shorten `back_text` or `author_bio`. See [manifests-and-specs.md](manifests-and-specs.md) for the `cover:` block.
 
-## Upload and proof
+### The arithmetic, if you make the cover yourself
 
-1. Create the paperback in KDP and take the free ISBN. Put it in the manifest and rebuild the interior.
-2. Upload the interior and cover and check both in the Print Previewer.
-3. Order a physical proof. Check figure legibility, the spine, running heads and the back matter on paper before you approve.
+KDP wants one PDF covering back, spine and front, with 0.125 in bleed on every outer edge.
 
-KDP asks whether AI tools were used to create the text, images or translation. Answer for your own book.
+- Spine width (white paper) = printed pages × 0.002252 in.
+- Full width = 2 × trim width + spine + 2 × 0.125 in. Height = trim height + 2 × 0.125 in.
+- Example: 434 pages at 7 × 10 gives a 0.977 in spine and a 15.227 × 10.25 in sheet.
+- Keep text at least 0.125 in inside the spine edges and at least 0.375 in from the trim.
+- Leave the lower right of the back cover clear; KDP prints the barcode there.
+- Put the Casebook Builder mark at the lower left of the back cover with the credit "Created by the Penn Carey Law AI Project / Casebook Builder · pennai.law/casebook", and the icon alone at the foot of the spine, turned to run with the spine text. The icon files are in [`docs/assets/`](assets/).
+
+Rebuild the cover whenever the page count changes. KDP's cover calculator gives the exact dimensions for any page count and paper.
+
+## 5. Upload and preview
+
+Upload the interior and the cover PDF, and let KDP add the barcode. Open the **Print Previewer** and page through the whole book: it flags text in the margins, page-size mismatches and cover problems. Fix and re-upload until it passes.
+
+KDP asks whether the book contains AI-generated text, images or translations. Answer for your own book. For a book made with this workflow, consider AI-assisted drafting and review of the text, and any AI-produced cover art or diagrams.
+
+## 6. Order a proof
+
+From the bookshelf, order a printed proof. It costs the printing price plus shipping and usually arrives in about a week. Read it as a student will: figure legibility, running heads, the page references in the Table of Cases and Index, the spine, and the cover colours on real paper.
+
+## 7. Correct and publish
+
+Corrections go back through the engine: fix the spec or apparatus, record a lock revision, rebuild with `--kdp`, and replace the files with "Edit paperback content." You don't start over or lose the ISBN. Set territories, royalty plan and list price on the pricing page, then publish. KDP reviews the book, which usually takes up to three days. The paperback is typically orderable within a few days of approval; tell students to allow about a week for delivery.
+
+## 8. Update between terms
+
+To revise the book, rebuild and re-upload the interior (and the cover, if the page count changed) on the same title. KDP re-reviews the new files before they go live. For a substantial new edition, consider a new title and ISBN so students can tell editions apart. A dated edition line in the manifest ("Spring 2028 Edition") helps either way.

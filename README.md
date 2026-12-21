@@ -63,6 +63,8 @@ Two subcommands are implemented:
   the raw text with omitted spans struck through and every editorial
   insertion marked, so a reviewer can see at a glance what is source and
   what is not.
+  Pass `--preset NAME` to preview under a book's house style (without it,
+  the neutral preset).
 
 `fetch`, `assemble`, `verify` and `render` have no subcommand yet — the
 library functions behind them are implemented and used by `build`, but
