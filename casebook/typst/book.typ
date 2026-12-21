@@ -645,8 +645,29 @@
   })
 }
 
+// The Casebook Builder lockup under the colophon text, matching the back
+// cover's badge: 0.5 in below the text, centred on the text block as a
+// unit, the mono icon (0.8 in) then, 12 pt to its right and vertically
+// centred, two left-aligned lines in Source Sans 3 13 pt: "Created by the
+// Penn Carey Law AI Project" and "Casebook Builder" (semibold) with " · "
+// and the URL as printed (`shown`). A link to `url` when given (the
+// digital edition).
+#let colophon-mark(url: none, shown: none) = {
+  v(0.5in)
+  let words = {
+    set text(font: sc-sans, size: 13pt)
+    set par(leading: 2.6pt, justify: false, first-line-indent: 0pt)
+    [Created by the Penn Carey Law AI Project \
+     #text(weight: "semibold")[Casebook Builder]#if shown != none [~·~#shown]]
+  }
+  let lockup = grid(columns: 2, column-gutter: 12pt, align: horizon,
+                    image("casebook-builder-icon-mono.svg", height: 0.8in), words)
+  align(center, if url != none { link(url, lockup) } else { lockup })
+}
+
 // The colophon: how the book was made, on the recto after the copyright page.
-#let colophon-page(head, body) = {
+// `mark`, when given, is (url: .., shown: ..) for the lockup below the text.
+#let colophon-page(head, body, mark: none) = {
   to-recto()
   [#metadata((kind: "title", label: none)) <cb-opener>]
   display({
@@ -658,6 +679,7 @@
       v(14pt)
     }
     body
+    if mark != none { colophon-mark(url: mark.url, shown: mark.shown) }
   })
 }
 

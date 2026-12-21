@@ -30,6 +30,7 @@
             "text": {"type": "string", "minLength": 1},
             "icon": {"type": "boolean"},
             "show_url": {"type": "boolean"},
+            "colophon_mark": {"type": "boolean", "description": "Print the large Casebook Builder lockup under the colophon text (default true; needs a colophon page)."},
             "url": {"type": "string", "format": "uri", "pattern": "^https?://"}
           }
         }

@@ -13,7 +13,10 @@ credit: false                     # no credit line
 credit: {text: "Built with Casebook Builder", icon: false}
 credit: {show_url: false}         # the text without the URL
 credit: {url: "https://example.org/books/"}   # links there and prints example.org/books
+credit: {colophon_mark: false}    # no lockup on the colophon page
 ```
+
+A book with a colophon page also carries the large Casebook Builder lockup under the colophon text: the icon with "Created by the Penn Carey Law AI Project / Casebook Builder · pennai.law/casebook", centred. `credit: false` removes it along with the credit line.
 
 ## Interior
 

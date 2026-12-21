@@ -291,9 +291,18 @@ def _front_matter(volume: dict, license_md: str, license_dir: Path, credits: lis
         c_head = c_lines[0][2:].strip() if c_lines and c_lines[0].startswith("# ") else None
         c_body = "\n".join(c_lines[1:] if c_head else c_lines).strip()
         head_src = markdown_to_typst(c_head, c_dir).strip() if c_head else ""
-        colophon_src = (f"#colophon-page([{head_src}])[\n"
+        mark_src = ""
+        if builder is not None and volume.get("credit", {}).get("colophon_mark", True):
+            _text, _icon, url, shown = builder
+            mark_src = (f", mark: (url: {tstr(url) if url else 'none'}, "
+                        f"shown: {tstr(shown) if shown else 'none'})")
+        colophon_src = (f"#colophon-page([{head_src}]{mark_src})[\n"
                         + markdown_to_typst(c_body, c_dir, root=root) + "\n]\n")
         expected += [*([c_head] if c_head else []), c_body]
+        if mark_src:
+            _text, _icon, _url, shown = builder
+            expected.append("Created by the Penn Carey Law AI Project Casebook Builder"
+                            + (f" \u00b7 {shown}" if shown else ""))
     expected.append(volume["title"])  # the second half-title
     source = (
         "#front-start()\n"
