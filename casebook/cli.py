@@ -18,8 +18,8 @@ from casebook.typst.render import FigureOutsideRoot
 from casebook.typst.toolchain import TypstError, TypstMissing
 
 COMMANDS = ("fetch", "assemble", "verify", "render", "build", "preview",
-            "build-volume", "preflight", "locate", "cover")
-IMPLEMENTED = ("build", "preview", "build-volume", "preflight", "locate", "cover")
+            "build-volume", "preflight", "locate", "cover", "export-ai")
+IMPLEMENTED = ("build", "preview", "build-volume", "preflight", "locate", "cover", "export-ai")
 
 # Errors that mean "the operator's input is wrong", as opposed to a bug in
 # the engine. AnchorError belongs here: a spec anchor that no longer matches
@@ -224,6 +224,48 @@ def _run_preflight(args: list[str]) -> int:
     return 1 if errors else 0
 
 
+def _run_export_ai(args: list[str]) -> int:
+    """Export built volumes as the AI-ready text edition (casebook/ai_edition.py)."""
+    from casebook.ai_edition import CHUNK_WORDS, AIEditionError, export_ai_edition
+    from casebook.volume import default_volume_out_dir, load_volume
+
+    parser = argparse.ArgumentParser(
+        prog="casebook export-ai",
+        description="Export the current verified build of each volume as Markdown for AI "
+                    "tools: whole volumes, one file per component, chunks.jsonl and "
+                    "llms.txt, with printed page markers. Fails unless the text is word for "
+                    "word the build's and every page marker checks against the PDF.")
+    parser.add_argument("volumes", type=Path, nargs="+", help="volume manifest(s), in order")
+    parser.add_argument("--out", type=Path, required=True, help="a new, empty output directory")
+    parser.add_argument("--build-root", type=Path, default=None,
+                        help="directory holding each volume's build directory, <root>/<volume "
+                             "id> (e.g. the --out parent of a digital build); default: each "
+                             "manifest's own build/<volume id>")
+    parser.add_argument("--readme", type=Path, default=None,
+                        help="a README to ship in place of the generated one")
+    parser.add_argument("--chunk-words", type=int, default=CHUNK_WORDS,
+                        help=f"word limit for a chunk in chunks.jsonl (default {CHUNK_WORDS})")
+    opts = parser.parse_args(args)
+    try:
+        pairs = []
+        for manifest in opts.volumes:
+            vid = load_volume(manifest)["id"]
+            build_dir = (opts.build_root / vid) if opts.build_root else \
+                default_volume_out_dir(manifest, vid)
+            pairs.append((manifest, build_dir))
+        code, findings, summary = export_ai_edition(pairs, opts.out, readme=opts.readme,
+                                                    chunk_words=opts.chunk_words)
+    except (AIEditionError, *INPUT_ERRORS) as exc:
+        print(f"export-ai failed: {exc}")
+        return 1
+    _print_findings(findings)
+    for v in summary["volumes"]:
+        print(f"{v['volume']}: {v['components']} components, {v['pages_marked']} page markers, "
+              f"{v['chunks']} chunks (from {v['edition']} run {v['run']})")
+    print(f"{'exported' if code == 0 else 'export FAILED its checks:'} {summary['out']}")
+    return code
+
+
 def _run_locate(args: list[str]) -> int:
     """Print the page and folio where an exact snippet of a component starts."""
     from casebook.volume import locate
@@ -297,6 +339,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_preflight(opts.args)
     if opts.command == "locate":
         return _run_locate(opts.args)
+    if opts.command == "export-ai":
+        return _run_export_ai(opts.args)
     if opts.command == "cover":
         from casebook.cover_cli import run_cover
         return run_cover(opts.args, INPUT_ERRORS)
