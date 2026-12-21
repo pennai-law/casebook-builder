@@ -26,3 +26,12 @@ def test_no_private_strings():
     hits = _git_grep("-E", r"Box-Box|/Users/|another-tool|\.granola")
     hits += _git_grep("-w", "-e", "a commercial casebook")
     assert hits == [], "private strings in tracked files:\n" + "\n".join(hits)
+
+
+def test_rights_guidance_does_not_call_every_patent_public_domain():
+    import json
+    schema = json.loads((REPO_ROOT / "casebook/schemas/unit.schema.json").read_text())
+    desc = schema["$defs"]["rights"]["description"]
+    assert "in their entirety" not in desc
+    assert "mask-work" in desc and "copyright" in desc
+    assert "records the actual rights basis" in desc
