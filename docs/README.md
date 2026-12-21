@@ -1,0 +1,9 @@
+# Casebook Builder documentation
+
+- [How a book gets made](how-a-book-gets-made.md): the full workflow, from case list to printed proof, as used for *Patent Law & Policy*.
+- [Editorial rules](editorial-rules.md): the editing standard for opinions and notes.
+- [Manifests and specs](manifests-and-specs.md): the three files that drive a build.
+- [Printing with KDP](print-and-kdp.md): interior, cover arithmetic, ISBN and proof.
+- [`examples/minimal/`](../examples/minimal/): a two-case book you can build offline.
+- [`tools/review/codex_review.sh`](../tools/review/codex_review.sh): launches a read-only Codex review round.
+- [History](history/): the project's original 2026 specification, which this engine replaced.
