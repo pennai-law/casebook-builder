@@ -1,0 +1,33 @@
+# The digital edition
+
+The digital edition is the print interior with live links. It has the same pages as the KDP file, with the same text on each page. The only differences are links, bookmarks and document metadata, none of which changes what a page shows.
+
+```bash
+casebook build-volume units/volume-1.yaml --digital --out units/build/digital/volume-1
+```
+
+`--digital` and `--kdp` are separate editions; the command refuses both at once. Output is named as the other editions are: `<out>/<volume>.pdf`, with the run bundle under `<out>/runs/<volume>/<run id>/`.
+
+## What it adds
+
+- **Outline (bookmarks):** title page, copyright page, colophon, Summary of Contents and Contents; each part, its sections, and each case under its section (or under the part when no section precedes it); then each back-matter section: Sources and Reuse, the statutes appendix, Table of Cases and Index. Notes heads are left out. The file opens with the bookmarks panel showing.
+- **Contents links:** every entry in the Summary of Contents and the Contents, title and folio, links to its heading.
+- **Table of Cases and Index links:** every page number links to the page it names; in a run such as 45–47, both ends link.
+- **Case source links:** each case name in a case caption links to the opinion's source, the `url` field of `cases/raw/<id>.meta.json` (the fetch record; CourtListener for this book). A case with no meta file or no URL keeps its caption and gets no link; the build reports it as a `case-link` warning.
+- **Metadata:** document title, author and subject (the manifest's `title`, `author` and `volume_label`).
+- The footnote links and the credit-line link that the draft edition also carries.
+
+Links take no colour or underline, so the page looks as it does in print. The draft line is off, as in the KDP edition.
+
+## The integrity check
+
+A digital build checks word-exactness itself, every time; a failure fails the build. After rendering the linked PDF it:
+
+1. runs the usual `verify_pdf` checks on every part, the Sources and Reuse section and the statutes appendix, and checks the front matter;
+2. copies the digital PDF and strips the copy exactly as the KDP edition is stripped (metadata, bookmarks, links and annotations removed);
+3. compiles the print interior from the same inputs, with links off and the print credit line, and strips it the same way;
+4. compares the text of every page (pymupdf extraction, running heads and folios included): the digital file against its stripped copy, and the stripped copy against the print interior. A different page count, or any page whose text differs, is an error.
+
+`run.json` records the result under `print_equivalence` (page counts, the pages that differ, hashes of the two stripped files) and a link inventory under `links`: internal links, URI links by host, outline entries by level, the metadata and how many case source URLs are linked. A case URL from a meta file that is not linked in the PDF is an error.
+
+The digital file is not for KDP, so no preflight runs. Upload the `--kdp` build to KDP.

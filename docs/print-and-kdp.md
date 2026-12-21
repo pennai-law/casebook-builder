@@ -26,6 +26,8 @@ casebook build-volume units/volume-1.yaml --kdp --out units/build/kdp/volume-1
 
 Check the page count. KDP pads an odd-length interior with a blank last page, so a 433-page PDF prints as 434 pages.
 
+For the hyperlinked PDF that ships beside the print book, build the same volume with `--digital` instead; see [The digital edition](digital-edition.md).
+
 ## Cover
 
 KDP wants one PDF covering back, spine and front, with 0.125 in bleed on each outer edge.
