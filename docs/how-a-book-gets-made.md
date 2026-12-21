@@ -38,7 +38,7 @@ from casebook.fetch import fetch_case
 fetch_case("339 U.S. 605", "graver-tank", Path("cases/raw"))
 ```
 
-A CourtListener API token in `~/.config/courtlistener/api-key` raises the rate limit; it isn't required.
+CourtListener's API needs a token: set `COURTLISTENER_TOKEN`, or put the token alone in `~/.config/courtlistener/api-key` (mode 600; the environment variable wins). Get one from courtlistener.com under Profile, API. Without a token the default `provider="auto"` skips CourtListener and fetches from CAP only. With a token, auto mode tries CourtListener first; if that request fails (a 401, a rate limit, a timeout or a network error) it records the failure in the provenance file's `misses`, issues a `ProviderFallbackWarning`, and falls back to CAP. `provider="courtlistener"` or `provider="cap"` uses that source alone and raises its errors unchanged.
 
 The raw file is the source of truth and is never edited. All editing happens in the spec: keep and omit ranges anchored on exact phrases in the opinion, inserted editorial summaries, and declared `fixes` for OCR errors. Then preview the result:
 

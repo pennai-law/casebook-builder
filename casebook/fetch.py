@@ -1,4 +1,11 @@
-"""Fetch raw opinion text: CourtListener primary, Harvard CAP fallback."""
+"""Fetch raw opinion text: CourtListener primary, Harvard CAP fallback.
+
+CourtListener's API needs a token (COURTLISTENER_TOKEN, else the file
+~/.config/courtlistener/api-key). Without one, `provider="auto"` uses CAP
+only. In auto mode a CourtListener HTTP or network failure (401, rate
+limit, timeout, connection error) is recorded and the fetch falls back to
+CAP; with `provider="courtlistener"` the same failure is raised as is.
+"""
 
 from __future__ import annotations
 
@@ -40,6 +47,10 @@ def courtlistener_token() -> str | None:
 
 class SourceMiss(RuntimeError):
     """Raised when a provider has no usable text for a citation."""
+
+
+class ProviderFallbackWarning(RuntimeWarning):
+    """Auto mode fell back to CAP after a CourtListener request failed."""
 
 
 class FetchResult(NamedTuple):
@@ -477,6 +488,16 @@ def fetch_case(
             break
         except (SourceMiss, UnknownReporter) as exc:
             misses.append(f"{name}: {exc}")
+        except (requests.RequestException, ValueError) as exc:
+            # A provider/network failure (HTTP error, timeout, bad JSON).
+            # Only auto mode recovers; an explicit provider fails as it did.
+            if provider != "auto" or name != "courtlistener":
+                raise
+            note = (f"courtlistener: request failed ({type(exc).__name__}: {exc}); "
+                    "falling back to CAP")
+            misses.append(note)
+            import warnings
+            warnings.warn(note, ProviderFallbackWarning, stacklevel=2)
 
     if not used:
         raise SourceMiss(

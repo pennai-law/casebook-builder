@@ -737,3 +737,84 @@ def test_cp1252_repair_covers_plain_text_too():
     assert got["field"] == "plain_text"
     assert "\x97" not in got["text"]
     assert "patent—an old one" in got["text"]
+
+
+# ---------------------------------------- auto mode survives CourtListener failure
+
+class _StatusResp:
+    def __init__(self, status, payload=None):
+        self.status_code = status
+        self._payload = payload or {}
+
+    def raise_for_status(self):
+        import requests
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"{self.status_code} Client Error", response=self)
+
+    def json(self):
+        return self._payload
+
+
+class _StubSession:
+    """CourtListener answers with `cl` (a status or an exception); CAP
+    answers from the fixture."""
+
+    def __init__(self, cl, cap_payload):
+        self.cl, self.cap_payload, self.urls = cl, cap_payload, []
+
+    def get(self, url, params=None, headers=None, timeout=None):
+        self.urls.append(url)
+        if "courtlistener" in url:
+            if isinstance(self.cl, Exception):
+                raise self.cl
+            return _StatusResp(self.cl)
+        return _StatusResp(200, self.cap_payload)
+
+
+@pytest.fixture
+def with_token(monkeypatch):
+    monkeypatch.setenv("COURTLISTENER_TOKEN", "test-token")
+
+
+def _cap_ok(monkeypatch, cap_payload):
+    monkeypatch.setattr(fetchmod, "_cap_get",
+                        lambda cite, session, requested: (cap_payload, 1, ["383 U.S. 1"]))
+
+
+@pytest.mark.parametrize("failure", [401, 429, "timeout", "connection"])
+def test_auto_falls_back_to_cap_on_courtlistener_failure(
+        tmp_path, monkeypatch, cap_payload, with_token, failure):
+    import requests
+    cl = {"timeout": requests.Timeout("read timed out"),
+          "connection": requests.ConnectionError("no route")}.get(failure, failure)
+    session = _StubSession(cl, cap_payload)
+    _cap_ok(monkeypatch, cap_payload)
+    with pytest.warns(fetchmod.ProviderFallbackWarning, match="falling back to CAP"):
+        result = fetchmod.fetch_case("383 U.S. 1", "graham", tmp_path,
+                                     provider="auto", session=session)
+    assert result.provider == "cap"
+    assert any("courtlistener" in u for u in session.urls)
+    meta = json.loads(result.meta_path.read_text())
+    assert meta["misses"] and "falling back to CAP" in meta["misses"][0]
+    assert "test-token" not in result.meta_path.read_text()
+
+
+def test_explicit_courtlistener_still_raises_on_http_error(
+        tmp_path, monkeypatch, cap_payload, with_token):
+    import requests
+    session = _StubSession(401, cap_payload)
+    with pytest.raises(requests.HTTPError):
+        fetchmod.fetch_case("383 U.S. 1", "graham", tmp_path,
+                            provider="courtlistener", session=session)
+
+
+def test_auto_without_token_uses_cap_and_never_calls_courtlistener(
+        tmp_path, monkeypatch, cap_payload):
+    monkeypatch.delenv("COURTLISTENER_TOKEN", raising=False)
+    monkeypatch.setattr(fetchmod, "TOKEN_FILE", tmp_path / "absent")
+    session = _StubSession(500, cap_payload)
+    _cap_ok(monkeypatch, cap_payload)
+    result = fetchmod.fetch_case("383 U.S. 1", "graham", tmp_path / "out",
+                                 provider="auto", session=session)
+    assert result.provider == "cap"
+    assert not any("courtlistener" in u for u in session.urls)
