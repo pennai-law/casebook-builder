@@ -220,11 +220,10 @@
       }
       if fits(f, clear) { f } else { none }
     }
+    // 0.125 in from each fold wherever the line fits at 7 pt or more;
+    // KDP's 0.0625 in only when it does not.
     let f = fit(pt-of(sp.clear_preferred))
-    if f == none or f * 11.8 < 7 {
-      let g = fit(pt-of(sp.clear_min))
-      if g != none and (f == none or g > f) { f = g }
-    }
+    if f == none { f = fit(pt-of(sp.clear_min)) }
     if f != none {
       let content = body(f)
       let m = measure(content)

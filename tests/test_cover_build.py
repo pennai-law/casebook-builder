@@ -167,3 +167,12 @@ def test_cli_cover_failure_exits_nonzero(tmp_path, capsys):
 def test_cover_error_on_bad_trim(tmp_path):
     with pytest.raises(CoverError):
         build_cover(manifest(tmp_path), tmp_path / "out", pages=300, trim="5x8")
+
+
+def test_minimal_example_cover(tmp_path):
+    example = Path(__file__).resolve().parent.parent / "examples" / "minimal" / "minimal.yaml"
+    out = tmp_path / "out"
+    assert main(["cover", str(example), "--pages", "24", "--out", str(out)]) == 0
+    report = json.loads((out / "cover-check.json").read_text())
+    assert report["passed"] and report["measured"]["spine_text_spans"] == 0
+    assert "Two Supreme Court Patent Opinions" in page_text(out / "cover.pdf")
