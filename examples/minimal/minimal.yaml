@@ -9,9 +9,9 @@ cover:
   back_text: |
     Two short opinions of the United States Supreme Court on patent law: *Alexander Milburn Co. v. Davis-Bournonville Co.* (1926), on prior art, and *Graver Tank & Mfg. Co. v. Linde Air Products Co.* (1950), on the doctrine of equivalents.
 
-    This book is the open-casebook engine's worked example. Every word of each opinion is verified against the court's text.
+    This book is Casebook Builder's worked example. Every word of each opinion is checked against the bundled source text.
   series:
-    label: "Open Casebook Examples"
+    label: "Casebook Builder Examples"
 components:
   - kind: apparatus
     path: intro.md

@@ -330,6 +330,7 @@ def test_cli_kdp_flag(tmp_path, capsys):
     with pymupdf.open(out_dir / "part00.pdf") as doc:
         assert not any(p.get_links() for p in doc)
         assert not any(v for k, v in doc.metadata.items() if k != "format")
+    assert "KDP preflight: FAILED (see preflight.json)" in capsys.readouterr().out
 
 
 def test_cli_renderer_reportlab(tmp_path, capsys):
@@ -365,3 +366,12 @@ def test_info_findings_print_as_one_line_per_check(capsys):
     assert "[warning] role-span: w" in out
     assert "a -> b" not in out
     assert "[info] fix-applied: 2" in out
+
+
+def test_top_level_help_exits_zero(capsys):
+    assert main(["--help"]) == 0
+    assert "usage: casebook" in capsys.readouterr().out
+
+
+def test_top_level_usage_error_exits_two():
+    assert main(["--no-such-flag"]) == 2

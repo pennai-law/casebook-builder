@@ -490,6 +490,20 @@ def build_unit(
                                            base_dir=content_dir, asset_bytes=assets,
                                            options=options))
 
+        if kdp and not any(f.severity == "error" for f in findings):
+            # The same KDP print preflight build-volume runs: its findings are
+            # warnings on the build and its verdict is preflight.json's
+            # `passed` and the run record's `preflight_passed`.
+            from casebook.preflight import kdp_preflight
+            with stage("preflight", unit_id, log_path=timing_log, run_id=run_id):
+                pre = kdp_preflight(out_path, {}, trim=options.trim)
+            passed = not any(f.severity == "error" for f in pre)
+            _atomic_json(run_dir / "preflight.json",
+                         {"pdf": out_path.name, "passed": passed,
+                          "findings": [f._asdict() for f in pre]})
+            record["preflight_passed"] = passed
+            findings.extend(Finding(f.check, "warning", f"preflight: {f.message}") for f in pre)
+
         findings.extend(_changed_inputs(record["inputs"], content_dir))
         if _engine_identity(renderer) != record["engine"]:
             findings.append(Finding("engine-changed", "error",

@@ -30,3 +30,16 @@ casebook build examples/minimal/minimal.yaml --out /tmp/minimal-build
 The run writes `minimal.pdf`, its assembly audit and the run record
 (`minimal.current.json`, status `verified` on success) to the output
 directory. Without `--out` it writes to `examples/minimal/build/`.
+
+## Cover
+
+The example also carries a `cover:` block, so `casebook cover` can show a
+wrap. The built interior is only a few pages, and KDP prints paperbacks of
+24 to 828 pages, so this book is not printable as it stands: `casebook
+build --kdp` reports `KDP preflight: FAILED`, and `casebook cover
+--from-pdf` on its PDF refuses the page count. To see a cover, give an
+illustrative page count instead:
+
+```bash
+casebook cover examples/minimal/minimal.yaml --pages 300 --out /tmp/minimal-cover
+```

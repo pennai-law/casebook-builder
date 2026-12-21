@@ -120,12 +120,21 @@ def _run_build(args: list[str]) -> int:
     if pdf_path is not None:
         print(f"built {pdf_path.resolve()}")
         print(f"current PDF copy: {(out_dir / pdf_path.name).resolve()}")
+        _print_preflight_status(pdf_path.parent / "preflight.json")
     else:
         print("build failed verification (see errors and the last-attempt manifest)")
 
     _print_timing_summary(timing_log, run_id)
 
     return exit_code
+
+
+def _print_preflight_status(preflight: Path) -> None:
+    """The KDP preflight verdict of a --kdp build, when it ran."""
+    if preflight.is_file():
+        import json
+        passed = json.loads(preflight.read_text())["passed"]
+        print(f"KDP preflight: {'passed' if passed else 'FAILED (see preflight.json)'}")
 
 
 def _print_findings(findings) -> None:
@@ -172,11 +181,7 @@ def _run_build_volume(args: list[str]) -> int:
         print(f"built {pdf_path.resolve()}")
         print(f"page map: {page_map.resolve()}")
         print(f"current PDF copy: {(out_dir / pdf_path.name).resolve()}")
-        preflight = pdf_path.parent / "preflight.json"
-        if preflight.is_file():
-            import json
-            passed = json.loads(preflight.read_text())["passed"]
-            print(f"KDP preflight: {'passed' if passed else 'FAILED (see preflight.json)'}")
+        _print_preflight_status(pdf_path.parent / "preflight.json")
     else:
         print("build-volume failed verification (see errors and the last-attempt manifest)")
     _print_timing_summary(timing_log, run_id)
@@ -260,8 +265,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     try:
         opts = parser.parse_args(argv)
-    except SystemExit:
-        return 2
+    except SystemExit as exc:
+        # --help exits 0; a usage error exits 2. Keep argparse's code.
+        return exc.code if isinstance(exc.code, int) else 2
     if opts.version:
         print(f"casebook {__version__}")
         return 0

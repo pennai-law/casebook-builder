@@ -176,3 +176,103 @@ def test_minimal_example_cover(tmp_path):
     report = json.loads((out / "cover-check.json").read_text())
     assert report["passed"] and report["measured"]["spine_text_spans"] == 0
     assert "Two Supreme Court Patent Opinions" in page_text(out / "cover.pdf")
+
+
+# ---------------------------------------------------- page range (KDP 24-828)
+
+@pytest.mark.parametrize("pages", [8, 23, 829])
+def test_cover_rejects_a_page_count_kdp_cannot_print(tmp_path, pages, capsys):
+    with pytest.raises(CoverError, match="outside KDP's paperback range"):
+        build_cover(manifest(tmp_path), tmp_path / "out", pages=pages)
+    assert main(["cover", str(manifest(tmp_path)), "--pages", str(pages),
+                 "--out", str(tmp_path / "cli")]) == 1
+    assert "24-828" in capsys.readouterr().out
+    assert not (tmp_path / "cli" / "cover.pdf").exists()
+
+
+# ------------------------------------------------- trim from the interior PDF
+
+def _interior(path: Path, pages: int, width: float, height: float) -> Path:
+    doc = pymupdf.open()
+    for _ in range(pages):
+        doc.new_page(width=width, height=height)
+    doc.save(path)
+    return path
+
+
+def test_from_pdf_uses_the_interior_trim(tmp_path):
+    interior = _interior(tmp_path / "interior.pdf", 300, 576, 720)   # 8 x 10
+    out = tmp_path / "out"
+    assert main(["cover", str(manifest(tmp_path)), "--from-pdf", str(interior),
+                 "--out", str(out)]) == 0
+    report = json.loads((out / "cover-check.json").read_text())
+    assert report["geometry"]["trim"] == "8x10"
+    with pymupdf.open(out / "cover.pdf") as doc:
+        expected = cover_geometry(300, trim="8x10")
+        assert abs(doc[0].rect.width - expected.sheet_width_pt) < 0.5
+
+
+def test_from_pdf_conflicting_trim_flag_is_an_error(tmp_path, capsys):
+    interior = _interior(tmp_path / "interior.pdf", 300, 576, 720)
+    assert main(["cover", str(manifest(tmp_path)), "--from-pdf", str(interior),
+                 "--trim", "7x10", "--out", str(tmp_path / "out")]) == 1
+    assert "conflicts with the interior PDF" in capsys.readouterr().out
+
+
+def test_from_pdf_conflicting_cover_trim_is_an_error(tmp_path):
+    from casebook.cover import trim_from_pdf
+    interior = _interior(tmp_path / "interior.pdf", 300, 576, 720)
+    with pytest.raises(CoverError, match="cover.trim 7x10 conflicts"):
+        build_cover(manifest(tmp_path, trim="7x10"), tmp_path / "out", pages=300,
+                    interior_trim=trim_from_pdf(interior))
+
+
+def test_trim_from_pdf_rejects_unsupported_and_mixed_sizes(tmp_path):
+    from casebook.cover import trim_from_pdf
+    with pytest.raises(CoverError, match="matches no supported trim"):
+        trim_from_pdf(_interior(tmp_path / "a4.pdf", 30, 595, 842))
+    doc = pymupdf.open()
+    doc.new_page(width=504, height=720)
+    doc.new_page(width=576, height=720)
+    doc.save(tmp_path / "mixed.pdf")
+    with pytest.raises(CoverError, match="mixes page sizes"):
+        trim_from_pdf(tmp_path / "mixed.pdf")
+
+
+# ------------------------------------------ a failed check never overwrites
+
+def _failing(tmp_path):
+    """A cover that compiles but fails the check (the series list runs out of
+    the live area), so the failure comes after the render."""
+    others = [f"Volume {n} — A Long Subtitle For The Series" for n in range(2, 9)]
+    return manifest(tmp_path, series={"label": "Series", "other_volumes": others})
+
+
+def test_failed_check_keeps_the_previous_cover_and_marks_the_attempt(tmp_path):
+    out = tmp_path / "out"
+    build_cover(manifest(tmp_path), out, pages=300)
+    good = (out / "cover.pdf").read_bytes()
+    good_preview = (out / "cover-preview.png").read_bytes()
+    good_report = (out / "cover-check.json").read_text()
+    with pytest.raises(CoverError, match="cover.failed.pdf"):
+        build_cover(_failing(tmp_path), out, pages=300)
+    assert (out / "cover.pdf").read_bytes() == good
+    assert (out / "cover-preview.png").read_bytes() == good_preview
+    assert (out / "cover-check.json").read_text() == good_report
+    assert (out / "cover.failed.pdf").is_file()
+    assert (out / "cover-preview.failed.png").is_file()
+    assert not json.loads((out / "cover-check.failed.json").read_text())["passed"]
+    # A later passing build clears the failed attempt.
+    build_cover(manifest(tmp_path), out, pages=300)
+    assert not (out / "cover.failed.pdf").exists()
+    assert not (out / "cover-check.failed.json").exists()
+
+
+def test_failed_first_build_writes_no_upload_file(tmp_path):
+    out = tmp_path / "out"
+    with pytest.raises(CoverError):
+        build_cover(_failing(tmp_path), out, pages=300)
+    assert not (out / "cover.pdf").exists()
+    assert not (out / "cover-preview.png").exists()
+    assert not (out / "cover-check.json").exists()
+    assert (out / "cover.failed.pdf").is_file()

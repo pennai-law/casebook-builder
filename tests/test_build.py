@@ -355,3 +355,30 @@ def test_interrupted_publication_restores_previous_artifact_aliases(tmp_path, mo
     assert {name: (out / name).read_bytes() for name in names} == previous
     last = json.loads((out / "part00.last-attempt.json").read_text())
     assert last["run_id"] == "interrupted" and last["status"] == "failed"
+
+
+@pytest.mark.requires_typst
+def test_build_kdp_runs_print_preflight_like_build_volume(tmp_path):
+    # A one-case unit is a few pages: KDP will not print it (24-828), so
+    # preflight fails. As in build-volume, the build still verifies, the
+    # preflight findings are warnings, and preflight.json records the verdict.
+    unit_path = _write_unit(tmp_path, [_write_case_component(tmp_path)])
+    exit_code, findings, pdf_path = build_unit(
+        unit_path, tmp_path / "out", timing_log=tmp_path / "t.jsonl", kdp=True)
+    assert exit_code == 0
+    pre = json.loads((pdf_path.parent / "preflight.json").read_text())
+    assert pre["passed"] is False
+    assert any(f["check"] == "page-count" for f in pre["findings"])
+    assert any(f.check == "page-count" and f.severity == "warning"
+               and f.message.startswith("preflight:") for f in findings)
+    run = json.loads((pdf_path.parent / "run.json").read_text())
+    assert run["preflight_passed"] is False
+    rows = [json.loads(l) for l in (tmp_path / "t.jsonl").read_text().splitlines()]
+    assert "preflight" in {r["stage"] for r in rows}
+
+
+@pytest.mark.requires_typst
+def test_build_without_kdp_runs_no_preflight(tmp_path):
+    unit_path = _write_unit(tmp_path, [_write_case_component(tmp_path)])
+    _, _, pdf_path = build_unit(unit_path, tmp_path / "out", timing_log=tmp_path / "t.jsonl")
+    assert not (pdf_path.parent / "preflight.json").exists()

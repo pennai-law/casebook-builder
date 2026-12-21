@@ -50,6 +50,16 @@ class CoverError(ValueError):
     manifest, or a failed check)."""
 
 
+def check_page_range(pages: int) -> None:
+    """KDP prints a paperback of PAGES_MIN to PAGES_MAX interior pages (the
+    same range casebook/preflight.py enforces); refuse a cover for any other
+    count rather than check a wrap nobody can print."""
+    from casebook.preflight import PAGES_MAX, PAGES_MIN
+    if not PAGES_MIN <= pages <= PAGES_MAX:
+        raise CoverError(f"{pages} pages is outside KDP's paperback range "
+                         f"({PAGES_MIN}-{PAGES_MAX}); no printable cover exists for it")
+
+
 def padded_page_count(pages: int) -> tuple[int, bool]:
     """(the count KDP prints, whether a blank page was added)."""
     if pages < 1:
@@ -223,6 +233,7 @@ def resolve_cover(manifest_path: Path) -> dict:
         "front_art": front_art,
         "mark": _mark(manifest, block),
         "trim": block.get("trim") or resolve(manifest.get("editorial")).trim,
+        "cover_trim": block.get("trim"),
         "spine_text_min_pages": block.get("spine_text_min_pages", DEFAULT_SPINE_TEXT_MIN_PAGES),
     }
 
@@ -294,6 +305,28 @@ def page_count_from_pdf(pdf: Path) -> int:
         return len(doc)
 
 
+TRIM_TOLERANCE_PT = 1.0
+
+
+def trim_from_pdf(pdf: Path) -> str:
+    """The supported trim whose size every page of the interior PDF has.
+    Raises CoverError when the pages differ in size or match no trim."""
+    import pymupdf
+    with pymupdf.open(pdf) as doc:
+        sizes = {(round(p.rect.width, 1), round(p.rect.height, 1)) for p in doc}
+    if not sizes:
+        raise CoverError(f"{pdf} has no pages")
+    if len(sizes) > 1:
+        listed = ", ".join(f"{w:g} x {h:g} pt" for w, h in sorted(sizes))
+        raise CoverError(f"{pdf} mixes page sizes ({listed}); a print interior has one trim")
+    width, height = sizes.pop()
+    for name, (tw, th) in TRIMS_IN.items():
+        if abs(width - tw * 72) <= TRIM_TOLERANCE_PT and abs(height - th * 72) <= TRIM_TOLERANCE_PT:
+            return name
+    raise CoverError(f"{pdf} pages are {width:g} x {height:g} pt, which matches no supported "
+                     f"trim ({', '.join(TRIMS_IN)})")
+
+
 def _strip_metadata(raw: Path, out: Path) -> None:
     """Write `raw` to `out` with no document metadata (as the approved
     covers' prepare-kdp-cover.py does), checking the visible page is
@@ -310,18 +343,47 @@ def _strip_metadata(raw: Path, out: Path) -> None:
             raise CoverError("removing the PDF metadata changed the cover")
 
 
+def _resolve_trim(content: dict, trim: str | None, interior_trim: str | None) -> str:
+    """--trim, else the measured interior trim, else cover.trim, else the
+    editorial layout trim. A measured trim that disagrees with --trim or an
+    explicit cover.trim is an error: the wrap would not fit the book."""
+    if interior_trim is None:
+        return trim or content["trim"]
+    if trim is not None and trim != interior_trim:
+        raise CoverError(f"--trim {trim} conflicts with the interior PDF, which is "
+                         f"{interior_trim}")
+    if content.get("cover_trim") and content["cover_trim"] != interior_trim:
+        raise CoverError(f"cover.trim {content['cover_trim']} conflicts with the interior PDF, "
+                         f"which is {interior_trim}")
+    return interior_trim
+
+
+FAILED_NAMES = {"cover.pdf": "cover.failed.pdf",
+                "cover-preview.png": "cover-preview.failed.png",
+                "cover-check.json": "cover-check.failed.json"}
+
+
 def build_cover(manifest_path: Path, out_dir: Path, *, pages: int, paper: str = "white",
-                trim: str | None = None, spine_text_min_pages: int | None = None) -> dict:
-    """Build, check and write <out_dir>/cover.pdf, cover-preview.png and
-    cover-check.json. Returns the check report (with `notes` for the
-    operator). Raises CoverError when the cover fails a check."""
+                trim: str | None = None, spine_text_min_pages: int | None = None,
+                interior_trim: str | None = None) -> dict:
+    """Build and check a cover in a scratch directory, then write
+    <out_dir>/cover.pdf, cover-preview.png and cover-check.json only if it
+    passes. A failed candidate is kept as cover.failed.pdf,
+    cover-preview.failed.png and cover-check.failed.json, and any earlier
+    passing cover is left in place. Returns the check report (with `notes`
+    for the operator). Raises CoverError when the cover fails a check.
+
+    `interior_trim` is the trim measured from the interior PDF
+    (`trim_from_pdf`); it becomes the default and must agree with `trim`
+    and with an explicit cover.trim."""
     import pymupdf
 
     from casebook.cover_check import check_cover, write_report
     from casebook.typst.toolchain import compile_typst
 
+    check_page_range(pages)
     content = resolve_cover(manifest_path)
-    trim = trim or content["trim"]
+    trim = _resolve_trim(content, trim, interior_trim)
     min_pages = spine_text_min_pages or content["spine_text_min_pages"]
     padded, was_padded = padded_page_count(pages)
     g = cover_geometry(padded, trim=trim, paper=paper, spine_text_min_pages=min_pages)
@@ -341,24 +403,33 @@ def build_cover(manifest_path: Path, out_dir: Path, *, pages: int, paper: str = 
         (build / "data.json").write_text(json.dumps(cover_data(content, g), indent=2))
         raw = build / "cover-raw.pdf"
         compile_typst(build / "cover.typ", raw, root=build)
-        cover_pdf = out_dir / "cover.pdf"
-        _strip_metadata(raw, cover_pdf)
-    with pymupdf.open(cover_pdf) as doc:
-        doc[0].get_pixmap(dpi=PREVIEW_DPI, alpha=False).save(out_dir / "cover-preview.png")
-    report = check_cover(cover_pdf, pages=padded, trim=trim, paper=paper,
-                         spine_text_min_pages=min_pages)
-    if not g.spine_text_allowed:
-        notes.append(f"no spine text: {padded} pages is below the {min_pages}-page minimum "
-                     f"for spine text")
-    elif not report["measured"]["spine_text_spans"]:
-        notes.append(f"no spine text: the {g.spine_in:.4f} in spine is too narrow for the "
-                     f"spine text at {MIN_TEXT_PT:g} pt")
-    report["notes"] = notes
-    report["manifest"] = str(Path(manifest_path).resolve())
-    write_report(report, out_dir / "cover-check.json")
+        candidate = build / "cover.pdf"
+        _strip_metadata(raw, candidate)
+        with pymupdf.open(candidate) as doc:
+            doc[0].get_pixmap(dpi=PREVIEW_DPI, alpha=False).save(build / "cover-preview.png")
+        report = check_cover(candidate, pages=padded, trim=trim, paper=paper,
+                             spine_text_min_pages=min_pages)
+        if not g.spine_text_allowed:
+            notes.append(f"no spine text: {padded} pages is below the {min_pages}-page minimum "
+                         f"for spine text")
+        elif not report["measured"]["spine_text_spans"]:
+            notes.append(f"no spine text: the {g.spine_in:.4f} in spine is too narrow for the "
+                         f"spine text at {MIN_TEXT_PT:g} pt")
+        if interior_trim is not None:
+            notes.append(f"trim {trim}, measured from the interior PDF")
+        report["notes"] = notes
+        report["manifest"] = str(Path(manifest_path).resolve())
+        write_report(report, build / "cover-check.json")
+        names = (FAILED_NAMES.items() if not report["passed"]
+                 else ((n, n) for n in FAILED_NAMES))
+        for src, dest in names:
+            shutil.copyfile(build / src, out_dir / dest)
     if not report["passed"]:
         errors = [f"{f['check']}: {f['message']}" for f in report["findings"]
                   if f["severity"] == "error"]
-        raise CoverError("cover failed its checks (see cover-check.json):\n  "
+        raise CoverError("cover failed its checks; the candidate is cover.failed.pdf and the "
+                         "report cover-check.failed.json (any earlier cover.pdf is unchanged):\n  "
                          + "\n  ".join(errors))
+    for stale in FAILED_NAMES.values():
+        (out_dir / stale).unlink(missing_ok=True)
     return report
