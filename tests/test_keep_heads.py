@@ -38,7 +38,7 @@ def test_prose_is_not_a_heading(s):
 def test_converter_marks_heads_only_in_cases():
     typ = markdown_to_typst(CASE + "Opinion text.\n\nB\n\n. . .\n\nMore text.", Path("."))
     assert "#keep-head([B])" in typ
-    assert "#ellipsis(sticky: true)" in typ
+    assert "#ellipsis(\". . .\", sticky: true)" in typ
     plain = markdown_to_typst("# 1.1 Section\n\nB\n\nText.", Path("."))
     assert "#keep-head" not in plain
 

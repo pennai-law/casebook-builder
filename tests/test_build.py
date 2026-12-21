@@ -264,7 +264,7 @@ def test_verifies_the_actual_assembly_candidate(tmp_path, monkeypatch):
                                   "rights": "judicial-opinion"}])
     assemble = build.assemble
 
-    def corrupt_candidate(spec, raw):
+    def corrupt_candidate(spec, raw, options=None):
         result = assemble(spec, raw)
         return result._replace(markdown=result.markdown.replace("not obvious", "obvious"))
 

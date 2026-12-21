@@ -47,7 +47,7 @@ Typst built-ins it can style with set and show rules:
     #case-caption(name, cite) #judge(markup)        #statute(label, body)
     #blockquote(body)         #claim(..items)       #subdivision(kind, text)
     #disposition(text)        #notes-head()         #note(num, lead, body)
-    #fig(src, width, caption, credit, alt)          #ellipsis()
+    #fig(src, width, caption, credit, alt)          #ellipsis(mark)
     #figs((src, width, caption, credit, alt), ...)  (consecutive figures)
     #noindent(body)  (the plain paragraph right after a #blockquote)
     #cb-mark(id)     (only with `marks`: an invisible component label)
@@ -70,7 +70,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from casebook.assemble import ELLIPSIS, ROLE_FENCE_RE
+from casebook.assemble import ROLE_FENCE_RE
+from casebook.editorial import resolve
 from casebook.figures import IMAGE_RE, AltTextMissing, figure_caption, parse_image_attrs
 from casebook.inline import _is_emphasis_delimiter, paired_emphasis_positions
 from casebook.typst.bindings import JUDGE_LINE_RE, plan_bindings
@@ -589,8 +590,11 @@ _MARK_PREFIX = "#cb-mark("
 
 class _Converter:
     def __init__(self, markdown: str, base_dir: Path, root: Path | None,
-                 marks: dict[int, str] | None = None, locs: list[str] | None = None):
+                 marks: dict[int, str] | None = None, locs: list[str] | None = None,
+                 omission_mark: str | None = None):
         self.lines = markdown.splitlines()
+        # A paragraph that is exactly the omission mark is set as #ellipsis.
+        self.omission_mark = omission_mark if omission_mark is not None else resolve().omission_mark
         self.locs = list(locs or [])
         # line index -> mark id; each becomes #cb-mark("id") before the
         # block that starts at (or first after) that line
@@ -713,7 +717,7 @@ class _Converter:
             if IMAGE_RE.match(s):
                 break
             if (j in self.footnote_lines or s.startswith(("#", ">", "|", ":::", "!["))
-                    or s in (r"\newpage", "---", ELLIPSIS) or _is_bullet(s)
+                    or s in (r"\newpage", "---", self.omission_mark) or _is_bullet(s)
                     or NUMBERED_RE.match(s) or len(paras) == FIGURE_GROUP_PARAS):
                 return None
             paras.append((j, s))
@@ -907,10 +911,10 @@ class _Converter:
                 out.append("#line(length: 100%, stroke: 0.75pt)")
                 i += 1
                 continue
-            if s == ELLIPSIS:
+            if s == self.omission_mark:
                 prior = [b for b in out if not b.startswith(_MARK_PREFIX)]
-                out.append("#ellipsis(sticky: true)" if prior and prior[-1].startswith("#keep-head(")
-                           else "#ellipsis()")
+                sticky = ", sticky: true" if prior and prior[-1].startswith("#keep-head(") else ""
+                out.append(f"#ellipsis({tstr(self.omission_mark)}{sticky})")
                 i += 1
                 continue
 
@@ -1080,15 +1084,17 @@ class _Converter:
 
 
 def convert(markdown: str, base_dir: Path, root: Path | None = None,
-            marks: dict[int, str] | None = None, locs: list[str] | None = None) -> Conversion:
+            marks: dict[int, str] | None = None, locs: list[str] | None = None,
+            omission_mark: str | None = None) -> Conversion:
     """Like markdown_to_typst, also returning the lines that fell through
     to a plain paragraph although they look like structure."""
-    return _Converter(markdown, base_dir, root, marks, locs).convert()
+    return _Converter(markdown, base_dir, root, marks, locs, omission_mark).convert()
 
 
 def markdown_to_typst(markdown: str, base_dir: Path, root: Path | None = None,
                       marks: dict[int, str] | None = None,
-                      locs: list[str] | None = None) -> str:
+                      locs: list[str] | None = None,
+                      omission_mark: str | None = None) -> str:
     """Typst markup for assembled casebook markdown.
 
     `base_dir` resolves figure paths, as in render.build_story. Figure paths
@@ -1107,5 +1113,8 @@ def markdown_to_typst(markdown: str, base_dir: Path, root: Path | None = None,
     `locs` (a list of ids) turns each location sentinel in the markdown
     (`loc_sentinel(k)`, already inserted by the caller) into an inline
     `#cb-loc("locs[k]")`. Without `locs`, sentinels are dropped.
+
+    `omission_mark` is the editorial option (default: the neutral preset's):
+    a paragraph that is exactly the mark is set as `#ellipsis(mark)`.
     """
-    return convert(markdown, base_dir, root, marks, locs).typst
+    return convert(markdown, base_dir, root, marks, locs, omission_mark).typst

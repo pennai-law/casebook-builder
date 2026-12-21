@@ -10,10 +10,7 @@ from difflib import SequenceMatcher
 from typing import NamedTuple
 
 from casebook.assemble import (
-    DELETION_NOTICE,
-    ELLIPSIS,
     _FOOTNOTE_TAIL_RE,
-    QUOTE_BLOCK_MIN_WORDS,
     ROLE_FENCE_RE,
     _apply_fixes,
     AssembleResult,
@@ -49,6 +46,7 @@ from casebook.render import (
     split_case_heading,
     split_part_heading,
 )
+from casebook.editorial import EditorialOptions, resolve
 from casebook.italics import italicize_citations
 from casebook.specs import SpecError, validate_spec
 
@@ -332,7 +330,8 @@ def _independent_join(pieces: list[str], joins: list[str]) -> str:
     return "".join(sections)
 
 
-def _expected_markdown(spec: dict, raw: str, *, transform: bool = True) -> str:
+def _expected_markdown(spec: dict, raw: str, opts: EditorialOptions | None = None, *,
+                       transform: bool = True) -> str:
     """Independently re-derive the markdown the spec entails from raw text.
 
     Mirrors assemble()'s block walk, but is a separate implementation so the
@@ -343,6 +342,8 @@ def _expected_markdown(spec: dict, raw: str, *, transform: bool = True) -> str:
     With transform=True it also makes a comparison using the formatting
     helpers, a supplemental deterministic check.
     """
+    if opts is None:
+        opts = resolve().for_case(spec)
     working, _ = _independent_fixes(raw, spec.get("fixes", {}))
     source_labels = source_footnote_labels(working)
     spans = _independent_spans(spec, working)
@@ -383,7 +384,7 @@ def _expected_markdown(spec: dict, raw: str, *, transform: bool = True) -> str:
     def flush_ellipsis(join: str) -> None:
         nonlocal pending_ellipsis
         if pending_ellipsis:
-            _append(ELLIPSIS, join)
+            _append(opts.omission_mark, join)
             pending_ellipsis = False
 
     for index, block in enumerate(spec["blocks"]):
@@ -418,15 +419,7 @@ def _expected_markdown(spec: dict, raw: str, *, transform: bool = True) -> str:
                 pending_ellipsis = True
             elif notice == "deletion-notice":
                 flush_ellipsis(_join_for(start))
-                _append(
-                    DELETION_NOTICE.format(
-                        author=block["author"],
-                        kind="dissenting"
-                        if block["opinion_type"] == "dissent"
-                        else "concurring",
-                    ),
-                    "para",
-                )
+                _append(opts.deletion_notice_text(spec, block), "para")
                 last_real_end = end
                 gap_open = False
             cursor = end
@@ -628,7 +621,11 @@ def _replay_sites(result: AssembleResult, base: str) -> tuple[list[int], list[tu
     return briefs, declared_ids
 
 
-def verify_case(spec: dict, raw: str, candidate: AssembleResult | None = None) -> list[Finding]:
+def verify_case(spec: dict, raw: str, candidate: AssembleResult | None = None,
+                options: EditorialOptions | None = None) -> list[Finding]:
+    """Verify one case's candidate against its spec and raw text under
+    `options` (as for assemble(): book and part options, the spec's own
+    block applied on top; None means the neutral defaults)."""
     findings: list[Finding] = []
 
     # 1. Schema validation.
@@ -637,7 +634,9 @@ def verify_case(spec: dict, raw: str, candidate: AssembleResult | None = None) -
     except SpecError as exc:
         return [Finding("schema", "error", str(exc))]
 
-    result = candidate if candidate is not None else assemble(spec, raw)
+    base_options = options if options is not None else resolve()
+    opts = base_options.for_case(spec)
+    result = candidate if candidate is not None else assemble(spec, raw, base_options)
     try:
         working, fixes = _independent_fixes(raw, spec.get("fixes", {}))
         spans = _independent_spans(spec, working)
@@ -648,6 +647,7 @@ def verify_case(spec: dict, raw: str, candidate: AssembleResult | None = None) -
         "raw_sha256": text_hash(raw), "fixed_sha256": text_hash(working),
         "spec_sha256": text_hash(json.dumps(spec, sort_keys=True, ensure_ascii=False)),
         "markdown_sha256": text_hash(result.markdown), "fixes": fixes, "spans": spans,
+        "editorial": opts.text_options(),
     }
     for key, expected_value in checks.items():
         if result.audit.get(key) != expected_value:
@@ -698,6 +698,13 @@ def verify_case(spec: dict, raw: str, candidate: AssembleResult | None = None) -
             )
         )
 
+    # Judge title: 'auto' that cannot place the court falls back to
+    # 'Justice'; say so where a deletion notice prints it.
+    if any(b.get("notice") == "deletion-notice" for b in spec["blocks"]):
+        _title, warning = opts.judge_title_resolved(spec)
+        if warning:
+            findings.append(Finding("judge-title", "warning", warning))
+
     # 3. Anchor uniqueness.
     for block in spec["blocks"]:
         anchor = block.get("start")
@@ -714,7 +721,7 @@ def verify_case(spec: dict, raw: str, candidate: AssembleResult | None = None) -
     # 2. Provenance: independently re-derive what the spec entails from the
     #    spec and raw text alone (never from assemble's audit), and compare
     #    that expectation against the actual assembled markdown.
-    expected = _expected_markdown(spec, raw)
+    expected = _expected_markdown(spec, raw, opts)
     mismatch = _first_mismatch(expected, result.markdown)
     if mismatch is not None:
         idx, expected_segment, actual_segment = mismatch
@@ -747,9 +754,9 @@ def verify_case(spec: dict, raw: str, candidate: AssembleResult | None = None) -
         )
 
     # 2b. Raw trace: independent of every removal helper (Rex Major 1).
-    base_text = _expected_markdown(spec, raw, transform=False)
+    base_text = _expected_markdown(spec, raw, opts, transform=False)
     findings.extend(_verify_edit_batches(spec, base_text, result))
-    findings.extend(_lint_unlogged_changes(spec, raw, result.markdown, result.audit))
+    findings.extend(_lint_unlogged_changes(spec, raw, result.markdown, result.audit, opts))
 
     # Star-page rejoins (rule 20): every one is listed, since a join can
     # also glue the halves of a word a page break split ("disclo sure").
@@ -765,8 +772,8 @@ def verify_case(spec: dict, raw: str, candidate: AssembleResult | None = None) -
     #    (rule 22) and caption material kept before the judge line (rule 26).
     findings.extend(_lint_back_references(spec, raw))
     findings.extend(_lint_role_spans(spec, raw))
-    findings.extend(_lint_caption_before_judge(spec, result.markdown))
-    findings.extend(_lint_quotations(result.markdown, spec["id"]))
+    findings.extend(_lint_caption_before_judge(spec, result.markdown, opts.omission_mark))
+    findings.extend(_lint_quotations(result.markdown, spec["id"], opts.block_quote_min_words))
     findings.extend(_lint_citation_policy(spec, result.markdown))
     findings.extend(_lint_brief_ids(spec, result, base_text))
 
@@ -1163,7 +1170,8 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult) -> li
     return findings
 
 
-def _lint_unlogged_changes(spec: dict, raw: str, markdown: str, audit: dict) -> list[Finding]:
+def _lint_unlogged_changes(spec: dict, raw: str, markdown: str, audit: dict,
+                           opts: EditorialOptions) -> list[Finding]:
     working, _ = _independent_fixes(raw, spec.get("fixes", {}))
     kept: list[str] = []
     allowed_in: Counter = Counter()
@@ -1183,10 +1191,7 @@ def _lint_unlogged_changes(spec: dict, raw: str, markdown: str, audit: dict) -> 
             else:
                 omits += 1
                 if block["notice"] == "deletion-notice":
-                    allowed_in.update(_trace_tokens(DELETION_NOTICE.format(
-                        author=block["author"],
-                        kind="dissenting" if block["opinion_type"] == "dissent" else "concurring",
-                    )))
+                    allowed_in.update(_trace_tokens(opts.deletion_notice_text(spec, block)))
         elif kind == "insert" and block["class"] == "figure":
             allowed_in.update(_trace_tokens(figure_markdown(block)))
         elif kind == "insert":
@@ -1200,9 +1205,10 @@ def _lint_unlogged_changes(spec: dict, raw: str, markdown: str, audit: dict) -> 
     # Only ellipses actually printed earn allowance: an omit whose ellipsis
     # was not emitted must not license stray periods elsewhere. Ellipses
     # already in the kept raw text are not the omits'.
-    emitted = max(0, markdown.count(ELLIPSIS) - source.count(ELLIPSIS))
+    mark = opts.omission_mark
+    emitted = max(0, markdown.count(mark) - source.count(mark))
     for _ in range(min(omits, emitted)):
-        allowed_in.update(_trace_tokens(ELLIPSIS))
+        allowed_in.update(_trace_tokens(mark))
     if renamed:
         source = re.sub(
             r"\[\^([^\]\s]+)\]",
@@ -1501,20 +1507,22 @@ def _quotation_units(text: str) -> list[tuple[str, str]]:
     return units
 
 
-def _lint_quotations(text: str, label: str) -> list[Finding]:
-    """Companion rule 27, as warnings: a quotation of QUOTE_BLOCK_MIN_WORDS
-    or more words belongs in a block quote; a shorter block quote belongs
-    inline; and a block quote carries no outer quotation marks."""
+def _lint_quotations(text: str, label: str, threshold: int | None = 50) -> list[Finding]:
+    """Companion rule 27, as warnings: a quotation of `threshold`
+    (block_quote_min_words) or more words belongs in a block quote; a
+    shorter block quote belongs inline; and a block quote carries no outer
+    quotation marks. A threshold of None keeps the source's formatting:
+    no length warnings either way."""
     findings = []
     for kind, unit in _quotation_units(text):
         if kind == "para":
             for quotation in _top_level_quotations(unit):
                 words = quote_word_count(quotation)
-                if words >= QUOTE_BLOCK_MIN_WORDS:
+                if threshold is not None and words >= threshold:
                     findings.append(Finding(
                         "long-inline-quote", "warning",
                         f"{label}: inline quotation of {words} words "
-                        f"(block-quote threshold is {QUOTE_BLOCK_MIN_WORDS}): "
+                        f"(block-quote threshold is {threshold}): "
                         f"{quotation.strip()[:60]!r}",
                     ))
             continue
@@ -1532,11 +1540,11 @@ def _lint_quotations(text: str, label: str) -> list[Finding]:
                 ))
             continue
         words = quote_word_count(unit)
-        if words < QUOTE_BLOCK_MIN_WORDS:
+        if threshold is not None and words < threshold:
             findings.append(Finding(
                 "short-block-quote", "warning",
                 f"{label}: block quote of {words} words "
-                f"(under {QUOTE_BLOCK_MIN_WORDS}; set it inline): {first!r}",
+                f"(under {threshold}; set it inline): {first!r}",
             ))
         if outer_quotation_marks(unit, strict=False) is not None:
             findings.append(Finding(
@@ -1546,7 +1554,7 @@ def _lint_quotations(text: str, label: str) -> list[Finding]:
     return findings
 
 
-def _lint_caption_before_judge(spec: dict, markdown: str) -> list[Finding]:
+def _lint_caption_before_judge(spec: dict, markdown: str, omission_mark: str) -> list[Finding]:
     """Rule 26: a kept block before the judge line that looks like a
     caption. Headings, editorial inserts, figures and ellipses are the
     editor's own and are skipped. No judge line, no judgement."""
@@ -1561,7 +1569,7 @@ def _lint_caption_before_judge(spec: dict, markdown: str) -> list[Finding]:
     findings = []
     for paragraph in paragraphs[:judge]:
         text = paragraph.strip()
-        if not text or text.startswith(("#", "![")) or text == ELLIPSIS:
+        if not text or text.startswith(("#", "![")) or text == omission_mark:
             continue
         if text.startswith("[") and text.endswith("]"):
             continue
@@ -1574,7 +1582,8 @@ def _lint_caption_before_judge(spec: dict, markdown: str) -> list[Finding]:
     return findings
 
 
-def verify_unit(unit: dict, components: dict[str, str]) -> list[Finding]:
+def verify_unit(unit: dict, components: dict[str, str],
+                options: EditorialOptions | None = None) -> list[Finding]:
     findings: list[Finding] = []
 
     # 4. Component inventory.
@@ -1650,7 +1659,8 @@ def verify_unit(unit: dict, components: dict[str, str]) -> list[Finding]:
         c.get("path") for c in unit.get("components", []) if c.get("kind") == "apparatus"
     }
     for path in sorted(p for p in apparatus if p in components):
-        findings.extend(_lint_quotations(components[path], path))
+        threshold = (options if options is not None else resolve()).block_quote_min_words
+        findings.extend(_lint_quotations(components[path], path, threshold))
 
     return findings
 

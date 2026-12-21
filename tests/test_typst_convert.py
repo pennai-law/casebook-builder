@@ -283,7 +283,7 @@ def test_numbered_list_keeps_its_numbers():
 
 def test_ellipsis_line():
     out = conv("First paragraph.\n\n. . .\n\nSecond paragraph.")
-    assert "\n#ellipsis()\n" in out
+    assert "\n#ellipsis(\". . .\")\n" in out
 
 
 def test_rule_and_pagebreak():

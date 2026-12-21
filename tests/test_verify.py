@@ -58,7 +58,7 @@ def test_provenance_detects_injected_text(monkeypatch):
     import casebook.verify as v
     from casebook.assemble import AssembleResult
 
-    def fake(spec, raw):
+    def fake(spec, raw, options=None):
         return AssembleResult(
             "The suit concerned doorknobs. AND ALSO SOMETHING INVENTED.",
             {"raw_chars": len(raw), "kept_chars": 30, "retention": 0.3,
@@ -80,7 +80,7 @@ def test_footnote_integrity_catches_dangling_reference_even_if_audit_is_wrong(mo
     import casebook.verify as v
     from casebook.assemble import AssembleResult
 
-    def fake(spec, raw):
+    def fake(spec, raw, options=None):
         return AssembleResult(
             "Justice NELSON delivered the opinion of the court.[^1]",
             {"raw_chars": len(raw), "kept_chars": 30, "retention": 0.3,
@@ -108,7 +108,7 @@ def test_provenance_flags_fabricated_deletion_notice(monkeypatch):
     import casebook.verify as v
     from casebook.assemble import AssembleResult
 
-    def fake(spec, raw):
+    def fake(spec, raw, options=None):
         return AssembleResult(
             "The suit concerned doorknobs.\n\n"
             "[Justice GHOST's dissenting opinion is omitted.]",
@@ -132,7 +132,7 @@ def test_provenance_detects_duplicated_insert_text(monkeypatch):
     import casebook.verify as v
     from casebook.assemble import AssembleResult
 
-    def fake(spec, raw):
+    def fake(spec, raw, options=None):
         return AssembleResult(
             "The suit concerned doorknobs.\n\n"
             "[Ed. note here.]\n\n"
@@ -162,7 +162,7 @@ def test_provenance_detects_relocated_excerpt(monkeypatch):
 
     raw = "Alpha sentence one. Beta sentence two. Gamma sentence three."
 
-    def fake(spec, raw_arg):
+    def fake(spec, raw_arg, options=None):
         return AssembleResult(
             "Gamma sentence three.\n\n. . .\n\nAlpha sentence one.",
             {"raw_chars": len(raw_arg), "kept_chars": 30, "retention": 0.3,

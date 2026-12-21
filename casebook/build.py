@@ -16,6 +16,7 @@ Owns the sequencing decisions `casebook build` depends on:
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -31,7 +32,7 @@ import jsonschema
 import yaml
 
 from casebook.assemble import AssembleResult, assemble
-from casebook.editorial import validator_for
+from casebook.editorial import EditorialOptions, resolve, validator_for
 from casebook.render import render_pdf
 from casebook.figures import IMAGE_RE
 from casebook.specs import validate_spec
@@ -252,8 +253,11 @@ class AssembledUnit:
     `build_unit` writes it.
     """
 
-    def __init__(self, unit: dict):
+    def __init__(self, unit: dict, options: EditorialOptions | None = None):
         self.unit = unit
+        # The resolved book and part options every case was assembled
+        # under; verification reads the same object.
+        self.options = options if options is not None else resolve(unit.get("editorial"))
         self.pieces: list[tuple[dict, str]] = []
         self.components: dict[str, str] = {}
         self.cases: list[tuple[dict, str, AssembleResult]] = []
@@ -264,15 +268,18 @@ class AssembledUnit:
         return join_pieces(text for _component, text in self.pieces)
 
 
-def assemble_components(unit: dict, content_dir: Path, read_source, findings: list[Finding]) -> AssembledUnit:
+def assemble_components(unit: dict, content_dir: Path, read_source, findings: list[Finding],
+                        options: EditorialOptions | None = None) -> AssembledUnit:
     """Assemble every component of `unit` (paths relative to `content_dir`).
 
     `read_source(name, kind) -> bytes` reads and records each input. A
     component that cannot be read is reported in `findings` and skipped.
     Shared by `build_unit` and the volume build, so the anchor walk and the
-    audit record exist once.
+    audit record exist once. `options` are the resolved book and part
+    editorial options (default: the unit's own block over the neutral
+    preset); each case spec's block applies on top.
     """
-    result_unit = AssembledUnit(unit)
+    result_unit = AssembledUnit(unit, options)
     for component in unit["components"]:
         path = component["path"]
         try:
@@ -282,7 +289,7 @@ def assemble_components(unit: dict, content_dir: Path, read_source, findings: li
                 validate_spec(spec)
                 raw_source = read_source(component["raw"], "raw")
                 raw = raw_source.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-                result = assemble(spec, raw)
+                result = assemble(spec, raw, result_unit.options)
                 text = result.markdown
                 result_unit.cases.append((spec, raw, result))
                 result_unit.audits.append({"component": path, "case_id": spec.get("id"),
@@ -306,8 +313,8 @@ def verify_components(unit: dict, assembled: AssembledUnit, content_dir: Path) -
     case, the component inventory and placeholder gate, and figures."""
     findings: list[Finding] = []
     for spec, raw, result in assembled.cases:
-        findings.extend(verify_case(spec, raw, candidate=result))
-    findings.extend(verify_unit(unit, assembled.components))
+        findings.extend(verify_case(spec, raw, candidate=result, options=assembled.options))
+    findings.extend(verify_unit(unit, assembled.components, assembled.options))
     findings.extend(verify_figures(assembled.components, content_dir))
     return findings
 
@@ -319,6 +326,7 @@ def build_unit(
     run_id: str | None = None,
     renderer: str = "typst",
     kdp: bool = False,
+    preset: str | None = None,
 ) -> tuple[int, list[Finding], Path | None]:
     """Build one unit end to end.
 
@@ -340,6 +348,10 @@ def build_unit(
     for ReportLab. Every timing row records the renderer. A missing or too-old
     Typst raises `TypstMissing`, a failed compile `TypstError`; `cli.py`
     reports both as clean one-line failures.
+
+    The unit's `editorial:` block applies over its preset (neutral when it
+    names none); `preset` replaces the preset for this run (the CLI's
+    `--preset`), the block's explicit keys still applying on top.
 
     Returns (exit_code, findings, pdf_path). `pdf_path` is None when the
     build fails verification. For a successful build it points to the
@@ -369,6 +381,7 @@ def build_unit(
         unit_source = unit_path.read_bytes()
         unit = _parse_unit(unit_source)
     unit_id = unit["id"]
+    options = resolve(unit.get("editorial"), preset_override=preset)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     # run_id is caller metadata; generate our own safe, collision-resistant
@@ -379,6 +392,7 @@ def build_unit(
         "unit": unit_id, "title": unit["title"], "version": unit["version"],
         "run_id": run_id, "status": "started",
         "started": datetime.now(timezone.utc).isoformat(), "kdp": kdp,
+        "editorial": dataclasses.asdict(options),
         "engine": _engine_identity(renderer),
         "inputs": [{"path": unit_path.name, "kind": "manifest",
                     "sha256": _sha256(unit_source)}],
@@ -408,7 +422,7 @@ def build_unit(
 
     try:
         with stage("assemble", unit_id, log_path=timing_log, run_id=run_id):
-            assembled = assemble_components(unit, content_dir, read_source, findings)
+            assembled = assemble_components(unit, content_dir, read_source, findings, options)
             audits = assembled.audits
             markdown = assembled.markdown
             markdown_path.write_text(markdown, encoding="utf-8")
@@ -435,7 +449,7 @@ def build_unit(
                 typst_warnings: list[str] = []
                 render_typst_pdf(markdown, out_path, unit["title"], unit["version"],
                                  base_dir=content_dir, kdp=kdp, warnings=typst_warnings,
-                                 asset_bytes=assets, strip_kdp=False)
+                                 asset_bytes=assets, strip_kdp=False, options=options)
                 findings.extend(Finding("typst-warning", "warning", warning)
                                 for warning in typst_warnings)
             else:

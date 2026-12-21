@@ -441,8 +441,9 @@
   align(center, body)
 })
 
-#let ellipsis(sticky: false) = block(above: gap, below: gap, sticky: sticky,
-                                    par(justify: false)[. . .])
+// The omission mark is an editorial option; the converter passes it.
+#let ellipsis(mark, sticky: false) = block(above: gap, below: gap, sticky: sticky,
+                                          par(justify: false, mark))
 
 // An opinion head that arrives as a plain paragraph (IV. Conclusion, B,
 // DISCUSSION): set as the court printed it, but kept with what follows.

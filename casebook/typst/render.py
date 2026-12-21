@@ -133,6 +133,7 @@ def render_typst_pdf(
     *,
     asset_bytes: dict[Path, bytes] | None = None,
     strip_kdp: bool = True,
+    options=None,
 ) -> Path:
     """Render assembled markdown to a part PDF; same contract as
     `render.render_pdf`, plus `kdp`.
@@ -151,7 +152,10 @@ def render_typst_pdf(
     # then compile against a private root containing their immutable copies.
     # Even simultaneous builds of the same unit never share generated files.
     root = compile_root(markdown, base_dir)
-    body = markdown_to_typst(markdown, base_dir, root=root)
+    if options is None:
+        from casebook.editorial import resolve
+        options = resolve()
+    body = markdown_to_typst(markdown, base_dir, root=root, omission_mark=options.omission_mark)
     figures = _figure_paths(markdown, base_dir)
     draft = "none" if kdp else tstr(f"Draft \u00b7 {title} \u00b7 {version}")
     source_text = (f'#import "{BOOK_TEMPLATE.name}": *\n'

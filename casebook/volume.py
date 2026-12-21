@@ -58,6 +58,7 @@ the snippet starts; LookupError if the snippet is not in the component.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -72,7 +73,7 @@ from casebook.build import (
     _atomic_json, _changed_inputs, _complete_run, _engine_identity, _file_hash,
     _parse_unit, _sha256, assemble_components, join_pieces, verify_components,
 )
-from casebook.editorial import validator_for
+from casebook.editorial import resolve, validator_for
 from casebook.figures import IMAGE_RE, figure_caption, parse_image_attrs
 from casebook.timing import stage as _stage
 from casebook.typst.render import CREDIT_ICON  # noqa: F401  (re-exported)
@@ -94,6 +95,10 @@ BACK_TITLES = {None: SOURCES_TITLE, "sources": SOURCES_TITLE, "statutes": STATUT
 PAGE_MAP_QUERY = "query(<cb-page-map>).first().value"
 METADATA_FIELDS = ("title", "volume_label", "edition", "author", "author_title",
                    "institution", "version", "isbn")
+
+
+# Editorial options that shape the whole volume's pages: set at book level.
+_PAGE_OPTIONS = ("trim", "notes_banner", "case_heading_style", "case_heading_court_line")
 
 
 class VolumeError(ValueError):
@@ -170,6 +175,7 @@ class _Part:
         self.dir = self.path.parent
         self.unit: dict = {}
         self.assembled = None
+        self.options = None         # resolved book + part editorial options
         self.markdown = ""          # what the part's page range is verified against
         self.marks: dict[int, str] = {}
         self.sources: list[tuple[dict, str]] = []
@@ -475,7 +481,8 @@ def locate(page_map_path: Path, component: str, snippet: str, *, unit: str | Non
 
 def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = True,
                  timing_log: Path | None = None, run_id: str | None = None,
-                 allow_unresolved: bool = False) -> tuple[int, list[Finding], Path | None]:
+                 allow_unresolved: bool = False,
+                 preset: str | None = None) -> tuple[int, list[Finding], Path | None]:
     """Build the volume end to end; returns (exit_code, findings, pdf_path).
 
     `kdp=True` builds the print interior (no draft line; links, metadata and
@@ -489,6 +496,12 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
     `allow_unresolved` (temporary) turns apparatus anchors that are missing
     or repeated in their part into warnings, so the book still builds; the
     items they belong to are left without those pages.
+
+    Editorial options: the volume's `editorial:` block (book level) over its
+    preset, each part's block over that, each case spec's over that. The
+    volume's own resolution sets the page (trim, Notes banner, case
+    heading); a part whose block changes those is reported and ignored.
+    `preset` replaces the preset for this run (the CLI's `--preset`).
     """
     from casebook.typst.render import BOOK_TEMPLATE, compile_private, strip_for_kdp
 
@@ -498,6 +511,7 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
     source = volume_path.read_bytes()
     volume = _parse_volume(source)
     vid = volume["id"]
+    options = resolve(volume.get("editorial"), preset_override=preset)
     out_dir = Path(out_dir) if out_dir is not None else default_volume_out_dir(volume_path, vid)
     out_dir.mkdir(parents=True, exist_ok=True)
     timing_log = Path(timing_log) if timing_log is not None else out_dir / "timings.jsonl"
@@ -510,6 +524,7 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
     record = {
         "volume": vid, "title": volume["title"], "version": volume["version"],
         "run_id": run_id, "status": "started", "kdp": kdp,
+        "editorial": dataclasses.asdict(options),
         "started": datetime.now(timezone.utc).isoformat(),
         "engine": _engine_identity("typst"),
         "inputs": [{"path": volume_path.name, "kind": "volume-manifest", "sha256": _sha256(source)}],
@@ -561,7 +576,15 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
                 def part_read(name, kind, _dir=part.dir):
                     return read_source(os.path.relpath(_dir / name, volume_dir), kind)
 
-                part.assembled = assemble_components(part.unit, part.dir, part_read, findings)
+                part.options = resolve(volume.get("editorial"), part.unit.get("editorial"),
+                                       preset_override=preset)
+                for field in _PAGE_OPTIONS:
+                    if getattr(part.options, field) != getattr(options, field):
+                        findings.append(Finding("editorial-scope", "warning",
+                            f"{part.manifest}: editorial {field} is set for the whole volume; "
+                            f"the part's {getattr(part.options, field)!r} is ignored"))
+                part.assembled = assemble_components(part.unit, part.dir, part_read, findings,
+                                                     part.options)
                 body = [(c, t) for c, t in part.assembled.pieces if not c["path"].endswith(suffix)]
                 part.sources = [(c, t) for c, t in part.assembled.pieces if c["path"].endswith(suffix)]
                 prefix = ""
@@ -682,10 +705,12 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
                                        "unresolved": len(apparatus.unresolved)}
             body = []
             for part in parts:
-                typ = markdown_to_typst(part.markdown, part.dir, root=root, marks=part.marks)
+                typ = markdown_to_typst(part.markdown, part.dir, root=root, marks=part.marks,
+                                        omission_mark=part.options.omission_mark)
                 if apparatus is not None and apparatus.part_locs.get(part.id):
                     marked = markdown_to_typst(apparatus.rendered[part.id], part.dir, root=root,
-                                               marks=part.marks, locs=apparatus.part_locs[part.id])
+                                               marks=part.marks, locs=apparatus.part_locs[part.id],
+                                               omission_mark=part.options.omission_mark)
                     # the markers print nothing and change nothing else
                     if LOC_CALL_RE.sub("", marked) != typ:
                         findings.append(Finding("apparatus-anchor", "error",

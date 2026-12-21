@@ -17,6 +17,7 @@ import json
 from collections import defaultdict
 from typing import NamedTuple
 
+from casebook.editorial import EditorialOptions, resolve
 from casebook.italics import italicize_citations
 from casebook.specs import validate_spec
 
@@ -37,8 +38,9 @@ class RemovalLog(list):
                                            "after": text[end:end + 120]})
 
 
-ELLIPSIS = ". . ."
-DELETION_NOTICE = "[Justice {author}'s {kind} opinion is omitted.]"
+# The omission mark, the deletion notice and the judge title in it are
+# editorial options (casebook/editorial.py): assemble() and verify read the
+# same resolved EditorialOptions.
 
 # A structural-role fence line: the opening `::: claim` / `::: subdivision` /
 # `::: disposition` / `::: quote` or the closing `:::`, each on a line of its
@@ -47,10 +49,6 @@ DELETION_NOTICE = "[Justice {author}'s {kind} opinion is omitted.]"
 ROLE_FENCE_RE = re.compile(
     r"^:::(?: (?:claim|subdivision|disposition|quote))?[ \t]*$", re.MULTILINE
 )
-
-# Companion rule 27: a quotation of this many words or more is a block quote
-# (no outer quotation marks); a shorter one stays inline in quotation marks.
-QUOTE_BLOCK_MIN_WORDS = 50
 
 _FOOTNOTE_TAIL_RE = re.compile(r"(?:\[\^[^\]\s]+\])+\Z")
 
@@ -1217,8 +1215,12 @@ def _place_figures(markdown: str, kept: list[str], figures: list[dict]) -> str:
     return "".join(out)
 
 
-def assemble(spec: dict, raw: str) -> AssembleResult:
+def assemble(spec: dict, raw: str, options: EditorialOptions | None = None) -> AssembleResult:
+    """Assemble one case under `options` (the resolved book and part
+    options; the spec's own `editorial` block is applied on top). None
+    means the defaults: the neutral preset."""
     validate_spec(spec)
+    opts = (options if options is not None else resolve()).for_case(spec)
     raw_chars = len(raw)
     working, fixes_applied = _apply_fixes(raw, spec.get("fixes", {}))
     source_labels = source_footnote_labels(working)
@@ -1245,6 +1247,7 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
         "fixes": fixes_applied,
         "quotations_lifted": [],
         "claim_quotes_lifted": [],
+        "editorial": opts.text_options(),
     }
     dropped_footnotes: set[str] = set()
     kept: list[str] = []  # keep-block texts, for figure anchor resolution
@@ -1283,7 +1286,7 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
     def flush_ellipsis(join: str) -> None:
         nonlocal pending_ellipsis
         if pending_ellipsis:
-            _append(ELLIPSIS, join)
+            _append(opts.omission_mark, join)
             pending_ellipsis = False
 
     def drop_ellipsis() -> None:
@@ -1353,15 +1356,7 @@ def assemble(spec: dict, raw: str) -> AssembleResult:
                 pending_ellipsis = True
             elif notice == "deletion-notice":
                 flush_ellipsis(_join_for(start))
-                _append(
-                    DELETION_NOTICE.format(
-                        author=block["author"],
-                        kind="dissenting"
-                        if block["opinion_type"] == "dissent"
-                        else "concurring",
-                    ),
-                    "para",
-                )
+                _append(opts.deletion_notice_text(spec, block), "para")
                 last_real_end = end
                 gap_open = False
             cursor = end
