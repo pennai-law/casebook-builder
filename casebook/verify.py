@@ -454,8 +454,10 @@ def _expected_markdown(spec: dict, raw: str, opts: EditorialOptions | None = Non
     if not transform:
         return markdown
     markdown, _ = strip_star_pages(markdown)
+    renamed_labels = frozenset(renamed_footnotes.get(l, l) for l in source_labels)
     markdown, _ = strip_citations(markdown, spec.get("strip_citations", []), spec.get("cut_citations", []),
-                                  string_cites=opts.string_cite_keep_first)
+                                  string_cites=opts.string_cite_keep_first,
+                                  citation_footnotes=renamed_labels if opts.drop_citation_only_footnotes else None)
     markdown, _ = italicize_citations(markdown, spec)
     return markdown
 
@@ -756,7 +758,10 @@ def verify_case(spec: dict, raw: str, candidate: AssembleResult | None = None,
 
     # 2b. Raw trace: independent of every removal helper (Rex Major 1).
     base_text = _expected_markdown(spec, raw, opts, transform=False)
-    findings.extend(_verify_edit_batches(spec, base_text, result, opts))
+    renames = {b["label"]: b["new_label"] for b in spec["blocks"]
+               if b["type"] == "footnote" and b["action"] == "renumber"}
+    note_labels = frozenset(renames.get(l, l) for l in source_footnote_labels(working))
+    findings.extend(_verify_edit_batches(spec, base_text, result, opts, note_labels))
     findings.extend(_lint_unlogged_changes(spec, raw, result.markdown, result.audit, opts))
 
     # Star-page rejoins (rule 20): every one is listed, since a join can
@@ -1007,6 +1012,88 @@ _VS_FIRST_RE = re.compile(
     rf"{_VS_CITE}\Z")
 
 
+# Editorial option citations.drop_citation_only_footnotes ("cite_note"
+# stage), verify's own grammar: a note body is citation sentences, each an
+# optional signal and authorities joined by "; ", ending in "." -- case
+# cites (_VS_CITE), Id./ibid. with pins, U.S.C. and C.F.R. sections, and
+# "Name, supra[, at N]".
+_VN_SIGNAL = r"(?:(?:[Ss]ee, e\.g\.,|[Ss]ee also|[Ss]ee generally|[Ss]ee|[Bb]ut see|[Cc]f\.|[Aa]ccord|E\.g\.,) )?"
+_VN_AUTHORITY = (
+    rf"(?:{_VS_CITE}"
+    r"|(?:[Ii]d|[Ii]bid)\.(?:,? at \d{1,5}(?:[-\u2013]\d{1,5})?(?:, \d{1,5}(?:[-\u2013]\d{1,5})?)*(?: (?:&|and) nn?\. ?\d{1,3})?)?"
+    r"|\d{1,3} (?:U\.\s?S\.\s?C\.(?: A\.)?|C\.\s?F\.\s?R\.) \u00a7{1,2} ?[\w.()\-\u2013]*[\w)]"
+    r"(?:(?:, | and | ?[-\u2013] ?)[\w.()]*[\w)])*(?: \(\d{4}(?: ed\.)?\))?"
+    r"|[A-Z][\w.'&\- ]{0,40}?, supra(?:, at \d{1,5}(?:[-\u2013]\d{1,5})?)?)"
+)
+_VN_SENTENCE = rf"{_VN_SIGNAL}{_VN_AUTHORITY}(?:; {_VN_SIGNAL}{_VN_AUTHORITY})*\."
+_VN_BODY_RE = re.compile(rf"{_VN_SENTENCE}(?: {_VN_SENTENCE})*")
+_VN_DEFINITION_RE = re.compile(r"(\n\n)?\[\^?(\d{1,4}|\*)\]:?[ \t]([^\n]+?)(\n\n)?")
+_VN_MARKER_RE = re.compile(r"\[\^?(\d{1,4}|\*)\]")
+_VN_DEFINITION_START_RE = re.compile(r"\[\^?(?:\d{1,4}|\*)\]:?[ \t]")
+
+
+def _cite_note_entry_problem(removed: str) -> str | None:
+    """Why an audit entry of kind cite_note is neither a footnote marker
+    nor a citation-only footnote paragraph."""
+    if _VN_MARKER_RE.fullmatch(removed):
+        return None
+    m = _VN_DEFINITION_RE.fullmatch(removed)
+    if not m or not _VN_BODY_RE.fullmatch(m.group(3).strip()):
+        return "is neither a footnote marker nor a citation-only footnote"
+    return None
+
+
+def _cite_note_problems(current: str, edits: list[dict], labels: frozenset) -> list[str]:
+    """Problems with one "cite_note" batch, judged on the text before it:
+    each definition removal is one whole citation-only paragraph of a
+    source footnote defined once, followed by another note or nothing;
+    each marker removal is an attached reference to a note removed in the
+    same batch; and no marker of a removed note survives the batch."""
+    problems: list[str] = []
+    dropped: set[str] = set()
+    markers: list[tuple[str, dict]] = []
+    for edit in edits:
+        old, start, end = edit["old"], edit["start"], edit["end"]
+        if edit["new"]:
+            problems.append(f"cite_note edit {old!r} replaces text; it may only delete")
+            continue
+        marker = _VN_MARKER_RE.fullmatch(old)
+        if marker:
+            if start == 0 or current[start - 1].isspace():
+                problems.append(f"cite_note marker {old!r} at {start} is not an attached reference")
+            markers.append((marker.group(1), edit))
+            continue
+        m = _VN_DEFINITION_RE.fullmatch(old)
+        if not m or bool(m.group(1)) == bool(m.group(4)) and not (start == 0 and end == len(current)):
+            problems.append(f"cite_note removal {old!r} is not one footnote paragraph")
+            continue
+        label, body = m.group(2), m.group(3).strip()
+        if label not in labels:
+            problems.append(f"cite_note removal of [{label}]: not a footnote the source defines")
+        if not _VN_BODY_RE.fullmatch(body):
+            problems.append(f"cite_note removal of [{label}]: its text is not citations only: {body[:80]!r}")
+        if len([d for d in _VN_DEFINITION_START_RE.finditer(current)
+                if _VN_MARKER_RE.match(current, d.start()).group(1) == label
+                and (d.start() == 0 or current[d.start() - 1] == "\n")]) != 1:
+            problems.append(f"cite_note removal of [{label}]: the note is not defined exactly once")
+        if m.group(1) and current[end:] and not current[end:].startswith("\n\n"):
+            problems.append(f"cite_note removal of [{label}] ends inside a paragraph")
+        rest = current[end:].lstrip("\n")
+        if rest and not _VN_DEFINITION_START_RE.match(rest):
+            problems.append(f"cite_note removal of [{label}]: a paragraph that may continue the note follows it")
+        dropped.add(label)
+    for label, edit in markers:
+        if label not in dropped:
+            problems.append(f"cite_note marker [{label}] removed but its note is kept")
+    if dropped:
+        removed_at = {(e["start"], e["end"]) for e in edits}
+        for m in _VN_MARKER_RE.finditer(current):
+            if m.group(1) in dropped and current[m.end():m.end() + 1] != "(" and not any(
+                    a <= m.start() and m.end() <= b for a, b in removed_at):
+                problems.append(f"marker [{m.group(1)}] of a removed citation-only note is left in the text")
+    return problems
+
+
 def _string_removal_problem(removed: str) -> str | None:
     """Why `removed` is not two or more '; '-joined case citations."""
     if not _VS_REMOVED_RE.fullmatch(removed):
@@ -1038,6 +1125,8 @@ def _invalid_citation(entry: dict) -> str | None:
     replacement = entry.get("replacement", "")
     if entry.get("kind") == "string":
         return "has a replacement" if replacement else _string_removal_problem(removed)
+    if entry.get("kind") == "cite_note":
+        return "has a replacement" if replacement else _cite_note_entry_problem(removed)
     if entry.get("kind") == "declared" and replacement:
         # A declared cut that keeps the authority its cite quotes: the
         # replacement is exactly that authority, and what goes is citation.
@@ -1092,7 +1181,8 @@ def _validate_removals(audit: dict) -> tuple[dict, list[str]]:
 
 
 def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult,
-                         opts: EditorialOptions | None = None) -> list[Finding]:
+                         opts: EditorialOptions | None = None,
+                         note_labels: frozenset = frozenset()) -> list[Finding]:
     """Independently replay source-authorized exact edits in ordered batches.
 
     Each batch's offsets address its immediate input and cannot overlap.
@@ -1114,7 +1204,7 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult,
     for batch in candidate.audit.get("edit_batches", []):
         stage = batch.get("stage")
         ranks = {"star": 0, "parallel": 1, "pins": 2, "record": 3, "declared": 3.5,
-                 "string": 3.6, "spacing": 3.7, "italic": 4}
+                 "string": 3.6, "cite_note": 3.65, "spacing": 3.7, "italic": 4}
         if stage not in ranks or ranks[stage] < previous:
             return findings + [Finding("provenance-ledger", "error", f"invalid or out-of-order transformation stage {stage!r}")]
         if stage in ("parallel", "pins", "record") and stage not in spec.get("strip_citations", []):
@@ -1123,6 +1213,19 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult,
             return findings + [Finding("provenance-ledger", "error",
                                        "undeclared citation transformation 'string': the editorial "
                                        "option citations.string_cite_keep_first is off")]
+        if stage == "cite_note" and not opts.drop_citation_only_footnotes:
+            return findings + [Finding("provenance-ledger", "error",
+                                       "undeclared citation transformation 'cite_note': the editorial "
+                                       "option citations.drop_citation_only_footnotes is off")]
+        if stage in ("string", "cite_note") and stage in seen_stages:
+            return findings + [Finding("provenance-ledger", "error", f"{stage} applied in more than one batch")]
+        if stage == "cite_note":
+            edits = [e for e in batch.get("edits", []) if isinstance(e, dict)]
+            if all(isinstance(e.get("start"), int) and isinstance(e.get("end"), int)
+                   and isinstance(e.get("old"), str) and isinstance(e.get("new"), str)
+                   and current[e["start"]:e["end"]] == e["old"] for e in edits):
+                for problem in _cite_note_problems(current, edits, note_labels):
+                    findings.append(Finding("invalid-removal", "error", f"{spec['id']}: {problem}"))
         if stage == "string" and "string" in seen_stages:
             return findings + [Finding("provenance-ledger", "error", "string-cite trimming applied in more than one batch")]
         if stage == "declared":
@@ -1181,6 +1284,8 @@ def _verify_edit_batches(spec: dict, base: str, candidate: AssembleResult,
                 if not problem and any(m.start() < end and start < m.end() for m in
                                        re.finditer(r"(?ms)^::: claim\s*\n.*?^:::[ \t]*$", current)):
                     problem = "citation removal intersects protected claim text"
+            elif stage == "cite_note":
+                problem = None  # judged as a batch above (_cite_note_problems)
             elif stage == "italic":
                 if old or new != "*":
                     problem = "emphasis may only insert an asterisk"

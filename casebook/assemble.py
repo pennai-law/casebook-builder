@@ -912,6 +912,64 @@ _STRING_CITE_RE = re.compile(
 )
 
 
+# --- editorial option citations.drop_citation_only_footnotes ----------------
+#
+# A source footnote whose whole text is citations goes, with every marker of
+# it. A citation-only text is one or more citation sentences, each a signal
+# at most, then authorities joined by "; ", ending in ".": case cites (as
+# above), "Id."/"id." with a pin, statutes and regulations ("35 U.S.C.
+# § 103(a)", "37 C.F.R. § 1.56"), and "Name, supra, at 5". Any
+# other word keeps the note. The note must be one paragraph (the next
+# paragraph is another note, or nothing), defined once, and every bracketed
+# occurrence of its number elsewhere must be an attached reference, so
+# nothing is left dangling. verify checks each removal with its own grammar
+# (verify._cite_note_problems).
+_CN_ID = r"(?:[Ii]d|[Ii]bid)\.(?:,? at \d{1,5}(?:[-\u2013]\d{1,5})?(?:, \d{1,5}(?:[-\u2013]\d{1,5})?)*(?: (?:&|and) nn?\. ?\d{1,3})?)?"
+_CN_CODE = (r"\d{1,3} (?:U\.\s?S\.\s?C\.(?: A\.)?|C\.\s?F\.\s?R\.) \u00a7{1,2} ?"
+            r"[\w.()\-\u2013]*[\w)](?:(?:, | and | ?[-\u2013] ?)[\w.()]*[\w)])*(?: \(\d{4}(?: ed\.)?\))?")
+_CN_SUPRA = r"[A-Z][\w.'&\- ]{0,40}?, supra(?:, at \d{1,5}(?:[-\u2013]\d{1,5})?)?"
+_CN_ITEM = rf"(?:{_SC_ELEMENT}|{_CN_ID}|{_CN_CODE}|{_CN_SUPRA})"
+_CN_SIGNAL = r"(?:(?:[Ss]ee, e\.g\.,|[Ss]ee also|[Ss]ee generally|[Ss]ee|[Bb]ut see|[Cc]f\.|[Aa]ccord|E\.g\.,) )?"
+_CN_SENTENCE = rf"{_CN_SIGNAL}{_CN_ITEM}(?:; {_CN_SIGNAL}{_CN_ITEM})*\."
+_CITATION_ONLY_RE = re.compile(rf"{_CN_SENTENCE}(?: {_CN_SENTENCE})*")
+
+
+def _citation_only_footnote_edits(markdown: str, labels: frozenset) -> list[tuple[int, int, str]]:
+    """(start, end, label) of each removal, in text order: the markers and
+    the definition paragraph (with the blank line before it) of every
+    citation-only source footnote."""
+    definitions = list(_FN_DEFINITION_RE.finditer(markdown))
+    defined: dict[str, int] = defaultdict(int)
+    for match in definitions:
+        defined[match.group(1)] += 1
+    edits: list[tuple[int, int, str]] = []
+    for match in definitions:
+        label = match.group(1)
+        if label not in labels or defined[label] != 1:
+            continue
+        start = match.start()
+        stop = markdown.find("\n\n", start)
+        end = len(markdown) if stop < 0 else stop
+        following = markdown[end:].lstrip("\n")
+        if following and not _FN_DEFINITION_RE.match(following):
+            continue  # a continuation paragraph may belong to the note
+        body = markdown[match.end():end].strip()
+        if "\n" in body or not _CITATION_ONLY_RE.fullmatch(body):
+            continue
+        markers = [m for m in _FN_MARKER_RE.finditer(markdown)
+                   if m.group(1) == label and m.start() != start]
+        if any(not _source_reference(markdown, m) for m in markers):
+            continue
+        if start >= 2 and markdown[start - 2:start] == "\n\n":
+            edits.append((start - 2, end, label))
+        elif stop >= 0:
+            edits.append((start, end + 2, label))
+        else:
+            edits.append((start, end, label))
+        edits.extend((m.start(), m.end(), label) for m in markers)
+    return sorted(edits)
+
+
 def _string_cite_edits(markdown: str) -> list[tuple[int, int]]:
     """(start, end) of the cites to remove: everything after the first cite
     of each qualifying string."""
@@ -926,7 +984,8 @@ _KEEP_AUTHORITY_RE = re.compile(r"[A-Z][^,()]{0,80}, (?:\d{1,4} [A-Z]|supra\b)")
 
 
 def strip_citations(markdown: str, kinds, cuts=(), *,
-                    string_cites: bool = False) -> tuple[str, list[dict]]:
+                    string_cites: bool = False,
+                    citation_footnotes: frozenset | None = None) -> tuple[str, list[dict]]:
     """Remove parallel, pin and/or record citations (companion rule 25).
 
     `kinds` is the spec's "strip_citations" list. Returns the cleaned text
@@ -946,7 +1005,11 @@ def strip_citations(markdown: str, kinds, cuts=(), *,
 
     `string_cites` (editorial option citations.string_cite_keep_first)
     trims each string of three or more case citations to its first, as
-    the "string" stage, after declared cuts.
+    the "string" stage, after declared cuts. `citation_footnotes`, when
+    not None, is the set of source footnote labels (after renumbering):
+    option citations.drop_citation_only_footnotes removes each
+    citation-only footnote among them with its markers, as the "cite_note"
+    stage, after string trimming.
     """
     removed = RemovalLog()
 
@@ -1071,6 +1134,18 @@ def strip_citations(markdown: str, kinds, cuts=(), *,
             removed.edit(markdown, start, end)
             removed.append({"kind": "string", "text": markdown[start:end].lstrip("; "),
                             "removed": markdown[start:end]})
+            out.append(markdown[last:start])
+            last = end
+        out.append(markdown[last:])
+        markdown = "".join(out)
+
+    if citation_footnotes is not None:
+        removed.begin("cite_note")
+        out, last = [], 0
+        for start, end, label in _citation_only_footnote_edits(markdown, citation_footnotes):
+            removed.edit(markdown, start, end)
+            removed.append({"kind": "cite_note", "label": label,
+                            "text": markdown[start:end].strip(), "removed": markdown[start:end]})
             out.append(markdown[last:start])
             last = end
         out.append(markdown[last:])
@@ -1471,6 +1546,8 @@ def assemble(spec: dict, raw: str, options: EditorialOptions | None = None) -> A
     markdown, audit["citations_removed"] = strip_citations(
         markdown, spec.get("strip_citations", []), spec.get("cut_citations", []),
         string_cites=opts.string_cite_keep_first,
+        citation_footnotes=(frozenset(renamed_footnotes.get(l, l) for l in source_labels)
+                            if opts.drop_citation_only_footnotes else None),
     )
     audit["edit_batches"].extend(getattr(audit["citations_removed"], "batches", []))
     # After citation stripping, so a removed cite never leaves a stray pair.
