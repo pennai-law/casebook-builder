@@ -84,9 +84,12 @@ def judge_title_for(spec: dict) -> str | None:
     """'Justice' or 'Judge' from the spec's citation, or None if the
     citation does not say."""
     citation = spec.get("citation", "")
-    if _JUSTICE_RE.search(citation):
+    # The earliest match places the court: subsequent history ("cert.
+    # denied, 516 U.S. 1070") follows the case's own cite.
+    justice, judge = _JUSTICE_RE.search(citation), _JUDGE_RE.search(citation)
+    if justice and (not judge or justice.start() < judge.start()):
         return "Justice"
-    if _JUDGE_RE.search(citation):
+    if judge:
         return "Judge"
     return None
 

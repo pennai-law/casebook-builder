@@ -200,3 +200,19 @@ def test_volume_manifest_accepts_book_level_block(tmp_path):
     (tmp_path / "bad.yaml").write_text(base + "editorial: {preset: house}\n")
     with pytest.raises(VolumeError):
         load_volume(tmp_path / "bad.yaml")
+
+
+def test_judge_title_ignores_supreme_court_subsequent_history():
+    from casebook.editorial import judge_title_for
+    spec = {"citation": "40 F.3d 1223 (Fed. Cir. 1994), cert. denied, 516 U.S. 1070 (1996)"}
+    assert judge_title_for(spec) == "Judge"
+
+
+def test_unit_build_reads_the_volume_editorial_block(tmp_path):
+    from casebook.build import _volume_editorial
+    (tmp_path / "part01.yaml").write_text("id: part01\n")
+    (tmp_path / "volume.yaml").write_text(
+        "id: v\nparts: [part01.yaml]\neditorial: {preset: wagner-patent}\n")
+    assert _volume_editorial(tmp_path / "part01.yaml") == {"preset": "wagner-patent"}
+    (tmp_path / "other.yaml").write_text("id: other\n")
+    assert _volume_editorial(tmp_path / "other.yaml") is None

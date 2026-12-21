@@ -32,7 +32,7 @@ def _mark(text: str) -> str:
     return f"{INSERT_OPEN}{text}{INSERT_CLOSE}"
 
 
-def render_preview(spec: dict, raw: str) -> str:
+def render_preview(spec: dict, raw: str, options=None) -> str:
     """Render `raw` with omitted spans struck through and inserted content
     marked.
 
@@ -46,10 +46,13 @@ def render_preview(spec: dict, raw: str) -> str:
     anchored block. Silently dropping them, as this used to, hid from the
     review artefact exactly the content that is NOT verbatim -- the content
     a human reviewer is there to judge.
+
+    `options` are the book's resolved editorial options (as for
+    `assemble`); None means the neutral defaults.
     """
     validate_spec(spec)
     working, _ = _apply_fixes(raw, spec.get("fixes", {}))
-    result = assemble(spec, raw)
+    result = assemble(spec, raw, options)
     spans: list[tuple[int, int]] = []
     additions: list[tuple[int, str]] = []
     fences: list[tuple[int, str]] = []

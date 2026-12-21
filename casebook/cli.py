@@ -10,7 +10,7 @@ from pathlib import Path
 from casebook import __version__
 from casebook.assemble import AnchorError
 from casebook.build import RENDERERS, UnitError, build_unit, default_out_dir
-from casebook.editorial import PRESETS, TRIMS, EditorialError
+from casebook.editorial import PRESETS, TRIMS, EditorialError, resolve
 from casebook.preview import render_preview
 from casebook.specs import SpecError, load_spec
 from casebook.timing import summarise
@@ -238,12 +238,14 @@ def _run_preview(args: list[str]) -> int:
         "--out", type=Path, default=None,
         help="where to write the preview (default: <spec dir>/<spec stem>.preview.md)",
     )
+    _add_preset_flag(parser)
     opts = parser.parse_args(args)
 
     out_path = opts.out or opts.spec.parent / f"{opts.spec.stem}.preview.md"
     try:
         spec = load_spec(opts.spec)
-        text = render_preview(spec, opts.raw.read_text())
+        text = render_preview(spec, opts.raw.read_text(),
+                              resolve(preset_override=opts.preset))
     except INPUT_ERRORS as exc:
         print(f"preview failed: {exc}", file=sys.stderr)
         return 1

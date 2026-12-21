@@ -319,6 +319,25 @@ def verify_components(unit: dict, assembled: AssembledUnit, content_dir: Path) -
     return findings
 
 
+def _volume_editorial(unit_path: Path) -> dict | None:
+    """The `editorial:` block of the volume manifest beside `unit_path`
+    that lists it among its parts, so a unit built alone gets the book's
+    options. None when no such volume names it."""
+    unit_path = Path(unit_path).resolve()
+    for candidate in sorted(unit_path.parent.glob("*.yaml")):
+        if candidate.resolve() == unit_path:
+            continue
+        try:
+            data = yaml.safe_load(candidate.read_text())
+        except (OSError, yaml.YAMLError):
+            continue
+        if not isinstance(data, dict) or not isinstance(data.get("parts"), list):
+            continue
+        if any((candidate.parent / str(p)).resolve() == unit_path for p in data["parts"]):
+            return data.get("editorial")
+    return None
+
+
 def build_unit(
     unit_path: Path,
     out_dir: Path | None = None,
@@ -381,7 +400,8 @@ def build_unit(
         unit_source = unit_path.read_bytes()
         unit = _parse_unit(unit_source)
     unit_id = unit["id"]
-    options = resolve(unit.get("editorial"), preset_override=preset)
+    options = resolve(_volume_editorial(unit_path), unit.get("editorial"),
+                      preset_override=preset)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     # run_id is caller metadata; generate our own safe, collision-resistant
