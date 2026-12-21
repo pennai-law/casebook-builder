@@ -23,8 +23,8 @@ def _git_grep(*args: str) -> list[str]:
 def test_no_private_strings():
     if not (REPO_ROOT / ".git").exists():
         pytest.skip("not a git checkout")
-    hits = _git_grep("-E", r"Box-Box|/Users/|another-tool|\.granola")
-    hits += _git_grep("-w", "-e", "a commercial casebook")
+    # Absolute home paths and cloud-sync mounts never belong in the tree.
+    hits = _git_grep("-E", r"/Users/[A-Za-z]|/home/[A-Za-z]|CloudStorage/|Box-Box")
     assert hits == [], "private strings in tracked files:\n" + "\n".join(hits)
 
 
