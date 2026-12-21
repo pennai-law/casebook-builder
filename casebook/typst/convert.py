@@ -380,6 +380,39 @@ CASE_HEADING_RE = re.compile(
     r"^(?P<name>.+?),\s+"
     r"(?P<cite>\d+\s+[A-Z].*?\(\s*[^()]*\d{4}\s*\)(?:\s*\([^()]*\))*)\s*$"
 )
+# The court a case caption's citation names, for the court line (editorial
+# option case_heading.court_line). Only courts the citation identifies
+# unambiguously; anything else prints no court line.
+_ORDINALS = {"1st": "First", "2d": "Second", "2nd": "Second", "3d": "Third", "3rd": "Third",
+             "4th": "Fourth", "5th": "Fifth", "6th": "Sixth", "7th": "Seventh",
+             "8th": "Eighth", "9th": "Ninth", "10th": "Tenth", "11th": "Eleventh"}
+_SCOTUS_CITE_RE = re.compile(r"\b\d{1,4} (?:U\.\s?S\.\s+(?:\(\d{1,3} [A-Z][a-z]+\.?\)\s+)?\d|S\.\s?Ct\.|L\.\s?Ed\.)")
+_CIRCUIT_RE = re.compile(r"\((?:[^()]*?\s)?(Fed\.|D\.C\.|\d{1,2}(?:st|nd|rd|th|d)) Cir\.")
+
+
+def court_for_citation(cite: str) -> str | None:
+    """The court's name from a case citation, or None."""
+    if _SCOTUS_CITE_RE.search(cite):
+        return "Supreme Court of the United States"
+    circuit = _CIRCUIT_RE.search(cite)
+    if circuit:
+        which = circuit.group(1)
+        if which == "Fed.":
+            return "United States Court of Appeals for the Federal Circuit"
+        if which == "D.C.":
+            return "United States Court of Appeals for the District of Columbia Circuit"
+        if which in _ORDINALS:
+            return f"United States Court of Appeals for the {_ORDINALS[which]} Circuit"
+        return None
+    if re.search(r"\(C\.C\.P\.A\.", cite):
+        return "United States Court of Customs and Patent Appeals"
+    if re.search(r"\bFed\.\s?Cl\.", cite):
+        return "United States Court of Federal Claims"
+    if re.search(r"\bCt\.\s?Cl\.", cite):
+        return "United States Court of Claims"
+    return None
+
+
 PART_HEADING_RE = re.compile(r"^Part\s+(?P<number>[\w.]+)\s*[\u2014\u2013-]+\s*(?P<title>.+)$")
 SECTION_NUM_RE = re.compile(r"^(?P<num>\d+(?:\.\d+)+)\s+(?P<title>.+)$")
 # A Notes head is exactly "Notes", or a qualified plural "Notes on <topic>".
@@ -591,10 +624,11 @@ _MARK_PREFIX = "#cb-mark("
 class _Converter:
     def __init__(self, markdown: str, base_dir: Path, root: Path | None,
                  marks: dict[int, str] | None = None, locs: list[str] | None = None,
-                 omission_mark: str | None = None):
+                 omission_mark: str | None = None, court_line: bool = False):
         self.lines = markdown.splitlines()
         # A paragraph that is exactly the omission mark is set as #ellipsis.
         self.omission_mark = omission_mark if omission_mark is not None else resolve().omission_mark
+        self.court_line = court_line
         self.locs = list(locs or [])
         # line index -> mark id; each becomes #cb-mark("id") before the
         # block that starts at (or first after) that line
@@ -945,8 +979,10 @@ class _Converter:
                 text = s[3:].strip()
                 case = CASE_HEADING_RE.match(text)
                 if case:
+                    court = court_for_citation(case.group("cite")) if self.court_line else None
+                    court_arg = f", court: {tstr(court)}" if court else ""
                     out.append(f"#case-caption([{self._inline(case.group('name').strip(), i)}], "
-                               f"[{self._inline(case.group('cite').strip(), i)}])")
+                               f"[{self._inline(case.group('cite').strip(), i)}]{court_arg})")
                     case_scope = True
                 else:
                     out.append(f"#subhead(2, [{self._inline(text, i)}])")
@@ -1085,16 +1121,16 @@ class _Converter:
 
 def convert(markdown: str, base_dir: Path, root: Path | None = None,
             marks: dict[int, str] | None = None, locs: list[str] | None = None,
-            omission_mark: str | None = None) -> Conversion:
+            omission_mark: str | None = None, court_line: bool = False) -> Conversion:
     """Like markdown_to_typst, also returning the lines that fell through
     to a plain paragraph although they look like structure."""
-    return _Converter(markdown, base_dir, root, marks, locs, omission_mark).convert()
+    return _Converter(markdown, base_dir, root, marks, locs, omission_mark, court_line).convert()
 
 
 def markdown_to_typst(markdown: str, base_dir: Path, root: Path | None = None,
                       marks: dict[int, str] | None = None,
                       locs: list[str] | None = None,
-                      omission_mark: str | None = None) -> str:
+                      omission_mark: str | None = None, court_line: bool = False) -> str:
     """Typst markup for assembled casebook markdown.
 
     `base_dir` resolves figure paths, as in render.build_story. Figure paths
@@ -1116,5 +1152,7 @@ def markdown_to_typst(markdown: str, base_dir: Path, root: Path | None = None,
 
     `omission_mark` is the editorial option (default: the neutral preset's):
     a paragraph that is exactly the mark is set as `#ellipsis(mark)`.
+    `court_line` (option case_heading.court_line) passes each case
+    caption the court its citation names (`court_for_citation`), if any.
     """
-    return convert(markdown, base_dir, root, marks, locs, omission_mark).typst
+    return convert(markdown, base_dir, root, marks, locs, omission_mark, court_line).typst

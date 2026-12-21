@@ -431,18 +431,23 @@ def build_page_map(raw: dict, pages: int, parts: list[_Part], ids: dict[str, dic
     return page_map, findings
 
 
-def _page_texts(pdf: Path, first: int, last: int) -> list[str]:
+def _page_texts(pdf: Path, first: int, last: int, trim: str | None = None) -> list[str]:
     """Each page's printed content (head and foot bands left out), as
-    verify_pdf reads it."""
+    verify_pdf reads it. `trim`: the volume's layout option (the page map
+    records it); default 7 x 10."""
     import pymupdf
-    from casebook.verify import _typst_page_streams
+    from casebook.verify import _PRESENTATION, _typst_page_streams
     texts = []
-    with pymupdf.open(pdf) as doc:
-        for p in range(first, last + 1):
-            streams = _typst_page_streams(doc[p - 1], p)
-            lines = streams["body"] + streams["figures"] + [t for _c, t, _y in streams["tables"]] \
-                + streams["footnotes"]
-            texts.append("\n".join(lines))
+    token = _PRESENTATION.set(dataclasses.replace(resolve(), trim=trim) if trim else None)
+    try:
+        with pymupdf.open(pdf) as doc:
+            for p in range(first, last + 1):
+                streams = _typst_page_streams(doc[p - 1], p)
+                lines = streams["body"] + streams["figures"] + [t for _c, t, _y in streams["tables"]] \
+                    + streams["footnotes"]
+                texts.append("\n".join(lines))
+    finally:
+        _PRESENTATION.reset(token)
     return texts
 
 
@@ -461,7 +466,7 @@ def locate(page_map_path: Path, component: str, snippet: str, *, unit: str | Non
     want = _normalise(snippet)
     for comp in candidates:
         first, last = comp["page"], comp["last_page"]
-        texts = _page_texts(pdf, first, last)
+        texts = _page_texts(pdf, first, last, page_map.get("trim"))
         vocabulary = _vocabulary("\n".join(texts) + "\n" + snippet)
         want = _normalise(snippet, vocabulary)
         whole = _normalise("\n".join(texts), vocabulary)
@@ -706,11 +711,13 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
             body = []
             for part in parts:
                 typ = markdown_to_typst(part.markdown, part.dir, root=root, marks=part.marks,
-                                        omission_mark=part.options.omission_mark)
+                                        omission_mark=part.options.omission_mark,
+                                        court_line=options.case_heading_court_line)
                 if apparatus is not None and apparatus.part_locs.get(part.id):
                     marked = markdown_to_typst(apparatus.rendered[part.id], part.dir, root=root,
                                                marks=part.marks, locs=apparatus.part_locs[part.id],
-                                               omission_mark=part.options.omission_mark)
+                                               omission_mark=part.options.omission_mark,
+                                        court_line=options.case_heading_court_line)
                     # the markers print nothing and change nothing else
                     if LOC_CALL_RE.sub("", marked) != typ:
                         findings.append(Finding("apparatus-anchor", "error",
@@ -746,7 +753,8 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
                 + front + "\n#body-start()\n\n" + "\n\n".join(body) + "\n\n" + back
                 + "#page-map-export()\n")
             warnings, raw_map = compile_private(source_text, out_pdf, root, list(assets),
-                                                assets, query=PAGE_MAP_QUERY)
+                                                assets, query=PAGE_MAP_QUERY,
+                                                inputs=options.typst_inputs())
             findings.extend(Finding("typst-warning", "warning", w) for w in warnings)
 
         import pymupdf
@@ -755,6 +763,7 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
         page_map, map_findings = build_page_map(raw_map, pages, parts, ids, vid, pdf_name,
                                                 apparatus)
         findings.extend(map_findings)
+        page_map["trim"] = options.trim
         _atomic_json(run_dir / "page-map.json", page_map)
         record["pages"] = pages
         record["body_start"] = page_map["body_start"]
@@ -780,7 +789,7 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
                 try:
                     found = verify_pdf(sub, markdown, renderer="typst", base_dir=base,
                                        asset_bytes=part_assets, require_footnote_links=linked,
-                                       statute_callout=name != "statutes")
+                                       statute_callout=name != "statutes", options=options)
                 finally:
                     sub.unlink(missing_ok=True)
                 findings.extend(Finding(f.check, f.severity, f"[{name}, pages {first}-{last}] {f.message}")
@@ -799,7 +808,7 @@ def build_volume(volume_path: Path, out_dir: Path | None = None, kdp: bool = Tru
         if kdp:
             from casebook.preflight import kdp_preflight
             with stage("preflight"):
-                pre = kdp_preflight(out_pdf, page_map)
+                pre = kdp_preflight(out_pdf, page_map, trim=options.trim)
             _atomic_json(run_dir / "preflight.json",
                          {"pdf": pdf_name, "passed": not any(f.severity == "error" for f in pre),
                           "findings": [f._asdict() for f in pre]})

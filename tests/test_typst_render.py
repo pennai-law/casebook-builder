@@ -753,12 +753,12 @@ def test_same_stem_concurrent_render_has_private_source(tmp_path, monkeypatch):
     sources = []
     compile_pdf = render.compile_typst
 
-    def controlled_compile(source, out_pdf, root):
+    def controlled_compile(source, out_pdf, root, inputs=None):
         sources.append(source)
         if "VERSION-A" in source.read_text():
             entered.set()
             assert release.wait(20)
-        return compile_pdf(source, out_pdf, root)
+        return compile_pdf(source, out_pdf, root, inputs)
 
     monkeypatch.setattr(render, "compile_typst", controlled_compile)
     body = "The court affirmed the judgment."

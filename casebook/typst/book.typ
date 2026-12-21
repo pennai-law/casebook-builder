@@ -22,13 +22,23 @@
 #let indent = 1.5em
 #let gap = lead - body-size          // leading between lines, no par spacing
 
+// ---- editorial options -------------------------------------------------------
+// The build passes the resolved editorial options (casebook/editorial.py)
+// as `typst compile --input` values. The defaults are the 7 x 10 design
+// and the neutral preset, for a source compiled without them.
+#let option(key, default) = sys.inputs.at(key, default: default)
+#let points(key, default) = float(option(key, str(default))) * 1pt
+#let notes-banner = option("cb-notes-banner", "Notes")
+#let case-heading-style = option("cb-case-heading", "ruled-sans")
+#let court-line = option("cb-court-line", "false") == "true"
+
 // ---- page geometry (trim and mirrored margins) -----------------------------
-#let trim-width = 504pt
-#let trim-height = 720pt
-#let margin-inside = 76pt
-#let margin-outside = 70pt
-#let margin-top = 66pt
-#let margin-bottom = 66pt
+#let trim-width = points("cb-trim-width", 504)
+#let trim-height = points("cb-trim-height", 720)
+#let margin-inside = points("cb-margin-inside", 76)
+#let margin-outside = points("cb-margin-outside", 70)
+#let margin-top = points("cb-margin-top", 66)
+#let margin-bottom = points("cb-margin-bottom", 66)
 #let text-measure = trim-width - margin-inside - margin-outside
 #let text-height = trim-height - margin-top - margin-bottom
 
@@ -264,25 +274,41 @@
   })
 }
 
-// With no title, the head is "NOTES"; "Notes on <topic>" prints its full text as written (the verifier compares body text case-sensitively).
+// With no title, the head is the Notes banner (an editorial option, default
+// "Notes") in capitals; "Notes on <topic>" prints its full text as written
+// (the verifier compares body text case-sensitively).
 #let notes-head(title: none) = block(above: 20pt, below: 9pt, sticky: true, {
-  toc-entry("notes", none, if title == none { [Notes] } else { title })
+  toc-entry("notes", none, if title == none { notes-banner } else { title })
   set par(first-line-indent: 0pt, justify: false)
-  text(font: sans, weight: "bold", size: 11pt, tracking: 0.02em, if title == none { [NOTES] } else { title })
+  text(font: sans, weight: "bold", size: 11pt, tracking: 0.02em, if title == none { upper(notes-banner) } else { title })
 })
 
 // ---- case caption --------------------------------------------------------------------
-// Title in Cabin 12.5 pt over a full-width rule, citation below in Cabin
-// 8.5 pt. Sticky, as is the judge line, so a caption always keeps company
-// with the opinion's first lines.
-#let case-caption(name, cite) = block(above: 20pt, below: 12pt, sticky: true,
-                                      breakable: false, width: 100%, {
+// The case heading style is an editorial option. "ruled-sans": title in
+// Cabin 12.5 pt over a full-width rule, citation below in Cabin 8.5 pt.
+// "centered-bold": title centered in bold serif 12.5 pt, citation centered
+// below. With the court-line option, the court's name (the converter
+// derives it from the citation) prints under the citation. Sticky, as is
+// the judge line, so a caption always keeps company with the opinion's
+// first lines.
+#let case-caption(name, cite, court: none) = block(above: 20pt, below: 12pt, sticky: true,
+                                                   breakable: false, width: 100%, {
   toc-entry("case", none, name)
   set par(first-line-indent: 0pt, justify: false, leading: 3pt)
-  stack(dir: ttb, spacing: 3.5pt,
-    text(font: sans, size: 12.5pt, hyphenate: false, name),
-    line(length: 100%, stroke: rule-weight),
-    pad(left: 14pt, top: 1.5pt, text(font: sans, size: 8.5pt, hyphenate: false, cite)))
+  let court = if court-line and court != none { court } else { none }
+  if case-heading-style == "centered-bold" {
+    set align(center)
+    stack(dir: ttb, spacing: 5pt,
+      text(size: 12.5pt, weight: "bold", hyphenate: false, name),
+      text(size: body-size, hyphenate: false, cite),
+      ..if court != none { (text(size: body-size, style: "italic", hyphenate: false, court),) })
+  } else {
+    stack(dir: ttb, spacing: 3.5pt,
+      text(font: sans, size: 12.5pt, hyphenate: false, name),
+      line(length: 100%, stroke: rule-weight),
+      pad(left: 14pt, top: 1.5pt, text(font: sans, size: 8.5pt, hyphenate: false, cite)),
+      ..if court != none { (pad(left: 14pt, text(font: sans, size: 8.5pt, hyphenate: false, court)),) })
+  }
 })
 
 #let judge(body) = block(above: gap, below: gap, sticky: true, width: 100%,

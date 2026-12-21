@@ -459,14 +459,16 @@ def build_unit(
         with stage("verify_pdf", unit_id, log_path=timing_log, run_id=run_id):
             findings.extend(verify_pdf(out_path, markdown, renderer=renderer,
                                        base_dir=content_dir, asset_bytes=assets,
-                                       require_footnote_links=renderer == "typst"))
+                                       require_footnote_links=renderer == "typst",
+                                       options=options))
             if kdp and not any(f.severity == "error" for f in findings):
                 # Verify live note links before removing them for print, then
                 # recheck the actual stripped artifact that will be delivered.
                 from casebook.typst.render import strip_for_kdp
                 strip_for_kdp(out_path)
                 findings.extend(verify_pdf(out_path, markdown, renderer=renderer,
-                                           base_dir=content_dir, asset_bytes=assets))
+                                           base_dir=content_dir, asset_bytes=assets,
+                                           options=options))
 
         findings.extend(_changed_inputs(record["inputs"], content_dir))
         if _engine_identity(renderer) != record["engine"]:

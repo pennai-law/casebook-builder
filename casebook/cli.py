@@ -10,6 +10,7 @@ from pathlib import Path
 from casebook import __version__
 from casebook.assemble import AnchorError
 from casebook.build import RENDERERS, UnitError, build_unit, default_out_dir
+from casebook.editorial import PRESETS, TRIMS, EditorialError
 from casebook.preview import render_preview
 from casebook.specs import SpecError, load_spec
 from casebook.timing import summarise
@@ -27,7 +28,7 @@ IMPLEMENTED = ("build", "preview", "build-volume", "preflight", "locate")
 # timing summary.
 from casebook.volume import VolumeError
 
-INPUT_ERRORS = (UnitError, SpecError, AnchorError, OSError,
+INPUT_ERRORS = (UnitError, SpecError, AnchorError, OSError, EditorialError,
                 TypstMissing, TypstError, FigureOutsideRoot, VolumeError)
 
 
@@ -66,6 +67,14 @@ def _print_timing_summary(timing_log: Path, run_id: str) -> None:
     _print_stage_table(summarise(timing_log))
 
 
+def _add_preset_flag(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--preset", choices=sorted(PRESETS), default=None,
+        help="editorial preset for this run, in place of the one the manifests "
+             "resolve to (their explicit editorial settings still apply)",
+    )
+
+
 def _run_build(args: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="casebook build")
     parser.add_argument("unit", type=Path, help="path to the unit manifest (YAML)")
@@ -82,6 +91,7 @@ def _run_build(args: list[str]) -> int:
         help="KDP interior file: no draft line, metadata, bookmarks or links "
              "(typst only)",
     )
+    _add_preset_flag(parser)
     opts = parser.parse_args(args)
     if opts.kdp and opts.renderer != "typst":
         parser.error("--kdp needs --renderer typst")
@@ -98,7 +108,7 @@ def _run_build(args: list[str]) -> int:
     try:
         exit_code, findings, pdf_path = build_unit(
             opts.unit, out_dir, timing_log=timing_log, run_id=run_id,
-            renderer=opts.renderer, kdp=opts.kdp,
+            renderer=opts.renderer, kdp=opts.kdp, preset=opts.preset,
         )
     except INPUT_ERRORS as exc:
         print(f"build failed: {exc}")
@@ -144,13 +154,15 @@ def _run_build_volume(args: list[str]) -> int:
                         help="KDP print interior: no draft line; links, metadata and "
                              "bookmarks stripped and the stripped file reverified; "
                              "KDP preflight run")
+    _add_preset_flag(parser)
     opts = parser.parse_args(args)
     run_id = uuid.uuid4().hex
     try:
         out_dir = opts.out or default_volume_out_dir(opts.volume, load_volume(opts.volume)["id"])
         timing_log = out_dir / "timings.jsonl"
         exit_code, findings, pdf_path = build_volume(opts.volume, out_dir, kdp=opts.kdp,
-                                                     timing_log=timing_log, run_id=run_id)
+                                                     timing_log=timing_log, run_id=run_id,
+                                                     preset=opts.preset)
     except INPUT_ERRORS as exc:
         print(f"build-volume failed: {exc}")
         return 1
@@ -179,9 +191,11 @@ def _run_preflight(args: list[str]) -> int:
     parser.add_argument("pdf", type=Path)
     parser.add_argument("--page-map", type=Path, default=None,
                         help="the volume's page map (default: found beside the PDF)")
+    parser.add_argument("--trim", choices=sorted(TRIMS), default=None,
+                        help="the trim size the PDF was set at (default: the page map's, else 7x10)")
     opts = parser.parse_args(args)
     try:
-        findings = kdp_preflight(opts.pdf, opts.page_map)
+        findings = kdp_preflight(opts.pdf, opts.page_map, trim=opts.trim)
     except INPUT_ERRORS as exc:
         print(f"preflight failed: {exc}")
         return 1

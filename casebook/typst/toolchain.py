@@ -40,7 +40,15 @@ def find_typst() -> Path:
     return Path(exe)
 
 
-def compile_typst(source: Path, out_pdf: Path, root: Path) -> list[str]:
+def _input_args(inputs: dict[str, str] | None) -> list[str]:
+    """`--input key=value` pairs (the editorial options the template reads
+    through `sys.inputs`)."""
+    return [arg for key, value in sorted((inputs or {}).items())
+            for arg in ("--input", f"{key}={value}")]
+
+
+def compile_typst(source: Path, out_pdf: Path, root: Path,
+                  inputs: dict[str, str] | None = None) -> list[str]:
     """Compile source to out_pdf. Fonts come only from FONT_DIR plus the
     faces embedded in Typst itself (Libertinus Serif); system fonts are
     ignored, so the macOS "Baskerville" can never be picked up.
@@ -49,7 +57,7 @@ def compile_typst(source: Path, out_pdf: Path, root: Path) -> list[str]:
     which a successful compile used to discard)."""
     cmd = [str(find_typst()), "compile", "--root", str(root),
            "--font-path", str(FONT_DIR), "--ignore-system-fonts",
-           str(source), str(out_pdf)]
+           *_input_args(inputs), str(source), str(out_pdf)]
     proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
     if proc.returncode != 0:
         raise TypstError(proc.stderr)
@@ -57,14 +65,15 @@ def compile_typst(source: Path, out_pdf: Path, root: Path) -> list[str]:
     return _warnings(proc.stderr)
 
 
-def eval_typst(source: Path, root: Path, expression: str):
+def eval_typst(source: Path, root: Path, expression: str,
+               inputs: dict[str, str] | None = None):
     """Evaluate `expression` in the context of the compiled document
     `source` (`typst eval --in`, same fonts and root as compile_typst) and
     return the JSON-decoded value. Used to read labels' pages back."""
     import json
     cmd = [str(find_typst()), "eval", "--in", str(source), "--root", str(root),
            "--font-path", str(FONT_DIR), "--ignore-system-fonts",
-           "--format", "json", expression]
+           *_input_args(inputs), "--format", "json", expression]
     proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
     if proc.returncode != 0:
         raise TypstError(proc.stderr)

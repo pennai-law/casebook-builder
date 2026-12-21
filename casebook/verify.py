@@ -2076,6 +2076,12 @@ def _typst_subhead_as_typeset(match: re.Match) -> str:
     subhead. Display, so its own chunk either way."""
     split = split_case_heading(match.group(1))
     heading = f"{split[0]}{_CHUNK_BOUNDARY}{split[1]}" if split else match.group(1)
+    if split and _presentation().case_heading_court_line:
+        from casebook.typst.convert import CASE_HEADING_RE, court_for_citation
+        case = CASE_HEADING_RE.match(match.group(1).strip())
+        court = court_for_citation(case.group("cite")) if case else None
+        if court:
+            heading += f"{_CHUNK_BOUNDARY}{court}"
     return f"{_CHUNK_BOUNDARY}{heading}{_CHUNK_BOUNDARY}"
 
 
@@ -2117,6 +2123,15 @@ def _typst_quotes_and_code(line: str) -> str:
 # False while verifying a range set in appendix style, whose statute blocks
 # print their label without the "STATUTE:" callout (the statutes appendix).
 _STATUTE_CALLOUT: contextvars.ContextVar[bool] = contextvars.ContextVar("statute_callout", default=True)
+# The editorial options the PDF was rendered under (verify_pdf's `options`):
+# trim and margins, the Notes banner and the court line. None: the neutral
+# defaults.
+_PRESENTATION: contextvars.ContextVar = contextvars.ContextVar("presentation", default=None)
+
+
+def _presentation() -> EditorialOptions:
+    options = _PRESENTATION.get()
+    return options if options is not None else resolve()
 
 
 def _sentences(markdown: str, renderer: str = "reportlab", *, exact: bool = False) -> list[str]:
@@ -2188,8 +2203,10 @@ def _sentences(markdown: str, renderer: str = "reportlab", *, exact: bool = Fals
         text = re.sub(r"(?m)^:::(statute|claim)\s*(.*)$",
                       lambda m: _CHUNK_BOUNDARY + ("STATUTE: " if exact and m[1] == "statute" and _STATUTE_CALLOUT.get() else "")
                       + m[2] + _CHUNK_BOUNDARY, text)
-        if exact:
-            text = re.sub(r"(?im)^###\s+notes\.?$", "### NOTES", text)
+        # A bare Notes head prints the Notes banner (an editorial option),
+        # in capitals.
+        banner = _presentation().notes_banner
+        text = re.sub(r"(?im)^###\s+notes\.?$", lambda _m: "### " + (banner.upper() if exact else banner), text)
     text = re.sub(r"(?m)^:::\s*$", "", text)
     text = re.sub(r"(?m)^:::(?:statute|claim)\s*(.*)$", r"\1", text)
     text = IMAGE_LINE_RE.sub(_figure_as_typeset, text)
@@ -2304,16 +2321,14 @@ def _chunks(normalised_sentence: str, size: int = 10) -> list[str]:
 _REPORTLAB_BODY_CLIP = (LEFT_MARGIN, TOP_MARGIN, PAGE_WIDTH - RIGHT_MARGIN,
                         PAGE_HEIGHT - BOTTOM_MARGIN)
 
-# The Typst book's page (casebook/typst/book.typ, Global Constraints of the
-# KDP plan): trim 504 x 720 pt, mirrored margins, inside 76 and outside 70,
-# top and bottom 66.
-TYPST_PAGE_WIDTH, TYPST_PAGE_HEIGHT = 504, 720
-TYPST_INSIDE, TYPST_OUTSIDE, TYPST_TOP, TYPST_BOTTOM = 76, 70, 66, 66
+# The Typst book's page comes from the editorial layout option
+# (editorial.trim_geometry): 7 x 10 is 504 x 720 pt with mirrored margins,
+# inside 76, outside 70, top and bottom 66; other trims scale them.
 # The footnote separator: a 1 in rule at the body's left edge.
 _FOOTNOTE_RULE_LENGTH = 72
 
 
-def body_clip(page_number: int) -> tuple[float, float, float, float]:
+def body_clip(page_number: int, geometry=None) -> tuple[float, float, float, float]:
     """The Typst book's body frame on 1-based page `page_number`, as
     (x0, y0, x1, y1) in pymupdf's top-left-origin coordinates.
 
@@ -2322,19 +2337,24 @@ def body_clip(page_number: int) -> tuple[float, float, float, float]:
     The head band above and the foot band below (running head, folio,
     opener folio, draft line) lie outside it; footnotes print inside it,
     below their rule, and are told apart by `_typst_page_streams`.
+    `geometry` (editorial.Geometry) defaults to the trim of the options
+    verify_pdf was given (7 x 10 without any).
     """
+    g = geometry if geometry is not None else _presentation().geometry()
     if page_number % 2:
-        left, right = TYPST_INSIDE, TYPST_OUTSIDE
+        left, right = g.inside, g.outside
     else:
-        left, right = TYPST_OUTSIDE, TYPST_INSIDE
-    return (left, TYPST_TOP, TYPST_PAGE_WIDTH - right, TYPST_PAGE_HEIGHT - TYPST_BOTTOM)
+        left, right = g.outside, g.inside
+    return (left, g.top, g.width - right, g.height - g.bottom)
 
 
 def _detect_renderer(doc) -> str:
-    """"typst" for the Typst book's 504 x 720 pt trim, else "reportlab"."""
+    """Return "typst" for the Typst book's configured trim (504 x 720 pt
+    by default), else "reportlab"."""
+    g = _presentation().geometry()
     if len(doc) and all(
-        abs(page.rect.width - TYPST_PAGE_WIDTH) < 0.5
-        and abs(page.rect.height - TYPST_PAGE_HEIGHT) < 0.5
+        abs(page.rect.width - g.width) < 0.5
+        and abs(page.rect.height - g.height) < 0.5
         for page in doc
     ):
         return "typst"
@@ -2731,7 +2751,7 @@ def _verify_table_cells(doc, markdown: str, vocabulary: frozenset[str]) -> list[
             figure_only = all(doc[j].get_image_info() and not _typst_page_streams(doc[j], j + 1)["body"]
                               and not _typst_page_streams(doc[j], j + 1)["tables"] for j in intervening)
             if header != source[0] or (previous_page is not None and
-                    (page <= previous_page or not figure_only or abs(top - TYPST_TOP) > 1)):
+                    (page <= previous_page or not figure_only or abs(top - _presentation().geometry().top) > 1)):
                 return [Finding("content-loss", "error", f"tables: unexpected header or continuation in table {index + 1}, PDF page {page + 1}: {header!r}")]
             for row_index, cells in enumerate(rows[1:], 1):
                 if pending is not None:
@@ -2952,8 +2972,10 @@ def _verify_typst(doc, markdown: str, vocabulary: frozenset[str], base_dir=None,
 
 def verify_pdf(pdf_path, markdown: str, renderer: str | None = None, *,
                base_dir=None, asset_bytes=None, require_footnote_links=False,
-               statute_callout=True) -> list[Finding]:
+               statute_callout=True, options: EditorialOptions | None = None) -> list[Finding]:
     """Check the PDF a student actually receives against reviewed markdown.
+    `options` are the editorial options it was rendered under (trim,
+    Notes banner, court line); None means the neutral defaults.
     `statute_callout=False` for a range whose statute blocks carry no
     "STATUTE:" label (the statutes appendix).
 
@@ -2978,6 +3000,18 @@ def verify_pdf(pdf_path, markdown: str, renderer: str | None = None, *,
     import pymupdf
 
     vocabulary = _vocabulary(markdown)
+    presentation = _PRESENTATION.set(options)
+    try:
+        return _verify_pdf(pdf_path, markdown, renderer, vocabulary, base_dir, asset_bytes,
+                           require_footnote_links, statute_callout)
+    finally:
+        _PRESENTATION.reset(presentation)
+
+
+def _verify_pdf(pdf_path, markdown, renderer, vocabulary, base_dir, asset_bytes,
+                require_footnote_links, statute_callout) -> list[Finding]:
+    import pymupdf
+
     with pymupdf.open(str(pdf_path)) as doc:
         if renderer is None:
             renderer = _detect_renderer(doc)

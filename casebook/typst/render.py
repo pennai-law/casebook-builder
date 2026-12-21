@@ -90,7 +90,8 @@ def strip_for_kdp(pdf: Path) -> None:
 
 def compile_private(source_text: str, out_path: Path, root: Path, figures: list[Path],
                     asset_bytes: dict[Path, bytes] | None = None,
-                    query: str | None = None) -> tuple[list[str], object]:
+                    query: str | None = None,
+                    inputs: dict[str, str] | None = None) -> tuple[list[str], object]:
     """Compile `source_text` (which imports the book template) to
     `out_path` in a private temporary root holding only the template and
     immutable copies of `figures` (paths under `root`). Even simultaneous
@@ -113,9 +114,9 @@ def compile_private(source_text: str, out_path: Path, root: Path, figures: list[
         shutil.copyfile(CREDIT_ICON, build / CREDIT_ICON.name)
         source = build / f"{out_path.stem}.typ"
         source.write_text(source_text, encoding="utf-8")
-        typst_warnings = compile_typst(source, out_path, private_root)
+        typst_warnings = compile_typst(source, out_path, private_root, inputs)
         if query is not None:
-            value = eval_typst(source, private_root, query)
+            value = eval_typst(source, private_root, query, inputs)
         # The debug source records the exact generated text. Its template
         # lives in the installed engine and its assets belong to this run.
         shutil.copyfile(source, out_path.with_suffix(".typ"))
@@ -155,13 +156,15 @@ def render_typst_pdf(
     if options is None:
         from casebook.editorial import resolve
         options = resolve()
-    body = markdown_to_typst(markdown, base_dir, root=root, omission_mark=options.omission_mark)
+    body = markdown_to_typst(markdown, base_dir, root=root, omission_mark=options.omission_mark,
+                             court_line=options.case_heading_court_line)
     figures = _figure_paths(markdown, base_dir)
     draft = "none" if kdp else tstr(f"Draft \u00b7 {title} \u00b7 {version}")
     source_text = (f'#import "{BOOK_TEMPLATE.name}": *\n'
                    f"#show: book.with(part-title: {tstr(running_part_title(title))}, "
                    f"draft: {draft})\n\n" + body)
-    typst_warnings, _ = compile_private(source_text, out_path, root, figures, asset_bytes)
+    typst_warnings, _ = compile_private(source_text, out_path, root, figures, asset_bytes,
+                                        inputs=options.typst_inputs())
     if warnings is not None:
         warnings.extend(typst_warnings)
     if kdp and strip_kdp:

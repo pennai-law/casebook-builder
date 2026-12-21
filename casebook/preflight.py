@@ -1,9 +1,11 @@
-"""KDP preflight for a print interior PDF (7 x 10 in paperback, no bleed).
+"""KDP preflight for a print interior PDF (paperback, no bleed).
 
-`kdp_preflight(pdf, page_map=None)` returns Findings; any "error" fails the
-preflight. Checks, each its own `check` name:
+`kdp_preflight(pdf, page_map=None, trim=None)` returns Findings; any
+"error" fails the preflight. `trim` is the editorial layout option ("7x10",
+"8x10", "8.5x11"); without it, the page map's recorded trim, else 7 x 10.
+Checks, each its own `check` name:
 
-- page-size: every page 504 x 720 pt;
+- page-size: every page at the trim (504 x 720 pt for 7 x 10);
 - font-embedding: every font embedded;
 - min-font-size: no text smaller than 7 pt;
 - annotations: no annotations, widgets or links;
@@ -34,10 +36,10 @@ import json
 import re
 from pathlib import Path
 
+from casebook.editorial import trim_geometry
 from casebook.verify import Finding
 
-TRIM = (504, 720)
-BAND = 66                       # the top and bottom margins: head and foot bands
+DEFAULT_TRIM = "7x10"
 MIN_SIZE = 7.0
 MIN_DPI = 300
 MIN_STROKE = 0.75
@@ -74,7 +76,7 @@ def _load_map(pdf: Path, page_map):
     return None
 
 
-def _folios(page) -> list[int]:
+def _folios(page, band: float) -> list[int]:
     """Folio numbers printed in the head or foot band: a band line that is
     a number by itself, or the first or last word of a running head."""
     height = page.rect.height
@@ -83,7 +85,7 @@ def _folios(page) -> list[int]:
         for line in block.get("lines", []):
             text = "".join(s["text"] for s in line["spans"]).strip()
             cy = (line["bbox"][1] + line["bbox"][3]) / 2
-            if not text or BAND <= cy <= height - BAND:
+            if not text or band <= cy <= height - band:
                 continue
             tokens = text.split()
             for token in {tokens[0], tokens[-1]}:
@@ -97,11 +99,11 @@ def _is_blank(page) -> bool:
     return not page.get_text().strip() and not page.get_images() and not page.get_drawings()
 
 
-def _body_empty(page) -> bool:
+def _body_empty(page, band: float) -> bool:
     """Nothing inside the text block (between the head and foot bands)."""
     import pymupdf
     height = page.rect.height
-    body = pymupdf.Rect(0, BAND, page.rect.width, height - BAND)
+    body = pymupdf.Rect(0, band, page.rect.width, height - band)
     if page.get_text(clip=body).strip():
         return False
     if any(pymupdf.Rect(i["bbox"]).intersects(body) for i in page.get_image_info()):
@@ -109,13 +111,17 @@ def _body_empty(page) -> bool:
     return not any(pymupdf.Rect(d["rect"]).intersects(body) for d in page.get_drawings())
 
 
-def kdp_preflight(pdf: Path, page_map: dict | Path | None = None) -> list[Finding]:
+def kdp_preflight(pdf: Path, page_map: dict | Path | None = None,
+                  trim: str | None = None) -> list[Finding]:
     import pymupdf
 
     from casebook.volume import TODO_MARKS
 
     pdf = Path(pdf)
     page_map = _load_map(pdf, page_map)
+    geometry = trim_geometry(trim or (page_map or {}).get("trim") or DEFAULT_TRIM)
+    size = (geometry.width, geometry.height)
+    band = geometry.top           # the head and foot bands are the top and bottom margins
     findings: list[Finding] = []
 
     def add(check: str, message: str, severity: str = "error") -> None:
@@ -143,8 +149,8 @@ def kdp_preflight(pdf: Path, page_map: dict | Path | None = None) -> list[Findin
         for index, page in enumerate(doc):
             p = index + 1
             w, h = page.rect.width, page.rect.height
-            if abs(w - TRIM[0]) > 0.5 or abs(h - TRIM[1]) > 0.5:
-                add("page-size", f"page {p} is {w:.1f} x {h:.1f} pt, not {TRIM[0]} x {TRIM[1]}")
+            if abs(w - size[0]) > 0.5 or abs(h - size[1]) > 0.5:
+                add("page-size", f"page {p} is {w:.1f} x {h:.1f} pt, not {size[0]} x {size[1]}")
             for font in page.get_fonts(full=True):
                 if font[1] == "n/a":
                     unembedded.add(font[3])
@@ -160,7 +166,7 @@ def kdp_preflight(pdf: Path, page_map: dict | Path | None = None) -> list[Findin
             links = page.get_links()
             if annots or links:
                 add("annotations", f"page {p}: {len(annots)} annotations, {len(links)} links")
-            for folio in _folios(page):
+            for folio in _folios(page, band):
                 if folio % 2 != p % 2:
                     side = "right" if p % 2 else "left"
                     add("folio-parity", f"page {p} ({side}-hand) prints folio {folio}")
@@ -182,7 +188,7 @@ def kdp_preflight(pdf: Path, page_map: dict | Path | None = None) -> list[Findin
             text = page.get_text()
             if any(mark in text for mark in TODO_MARKS):
                 todo_pages.append(p)
-            if not _is_blank(page) and _body_empty(page):
+            if not _is_blank(page) and _body_empty(page, band):
                 add("blank-page", f"page {p} has no content but carries a running head, "
                                   "folio or draft line")
             elif _is_blank(page):
