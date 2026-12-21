@@ -724,3 +724,17 @@ def test_component_marks(tmp_path):
 def test_mark_does_not_break_noindent_after_quote(tmp_path):
     md = "> A quoted passage.\n\nand so it continues.\n"
     assert "#noindent(" in conv(md, tmp_path, marks={2: "c9"})
+
+
+def test_notes_on_head_is_a_notes_head_with_full_title():
+    out = conv("### Notes on lost profits\n\n**1. A point.** Text.")
+    assert "#notes-head(title: [Notes on lost profits])" in out
+    assert "#subhead" not in out
+    # plain "Notes" keeps its fixed form
+    assert "#notes-head()" in conv("### Notes\n\n**1. A point.** Text.")
+
+
+def test_singular_note_heads_stay_subheads():
+    for head in ("Note on Willis Electric", "Note: the cathedral and its critics"):
+        out = conv(f"### {head}\n\nProse.")
+        assert "#notes-head" not in out and "#subhead(3" in out

@@ -264,10 +264,11 @@
   })
 }
 
-#let notes-head() = block(above: 20pt, below: 9pt, sticky: true, {
-  toc-entry("notes", none, [Notes])
+// With no title, the head is "NOTES"; "Notes on <topic>" prints its full text as written (the verifier compares body text case-sensitively).
+#let notes-head(title: none) = block(above: 20pt, below: 9pt, sticky: true, {
+  toc-entry("notes", none, if title == none { [Notes] } else { title })
   set par(first-line-indent: 0pt, justify: false)
-  text(font: sans, weight: "bold", size: 11pt, tracking: 0.02em)[NOTES]
+  text(font: sans, weight: "bold", size: 11pt, tracking: 0.02em, if title == none { [NOTES] } else { title })
 })
 
 // ---- case caption --------------------------------------------------------------------

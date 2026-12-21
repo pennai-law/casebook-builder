@@ -381,7 +381,10 @@ CASE_HEADING_RE = re.compile(
 )
 PART_HEADING_RE = re.compile(r"^Part\s+(?P<number>[\w.]+)\s*[\u2014\u2013-]+\s*(?P<title>.+)$")
 SECTION_NUM_RE = re.compile(r"^(?P<num>\d+(?:\.\d+)+)\s+(?P<title>.+)$")
-NOTES_HEAD_RE = re.compile(r"^notes\.?$", re.I)
+# A Notes head is exactly "Notes", or a qualified plural "Notes on <topic>".
+# Singular "Note on ..." / "Note: ..." heads stay ordinary subheads.
+NOTES_HEAD_RE = re.compile(r"^notes\.?$|^notes on\s+\S", re.I)
+NOTES_BARE_RE = re.compile(r"^notes\.?$", re.I)
 # A level-3 or level-4 head titling a figure ("Figure 3.4 — Priority of
 # independent inventors"). When at most FIGURE_GROUP_PARAS plain paragraphs
 # separate it from the figure, the head, the paragraphs and the figure are
@@ -957,7 +960,8 @@ class _Converter:
                     out.append(block)
                     continue
                 if level == 3 and NOTES_HEAD_RE.match(bare):
-                    out.append("#notes-head()" + "".join(_LOC_RE.findall(text)))
+                    arg = "" if NOTES_BARE_RE.match(bare) else f"title: [{self._inline(bare.strip(), i)}]"
+                    out.append(f"#notes-head({arg})" + "".join(_LOC_RE.findall(text)))
                 else:
                     out.append(f"#subhead({level}, [{self._inline(text, i)}])")
                 # An opinion subhead does not end the case: case scope ends
