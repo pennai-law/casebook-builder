@@ -1,8 +1,9 @@
 """KDP preflight for a print interior PDF (paperback, no bleed).
 
-`kdp_preflight(pdf, page_map=None, trim=None)` returns Findings; any
-"error" fails the preflight. `trim` is the editorial layout option ("7x10",
-"8x10", "8.5x11"); without it, the page map's recorded trim, else 7 x 10.
+`kdp_preflight(pdf, page_map=None, trim=None, paper="white")` returns
+Findings; any "error" fails the preflight. `trim` is the editorial layout
+option ("7x10", "8x10", "8.5x11"); without it, the page map's recorded trim,
+else 7 x 10. `paper` ("white" or "cream") selects KDP's page-count limit.
 Checks, each its own `check` name:
 
 - page-size: every page at the trim (504 x 720 pt for 7 x 10);
