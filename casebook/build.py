@@ -318,15 +318,21 @@ def verify_components(unit: dict, assembled: AssembledUnit, content_dir: Path) -
     return findings
 
 
-def _parent_volumes(unit_path: Path) -> list[tuple[Path, bytes, dict]]:
-    """Every volume manifest beside `unit_path` whose `parts:` names it, in
+def _parent_volumes(unit_path: Path) -> tuple[list[tuple[Path, bytes, dict]], list[tuple[Path, str]]]:
+    """The volume manifests beside `unit_path` whose `parts:` names it, in
     either entry form (`part.yaml` or `{unit: part.yaml, ...}`, read with
-    the volume module's own `part_manifest`). Each is (path, bytes, parsed
-    manifest). A sibling YAML that does not parse or is not a volume is
-    skipped, not an error: a unit build must not fail on an unrelated file."""
-    from casebook.volume import part_manifest
+    the volume module's own `part_manifest`).
+
+    Returns (volumes, malformed). A sibling that names the unit is then
+    validated with the volume parser on the same bytes: a valid one is in
+    `volumes` as (path, bytes, manifest); one that fails validation is in
+    `malformed` as (path, reason) and contributes nothing. A sibling that
+    does not parse, is not a mapping with a `parts` list, or does not name
+    the unit is skipped silently: a unit build must not fail on an
+    unrelated file."""
+    from casebook.volume import VolumeError, _parse_volume, part_manifest
     unit_path = Path(unit_path).resolve()
-    found = []
+    volumes, malformed = [], []
     for candidate in sorted(unit_path.parent.glob("*.yaml")):
         if candidate.resolve() == unit_path:
             continue
@@ -338,17 +344,22 @@ def _parent_volumes(unit_path: Path) -> list[tuple[Path, bytes, dict]]:
         if not isinstance(data, dict) or not isinstance(data.get("parts"), list):
             continue
         names = [part_manifest(p) for p in data["parts"]]
-        if any(n is not None and (candidate.parent / n).resolve() == unit_path for n in names):
-            found.append((candidate, source, data))
-    return found
+        if not any(n is not None and (candidate.parent / n).resolve() == unit_path for n in names):
+            continue
+        try:
+            volumes.append((candidate, source, _parse_volume(source)))
+        except VolumeError as exc:
+            malformed.append((candidate, str(exc)))
+    return volumes, malformed
 
 
 def _volume_editorial(unit_path: Path) -> dict | None:
-    """The `editorial:` block of the one volume manifest beside `unit_path`
-    that lists it among its parts, so a unit built alone gets the book's
-    options. None when no volume names it, or when more than one does
-    (build_unit warns: it cannot tell which book's style is meant)."""
-    volumes = _parent_volumes(unit_path)
+    """The `editorial:` block of the one valid volume manifest beside
+    `unit_path` that lists it among its parts, so a unit built alone gets
+    the book's options. None when no valid volume names it, or when more
+    than one does (build_unit warns: it cannot tell which book's style is
+    meant)."""
+    volumes, _ = _parent_volumes(unit_path)
     return volumes[0][2].get("editorial") if len(volumes) == 1 else None
 
 
@@ -416,8 +427,12 @@ def build_unit(
     # A part built alone takes its book's editorial block from the one
     # volume manifest beside it that lists it; with two or more it takes
     # none and warns, rather than guess which book's style is meant.
-    volumes = _parent_volumes(unit_path)
-    volume_notes: list[Finding] = []
+    volumes, malformed = _parent_volumes(unit_path)
+    volume_notes: list[Finding] = [
+        Finding("volume-invalid", "warning",
+                f"{path.name} lists this unit in parts: but is not a valid volume manifest, "
+                f"so its editorial block is ignored: {reason}")
+        for path, reason in malformed]
     volume_editorial = None
     if len(volumes) == 1:
         volume_editorial = volumes[0][2].get("editorial")

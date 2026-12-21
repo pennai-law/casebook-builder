@@ -208,11 +208,23 @@ def test_judge_title_ignores_supreme_court_subsequent_history():
     assert judge_title_for(spec) == "Judge"
 
 
+def _valid_volume(path, parts, preset):
+    """A volume manifest that passes the volume schema (load_volume)."""
+    import yaml
+    from casebook.volume import load_volume
+    path.write_text(yaml.safe_dump({
+        "id": path.stem, "title": "T", "volume_label": "Volume I — L", "edition": "E",
+        "author": "A", "author_title": "AT", "institution": "I", "version": "v1",
+        "license": "l.md", "sources_component_suffix": "-s.md", "parts": parts,
+        "editorial": {"preset": preset}}, allow_unicode=True))
+    load_volume(path)          # the fixture itself must be valid
+    return path
+
+
 def test_unit_build_reads_the_volume_editorial_block(tmp_path):
     from casebook.build import _volume_editorial
     (tmp_path / "part01.yaml").write_text("id: part01\n")
-    (tmp_path / "volume.yaml").write_text(
-        "id: v\nparts: [part01.yaml]\neditorial: {preset: wagner-patent}\n")
+    _valid_volume(tmp_path / "volume.yaml", ["part01.yaml"], "wagner-patent")
     assert _volume_editorial(tmp_path / "part01.yaml") == {"preset": "wagner-patent"}
     (tmp_path / "other.yaml").write_text("id: other\n")
     assert _volume_editorial(tmp_path / "other.yaml") is None
@@ -221,20 +233,44 @@ def test_unit_build_reads_the_volume_editorial_block(tmp_path):
 def test_unit_build_reads_an_object_form_parts_entry(tmp_path):
     from casebook.build import _volume_editorial
     (tmp_path / "part01.yaml").write_text("id: part01\n")
-    (tmp_path / "volume.yaml").write_text(
-        "id: v\nparts: [{unit: part01.yaml, opener: from-title}]\n"
-        "editorial: {preset: baker-torts}\n")
+    _valid_volume(tmp_path / "volume.yaml", [{"unit": "part01.yaml", "opener": "from-title"}],
+                  "baker-torts")
     assert _volume_editorial(tmp_path / "part01.yaml") == {"preset": "baker-torts"}
 
 
 def test_unit_named_by_two_volumes_inherits_neither(tmp_path):
     from casebook.build import _parent_volumes, _volume_editorial
     (tmp_path / "part01.yaml").write_text("id: part01\n")
-    (tmp_path / "a.yaml").write_text("id: a\nparts: [part01.yaml]\neditorial: {preset: baker-torts}\n")
-    (tmp_path / "b.yaml").write_text(
-        "id: b\nparts: [{unit: part01.yaml}]\neditorial: {preset: wagner-patent}\n")
-    assert [p.name for p, _, _ in _parent_volumes(tmp_path / "part01.yaml")] == ["a.yaml", "b.yaml"]
+    _valid_volume(tmp_path / "a.yaml", ["part01.yaml"], "baker-torts")
+    _valid_volume(tmp_path / "b.yaml", [{"unit": "part01.yaml"}], "wagner-patent")
+    volumes, malformed = _parent_volumes(tmp_path / "part01.yaml")
+    assert [p.name for p, _, _ in volumes] == ["a.yaml", "b.yaml"] and malformed == []
     assert _volume_editorial(tmp_path / "part01.yaml") is None
+
+
+def test_malformed_sibling_naming_the_part_is_not_inherited(tmp_path):
+    # Shaped like a volume (parts + editorial) but missing the required
+    # volume metadata: it must neither restyle the part nor manufacture
+    # ambiguity with the real volume.
+    from casebook.build import _parent_volumes, _volume_editorial
+    (tmp_path / "part01.yaml").write_text("id: part01\n")
+    (tmp_path / "unrelated.yaml").write_text(
+        "parts: [part01.yaml]\neditorial: {preset: baker-torts}\n")
+    assert _volume_editorial(tmp_path / "part01.yaml") is None
+    volumes, malformed = _parent_volumes(tmp_path / "part01.yaml")
+    assert volumes == [] and [p.name for p, _ in malformed] == ["unrelated.yaml"]
+    _valid_volume(tmp_path / "volume.yaml", ["part01.yaml"], "wagner-patent")
+    assert _volume_editorial(tmp_path / "part01.yaml") == {"preset": "wagner-patent"}
+
+
+def test_non_volume_siblings_are_skipped_silently(tmp_path):
+    from casebook.build import _parent_volumes
+    (tmp_path / "part01.yaml").write_text("id: part01\n")
+    (tmp_path / "notes.yaml").write_text("just: a mapping\n")
+    (tmp_path / "list.yaml").write_text("- a\n- b\n")
+    (tmp_path / "broken.yaml").write_text("key: [unclosed\n")
+    (tmp_path / "other-book.yaml").write_text("parts: [part02.yaml]\n")
+    assert _parent_volumes(tmp_path / "part01.yaml") == ([], [])
 
 
 def _one_case_unit(tmp_path):
@@ -261,9 +297,8 @@ def test_unit_build_records_the_inherited_volume_manifest(tmp_path):
     import json
     from casebook.build import build_unit
     unit = _one_case_unit(tmp_path)
-    volume = tmp_path / "volume.yaml"
-    volume.write_text("id: v\nparts: [{unit: part01.yaml, opener: from-title}]\n"
-                      "editorial: {preset: baker-torts}\n")
+    volume = _valid_volume(tmp_path / "volume.yaml",
+                           [{"unit": "part01.yaml", "opener": "from-title"}], "baker-torts")
     code, findings, pdf = build_unit(unit, tmp_path / "out", timing_log=tmp_path / "t.jsonl")
     assert code == 0, findings
     run = json.loads((pdf.parent / "run.json").read_text())
@@ -278,11 +313,27 @@ def test_unit_build_warns_when_two_volumes_name_it(tmp_path):
     import json
     from casebook.build import build_unit
     unit = _one_case_unit(tmp_path)
-    (tmp_path / "a.yaml").write_text("id: a\nparts: [part01.yaml]\neditorial: {preset: baker-torts}\n")
-    (tmp_path / "b.yaml").write_text("id: b\nparts: [part01.yaml]\neditorial: {preset: wagner-patent}\n")
+    _valid_volume(tmp_path / "a.yaml", ["part01.yaml"], "baker-torts")
+    _valid_volume(tmp_path / "b.yaml", ["part01.yaml"], "wagner-patent")
     code, findings, pdf = build_unit(unit, tmp_path / "out", timing_log=tmp_path / "t.jsonl")
     assert code == 0
     assert any(f.check == "volume-ambiguous" and f.severity == "warning" for f in findings)
     run = json.loads((pdf.parent / "run.json").read_text())
     assert run["editorial"]["preset"] == "neutral"
+    assert not [i for i in run["inputs"] if i["kind"] == "volume-manifest"]
+
+
+@pytest.mark.requires_typst
+def test_unit_build_warns_on_a_malformed_volume_that_names_it(tmp_path):
+    import json
+    from casebook.build import build_unit
+    unit = _one_case_unit(tmp_path)
+    (tmp_path / "unrelated.yaml").write_text(
+        "parts: [part01.yaml]\neditorial: {preset: baker-torts}\n")
+    code, findings, pdf = build_unit(unit, tmp_path / "out", timing_log=tmp_path / "t.jsonl")
+    assert code == 0
+    assert any(f.check == "volume-invalid" and "unrelated.yaml" in f.message for f in findings)
+    run = json.loads((pdf.parent / "run.json").read_text())
+    assert run["editorial"]["preset"] == "neutral"
+    assert run["editorial"]["trim"] == "7x10"
     assert not [i for i in run["inputs"] if i["kind"] == "volume-manifest"]
