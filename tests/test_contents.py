@@ -37,6 +37,7 @@ def _opener_folio(page_map, kind, label):
     return page_map["page_labels"][o["page"] - 1]
 
 
+@pytest.mark.requires_typst
 def test_summary_lists_parts_and_back_matter_with_folios(built):
     pdf, pm = built
     page = _find(pdf, "SUMMARY OF CONTENTS", pm["body_start"])
@@ -53,6 +54,7 @@ def test_summary_lists_parts_and_back_matter_with_folios(built):
     assert "1.1" not in text                                  # sections are for the Contents
 
 
+@pytest.mark.requires_typst
 def test_contents_lists_sections_after_the_summary(built):
     pdf, pm = built
     summary = _find(pdf, "SUMMARY OF CONTENTS", pm["body_start"])
@@ -68,6 +70,7 @@ def test_contents_lists_sections_after_the_summary(built):
         < text.index("1.1 The First Section") < text.index("Table of Cases")
 
 
+@pytest.mark.requires_typst
 def test_contents_do_not_duplicate_location_markers(built):
     """A caption copied into the Contents must not repeat its table-of-cases
     marker: every location still lands in the body, never the front matter."""
@@ -76,6 +79,7 @@ def test_contents_do_not_duplicate_location_markers(built):
     assert all(page >= pm["body_start"] for page in pm["locations"].values())
 
 
+@pytest.mark.requires_typst
 def test_contents_entry_folios_match_the_pages(built):
     pdf, pm = built
     with pymupdf.open(pdf) as doc:

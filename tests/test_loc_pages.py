@@ -43,6 +43,7 @@ def test_text_unchanged_when_markers_removed():
     assert re.sub(r'#cb-loc\("[^"]+"\);', "", with_locs) == without
 
 
+@pytest.mark.requires_typst
 def test_marker_at_page_start_reports_that_page(tmp_path):
     shutil.copyfile(BOOK_TEMPLATE, tmp_path / "book.typ")
     word = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor "

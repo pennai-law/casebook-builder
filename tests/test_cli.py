@@ -51,6 +51,7 @@ def _write_unit(tmp_path):
     return unit_path
 
 
+@pytest.mark.requires_typst
 def test_build_command_builds_a_pdf_and_exits_zero(tmp_path, capsys):
     unit_path = _write_unit(tmp_path)
     out_dir = tmp_path / "out"
@@ -118,6 +119,7 @@ def test_build_command_prints_timing_table_even_on_the_exception_path(tmp_path, 
     assert "load:" in captured.out
 
 
+@pytest.mark.requires_typst
 def test_build_command_defaults_output_to_content_dir_when_run_from_elsewhere(tmp_path, monkeypatch, capsys):
     content_dir = tmp_path / "content"
     content_dir.mkdir()
@@ -149,6 +151,7 @@ def _section_lines(output: str, start_marker: str, stop_marker: str | None) -> l
     return lines[start + 1:end]
 
 
+@pytest.mark.requires_typst
 def test_build_command_run_summary_is_this_run_only_and_surfaces_a_prior_failure(tmp_path, capsys):
     # Three consecutive builds of the same unit/output directory, the
     # second of which fails -- exactly the shape a pilot re-run takes (a
@@ -317,6 +320,7 @@ def test_preview_command_reports_a_bad_anchor_on_stderr(tmp_path, capsys):
     assert not (tmp_path / "case.preview.md").exists()
 
 
+@pytest.mark.requires_typst
 def test_cli_kdp_flag(tmp_path, capsys):
     import pymupdf
     unit_path = _write_unit(tmp_path)

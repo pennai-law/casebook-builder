@@ -40,6 +40,7 @@ def _write_case_component(tmp_path):
     return {"kind": "case", "path": "spec.json", "raw": "raw.txt", "rights": "judicial-opinion"}
 
 
+@pytest.mark.requires_typst
 def test_build_unit_end_to_end_produces_pdf_clean_findings_and_timings(tmp_path):
     case = _write_case_component(tmp_path)
     (tmp_path / "intro.md").write_text("## Introductory Note\n\nSome apparatus text.\n")
@@ -117,6 +118,7 @@ def test_load_unit_rejects_manifest_missing_required_field(tmp_path):
         load_unit(unit_path)
 
 
+@pytest.mark.requires_typst
 def test_build_unit_defaults_output_and_timing_log_to_content_dir_not_cwd(tmp_path, monkeypatch):
     content_dir = tmp_path / "content"
     content_dir.mkdir()
@@ -139,6 +141,7 @@ def test_build_unit_defaults_output_and_timing_log_to_content_dir_not_cwd(tmp_pa
     assert default_out_dir(unit_path) == content_dir.resolve() / "build"
 
 
+@pytest.mark.requires_typst
 def test_build_unit_stamps_every_row_with_the_invocations_run_id(tmp_path):
     case = _write_case_component(tmp_path)
     unit_path = _write_unit(tmp_path, [case])
@@ -160,6 +163,7 @@ def test_build_unit_stamps_every_row_with_the_invocations_run_id(tmp_path):
     assert first_ids != second_ids
 
 
+@pytest.mark.requires_typst
 def test_build_persists_the_assembly_audit_beside_the_pdf(tmp_path):
     """`result.audit` used to be computed and discarded, which left every
     `fixes` rewrite with no record after the run."""
@@ -200,6 +204,7 @@ def _pdf_fonts(pdf_path):
         return {f[3] for page in doc for f in page.get_fonts()}
 
 
+@pytest.mark.requires_typst
 def test_build_defaults_to_typst(tmp_path):
     unit_path = _write_unit(tmp_path, [_write_case_component(tmp_path)])
     exit_code, findings, pdf_path = build_unit(
@@ -217,6 +222,7 @@ def test_build_reportlab_still_works(tmp_path):
     assert not any("Baskervville" in name for name in _pdf_fonts(pdf_path))
 
 
+@pytest.mark.requires_typst
 def test_build_kdp_strips_links_and_metadata(tmp_path):
     import pymupdf
     unit_path = _write_unit(tmp_path, [_write_case_component(tmp_path)])
@@ -235,6 +241,7 @@ def test_build_rejects_unknown_renderer(tmp_path):
         build_unit(unit_path, tmp_path / "out", renderer="word")
 
 
+@pytest.mark.requires_typst
 def test_timing_log_records_the_renderer(tmp_path):
     unit_path = _write_unit(tmp_path, [_write_case_component(tmp_path)])
     log = tmp_path / "t.jsonl"
@@ -268,6 +275,7 @@ def test_verifies_the_actual_assembly_candidate(tmp_path, monkeypatch):
     assert not (tmp_path / "out" / "part00.current.json").exists()
 
 
+@pytest.mark.requires_typst
 def test_failed_attempt_cannot_replace_verified_bundle(tmp_path):
     import hashlib
 
@@ -296,6 +304,7 @@ def test_failed_attempt_cannot_replace_verified_bundle(tmp_path):
     assert audit == (out / "part00.audit.json").read_bytes()
 
 
+@pytest.mark.requires_typst
 def test_changed_input_prevents_publication(tmp_path, monkeypatch):
     from casebook.typst import render
 
@@ -316,6 +325,7 @@ def test_changed_input_prevents_publication(tmp_path, monkeypatch):
     assert not (tmp_path / "out" / "part00.current.json").exists()
 
 
+@pytest.mark.requires_typst
 def test_interrupted_publication_restores_previous_artifact_aliases(tmp_path, monkeypatch):
     from casebook import build
 

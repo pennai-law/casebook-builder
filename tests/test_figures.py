@@ -330,6 +330,7 @@ def _write_unit(tmp_path, spec, figure_exists=True):
     return path
 
 
+@pytest.mark.requires_typst
 def test_build_with_a_case_figure_is_clean(tmp_path):
     unit = _write_unit(tmp_path, spec_with(BLOCKS))
     code, findings, pdf = build_unit(unit, tmp_path / "out")

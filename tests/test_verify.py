@@ -1208,6 +1208,7 @@ def typst_pdf(tmp_path_factory):
     return _render_typst(tmp, typst_markdown(), "clean")
 
 
+@pytest.mark.requires_typst
 def test_typst_fixture_exercises_footnotes_and_floats(typst_pdf):
     """The fixture is only a test if a footnote block sits on a page whose
     body runs on past the break, and a figure floats into a page."""
@@ -1221,11 +1222,13 @@ def test_typst_fixture_exercises_footnotes_and_floats(typst_pdf):
         assert len(rules) >= 3
 
 
+@pytest.mark.requires_typst
 def test_verify_pdf_clean_on_typst_fixture(typst_pdf):
     findings = verify_pdf(typst_pdf, typst_markdown())
     assert findings == [], [f.message for f in findings]
 
 
+@pytest.mark.requires_typst
 def test_verify_pdf_detects_typst_renderer(typst_pdf):
     # Detected from the 504 x 720 trim above; naming it gives the same.
     assert verify_pdf(typst_pdf, typst_markdown(), renderer="typst") == []
@@ -1233,6 +1236,7 @@ def test_verify_pdf_detects_typst_renderer(typst_pdf):
         verify_pdf(typst_pdf, typst_markdown(), renderer="latex")
 
 
+@pytest.mark.requires_typst
 def test_typst_dropped_sentence_fails(tmp_path):
     pdf = _render_typst(tmp_path, typst_markdown(drop_sentence=True), "drop")
     findings = verify_pdf(pdf, typst_markdown())
@@ -1240,6 +1244,7 @@ def test_typst_dropped_sentence_fails(tmp_path):
     assert loss and any("prosecution laches" in f.message for f in loss), findings
 
 
+@pytest.mark.requires_typst
 def test_typst_duplicated_paragraph_fails(tmp_path):
     pdf = _render_typst(tmp_path, typst_markdown(duplicate=True), "dup")
     findings = verify_pdf(pdf, typst_markdown())
@@ -1248,6 +1253,7 @@ def test_typst_duplicated_paragraph_fails(tmp_path):
     assert all(f.severity == "error" for f in dup)
 
 
+@pytest.mark.requires_typst
 def test_typst_missing_footnote_fails(tmp_path):
     pdf = _render_typst(tmp_path, typst_markdown(drop_footnote=True), "nofn")
     findings = verify_pdf(pdf, typst_markdown())
@@ -1255,6 +1261,7 @@ def test_typst_missing_footnote_fails(tmp_path):
     assert loss and any("twelfth footnote" in f.message for f in loss), findings
 
 
+@pytest.mark.requires_typst
 def test_typst_footnote_text_in_body_is_not_a_footnote(tmp_path):
     """Footnotes are matched against the footnote area: the same words set
     as a body paragraph do not satisfy them."""
@@ -1297,6 +1304,7 @@ def _typst_table_markdown(drop_word=False):
 """
 
 
+@pytest.mark.requires_typst
 def test_typst_table_row_broken_over_pages(tmp_path):
     """A row that breaks over a page: the cell's lines on both pages are
     one cell, and the header row Typst repeats on the next page is not
@@ -1310,6 +1318,7 @@ def test_typst_table_row_broken_over_pages(tmp_path):
     assert verify_pdf(pdf, md) == []
 
 
+@pytest.mark.requires_typst
 def test_typst_table_cell_change_fails(tmp_path):
     pdf = _render_typst(tmp_path, _typst_table_markdown(drop_word=True), "table2")
     loss = [f for f in verify_pdf(pdf, _typst_table_markdown()) if f.check == "content-loss"]
@@ -1355,29 +1364,34 @@ The judgment below was affirmed. The court said so plainly.[1]
 """
 
 
+@pytest.mark.requires_typst
 def test_short_sentence_markdown_is_clean(tmp_path):
     md = _short_sentence_markdown()
     assert verify_pdf(_render_typst(tmp_path, md, "short"), md) == []
 
 
+@pytest.mark.requires_typst
 def test_typst_dropped_one_of_several_id_sentences_fails(tmp_path):
     pdf = _render_typst(tmp_path, _short_sentence_markdown(drop_id=True), "noid")
     loss = [f for f in verify_pdf(pdf, _short_sentence_markdown()) if f.check == "content-loss"]
     assert any("'Id.'" in f.message for f in loss), loss
 
 
+@pytest.mark.requires_typst
 def test_typst_dropped_one_of_two_identical_footnotes_fails(tmp_path):
     pdf = _render_typst(tmp_path, _short_sentence_markdown(drop_footnote=True), "nofn2")
     loss = [f for f in verify_pdf(pdf, _short_sentence_markdown()) if f.check == "content-loss"]
     assert any("footnotes" in f.message and "1 Id." in f.message for f in loss), loss
 
 
+@pytest.mark.requires_typst
 def test_typst_dropped_affirmed_fails_though_the_word_recurs(tmp_path):
     pdf = _render_typst(tmp_path, _short_sentence_markdown(drop_affirmed=True), "noaff")
     loss = [f for f in verify_pdf(pdf, _short_sentence_markdown()) if f.check == "content-loss"]
     assert any("Affirmed." in f.message for f in loss), loss
 
 
+@pytest.mark.requires_typst
 def test_typst_footnote_number_is_anchored(tmp_path):
     # Footnote 14 printed in place of 4 must not satisfy "4 The fourth ...".
     pdf = _render_typst(tmp_path, _short_sentence_markdown(footnote_label="14"), "fn14")
@@ -1660,6 +1674,7 @@ def test_citation_grammar_accepts_corpus_shapes():
                               "removed": " J.A. 5 (JMOL Order citing several Apple documents)"})
 
 
+@pytest.mark.requires_typst
 @pytest.mark.parametrize("expected,actual", [
     ("The court held the claim valid.\n\nThe district court affirmed.",
      "The district court affirmed.\n\nThe court held the claim valid."),
@@ -1678,6 +1693,7 @@ def test_typst_ordered_pdf_proof_rejects_changed_content(tmp_path, expected, act
     assert verify_pdf(_render_typst(tmp_path, expected, "control"), expected) == []
 
 
+@pytest.mark.requires_typst
 def test_typst_embedded_image_identity(tmp_path):
     import pymupdf
     from casebook.typst.render import render_typst_pdf
@@ -1697,6 +1713,7 @@ def test_typst_embedded_image_identity(tmp_path):
                for f in verify_pdf(changed, md, base_dir=tmp_path, asset_bytes=assets))
 
 
+@pytest.mark.requires_typst
 def test_typst_binding_rejects_link_to_wrong_note(tmp_path):
     import pymupdf
     md = ("First supporting statement.[1]\n\nSecond supporting statement.[2]\n\n"
@@ -1713,6 +1730,7 @@ def test_typst_binding_rejects_link_to_wrong_note(tmp_path):
     assert any(f.check == 'footnote-binding' for f in verify_pdf(changed, md))
 
 
+@pytest.mark.requires_typst
 def test_typst_required_links_cannot_silently_disappear(tmp_path):
     import pymupdf
     md = 'The court referenced it.[1]\n\n[1] The original note.'

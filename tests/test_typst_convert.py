@@ -77,6 +77,7 @@ def test_judge_line_smallcaps():
     assert "Justice" in out  # mixed-case words untouched
 
 
+@pytest.mark.requires_typst
 def test_judge_line_smallcaps_keeps_letters(tmp_path):
     body = conv("MR. JUSTICE CLARK delivered the opinion of the Court.")
     inner = re.search(r"#judge\(\[(.*)\]\)", body, re.S).group(1)
@@ -301,6 +302,7 @@ SPECIALS = ["#", "$", "@", "<", ">", "~", "_", "\\", "[", "]", "=", "/", "--",
             "*", "`", "+", "-", "'", '"']
 
 
+@pytest.mark.requires_typst
 @pytest.mark.parametrize("ch", SPECIALS)
 def test_escape_specials(tmp_path, ch):
     text = f"a {ch} b{ch}c {ch}{ch} d"
@@ -331,6 +333,7 @@ LEGAL = [
 ]
 
 
+@pytest.mark.requires_typst
 @pytest.mark.parametrize("text", LEGAL)
 def test_escape_legal_strings_round_trip(tmp_path, text):
     got = _flat(_compile_text(tmp_path, escape(text)))
@@ -338,6 +341,7 @@ def test_escape_legal_strings_round_trip(tmp_path, text):
     assert got == text
 
 
+@pytest.mark.requires_typst
 def test_converted_document_round_trips(tmp_path):
     """Whole-converter round trip: plain paragraphs, emphasis and a
     footnote compile and print their text unchanged."""
@@ -353,6 +357,7 @@ def test_converted_document_round_trips(tmp_path):
     assert "Amazon.com and f(x) and bold." in got
 
 
+@pytest.mark.requires_typst
 def test_line_start_enum_markers_literal(tmp_path):
     """Inside an opinion (case scope), a line starting "1." or "- " is
     prose and prints literally, also under an opinion subhead."""
@@ -380,6 +385,7 @@ def test_case_scope_ends_at_non_case_heading():
     assert "#list([A point.])" in typ
 
 
+@pytest.mark.requires_typst
 def test_fence_bodies_keep_line_start_markers_literal(tmp_path):
     md = (":::statute Label\n1. The court\n\n- item\n:::\n\n"
           "::: claim\n1. The court\n- item\n:::")
@@ -439,6 +445,7 @@ def test_code_span_is_raw():
     assert '#raw("law.cornell.edu/uscode")' in out
 
 
+@pytest.mark.requires_typst
 def test_converter_changes_no_text(tmp_path):
     """The printed words equal the markdown words (modulo markup)."""
     md = "Justice CLARK said the '798 clamp at 17-19 was old. . . . *Id.* at 5."
@@ -447,6 +454,7 @@ def test_converter_changes_no_text(tmp_path):
     assert got == "Justice CLARK said the '798 clamp at 17-19 was old. . . . Id. at 5."
 
 
+@pytest.mark.requires_typst
 def test_footnote_call_compiles_with_original_number(tmp_path):
     md = "Such cells cannot be used.[5] We hold.\n\n[5] The standard text."
     got = _flat(_compile_text(tmp_path, conv(md)))
@@ -454,6 +462,7 @@ def test_footnote_call_compiles_with_original_number(tmp_path):
     assert got.endswith("5The standard text.") or got.endswith("5 The standard text.")
 
 
+@pytest.mark.requires_typst
 def test_quote_after_digit_is_not_a_prime(tmp_path):
     """Typst's smart quotes set a quote after a digit as a prime (U+2032,
     U+2033), which Baskervville lacks; found in Part 4 ("1970's").
@@ -503,6 +512,7 @@ def test_noindent_only_after_block_quote():
 AFTER_CALL = [";", ",", ".", ":", ")", "]", "'"]
 
 
+@pytest.mark.requires_typst
 @pytest.mark.parametrize("ch", AFTER_CALL)
 def test_char_after_emphasis_and_footnote_prints(tmp_path, ch):
     """Typst consumes a ";" that ends an embedded expression; every
@@ -514,6 +524,7 @@ def test_char_after_emphasis_and_footnote_prints(tmp_path, ch):
     assert got.startswith(f"(Ariad{ch} x) bold{ch} y5{ch} z"), got
 
 
+@pytest.mark.requires_typst
 @pytest.mark.parametrize("ch", AFTER_CALL)
 def test_char_after_smallcaps_prints(tmp_path, ch):
     out = conv(f"Justice KENNEDY{ch} delivered the opinion.")
@@ -533,6 +544,7 @@ def test_bold_lead_with_nested_italic_closed_by_triple_star():
     assert '#note("4", [After #emph[Medicines Co.]], [The on\\-sale bar.])' in out
 
 
+@pytest.mark.requires_typst
 def test_nested_italic_in_bold_compiles(tmp_path):
     md = ("**After *Medicines Co.*** Body one.\n"
           "Text **bold *ital*** more and ***both*** end.")
@@ -542,6 +554,7 @@ def test_nested_italic_in_bold_compiles(tmp_path):
     assert got == "After Medicines Co. Body one. Text bold ital more and both end."
 
 
+@pytest.mark.requires_typst
 def test_claim_fence_has_no_statute_label(tmp_path):
     from casebook.typst.render import render_typst_pdf
     md = (":::claim Claim 1 of the '798 patent\n"
@@ -559,6 +572,7 @@ def test_claim_fence_has_no_statute_label(tmp_path):
 
 # --- fix round 3: bold-italic case names, same-scope footnote numbers ---
 
+@pytest.mark.requires_typst
 @pytest.mark.parametrize("after,expect", [
     (", 416 U.S. 470", "Kewanee Oil Co. v. Bicron Corp., 416 U.S. 470"),
     (". Next.", "Kewanee Oil Co. v. Bicron Corp.. Next."),
@@ -574,6 +588,7 @@ def test_bold_italic_case_name_keeps_following_text(tmp_path, after, expect):
     assert _flat(_compile_text(tmp_path, out)) == expect
 
 
+@pytest.mark.requires_typst
 def test_same_scope_footnotes_bind_in_document_order(tmp_path):
     """A majority and a dissent under one heading both define [1]: each
     marker takes the next definition after it, both print as 1."""
@@ -615,12 +630,14 @@ QUOTE_CASES = [
 ]
 
 
+@pytest.mark.requires_typst
 @pytest.mark.parametrize("md,want", QUOTE_CASES)
 def test_closing_quotes_compile_as_closing(tmp_path, md, want):
     got = _flat(_compile_text(tmp_path, conv(md).strip()))
     assert got == want
 
 
+@pytest.mark.requires_typst
 def test_quote_across_paragraphs_closes(tmp_path):
     md = ('"The first paragraph of a long quotation runs on.\n\n'
           '"The second paragraph ends it *here*." Then the court.')
@@ -629,6 +646,7 @@ def test_quote_across_paragraphs_closes(tmp_path):
                    "\u201cThe second paragraph ends it here.\u201d Then the court.")
 
 
+@pytest.mark.requires_typst
 def test_closing_quote_after_footnote_marker(tmp_path):
     md = ('## A v. B, 1 U.S. 1 (1900)\n\n'
           '"The words end here.[4]" And the court went on.\n\n[4] The note.')

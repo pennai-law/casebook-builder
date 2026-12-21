@@ -145,12 +145,14 @@ def kdp_volume(tmp_path_factory):
     return pdf
 
 
+@pytest.mark.requires_typst
 def test_preflight_passes_on_kdp_volume(kdp_volume):
     findings = kdp_preflight(kdp_volume)
     # a 24-page minimum is KDP's; the fixture volume is short by design
     assert _checks(findings) <= {"page-count"}, findings
 
 
+@pytest.mark.requires_typst
 def test_todo_metadata_blocks_kdp_preflight(tmp_path):
     code, findings, pdf = build_volume(make_volume(tmp_path, todo=True), tmp_path / "out", kdp=True)
     assert code == 0  # a draft with TODO-METADATA metadata still builds

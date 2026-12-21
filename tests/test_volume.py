@@ -54,12 +54,14 @@ def _part_openers(page_map):
     return [o for o in page_map["openers"] if o["kind"] == "part"]
 
 
+@pytest.mark.requires_typst
 def test_build_succeeds(odd_build):
     code, findings, pdf, _ = odd_build
     assert code == 0, [f for f in findings if f.severity == "error"]
     assert pdf is not None and pdf.is_file()
 
 
+@pytest.mark.requires_typst
 def test_part_opens_on_recto(odd_build, even_build):
     for code, _f, pdf, _ in (odd_build, even_build):
         page_map = _map(pdf)
@@ -70,6 +72,7 @@ def test_part_opens_on_recto(odd_build, even_build):
             assert int(opener["folio"]) % 2 == 1
 
 
+@pytest.mark.requires_typst
 def test_one_blank_when_part_ends_odd(odd_build):
     page_map = _map(odd_build[2])
     p1 = _part_openers(page_map)[1]
@@ -77,6 +80,7 @@ def test_one_blank_when_part_ends_odd(odd_build):
     assert p1["page"] - 1 in page_map["blank_pages"]
 
 
+@pytest.mark.requires_typst
 def test_no_blank_when_part_ends_even(even_build):
     page_map = _map(even_build[2])
     p1 = _part_openers(page_map)[1]
@@ -86,6 +90,7 @@ def test_no_blank_when_part_ends_even(even_build):
         assert _text(doc[p1["page"] - 2])  # folio 2 carries Part 0's text
 
 
+@pytest.mark.requires_typst
 def test_blank_page_has_no_head_or_folio(odd_build):
     page_map = _map(odd_build[2])
     assert page_map["blank_pages"]
@@ -96,6 +101,7 @@ def test_blank_page_has_no_head_or_folio(odd_build):
             assert not page.get_drawings() and not page.get_images()
 
 
+@pytest.mark.requires_typst
 def test_blank_pages_only_before_recto_openers(odd_build):
     page_map = _map(odd_build[2])
     recto = {o["page"] for o in page_map["openers"]}
@@ -103,6 +109,7 @@ def test_blank_pages_only_before_recto_openers(odd_build):
         assert p % 2 == 0 and p + 1 in recto
 
 
+@pytest.mark.requires_typst
 def test_front_matter_roman_body_arabic_from_1(odd_build):
     page_map = _map(odd_build[2])
     labels = page_map["page_labels"]
@@ -123,6 +130,7 @@ def test_front_matter_roman_body_arabic_from_1(odd_build):
             assert not _band_text(doc[p - 1], "head")
 
 
+@pytest.mark.requires_typst
 def test_title_and_copyright_pages(odd_build):
     with pymupdf.open(odd_build[2]) as doc:
         assert "patent law" in _text(doc[0]).lower()
@@ -132,6 +140,7 @@ def test_title_and_copyright_pages(odd_build):
         assert "test license" in copyright and "000-0-00-000000-0" in copyright
 
 
+@pytest.mark.requires_typst
 def test_running_heads(odd_build):
     page_map = _map(odd_build[2])
     with pymupdf.open(odd_build[2]) as doc:
@@ -146,6 +155,7 @@ def test_running_heads(odd_build):
                 assert "How This Works" not in " ".join(_band_text(doc[p - 1], "head"))
 
 
+@pytest.mark.requires_typst
 def test_part0_gets_generated_opener(odd_build):
     page_map = _map(odd_build[2])
     p0 = _part_openers(page_map)[0]
@@ -155,6 +165,7 @@ def test_part0_gets_generated_opener(odd_build):
         assert "Part 0" in text and "Zero Things" in text
 
 
+@pytest.mark.requires_typst
 def test_sources_gathered_in_back_matter(odd_build):
     page_map = _map(odd_build[2])
     sources = page_map["sources"]
@@ -175,6 +186,7 @@ def test_sources_gathered_in_back_matter(odd_build):
     assert gathered and all(c["placement"] == "back-matter" for c in gathered)
 
 
+@pytest.mark.requires_typst
 def test_hooks_present_and_empty(odd_build):
     page_map = _map(odd_build[2])
     assert set(page_map["hooks"]) == {"summary-of-contents", "contents", "statutes",
@@ -183,6 +195,7 @@ def test_hooks_present_and_empty(odd_build):
         < page_map["body_start"]
 
 
+@pytest.mark.requires_typst
 def test_verify_per_part_clean(odd_build):
     code, findings, pdf, _ = odd_build
     assert not [f for f in findings if f.severity == "error"]
@@ -194,6 +207,7 @@ def test_verify_per_part_clean(odd_build):
         assert r["findings"] == 0 and r["first_page"] <= r["last_page"]
 
 
+@pytest.mark.requires_typst
 def test_page_map_components_and_locate(odd_build):
     page_map = _map(odd_build[2])
     comps = {c["path"]: c for c in page_map["components"]}
@@ -210,6 +224,7 @@ def test_page_map_components_and_locate(odd_build):
                "Zero sources paragraph")
 
 
+@pytest.mark.requires_typst
 def test_kdp_volume_strips_links_and_reverifies(tmp_path):
     manifest = make_volume(tmp_path, part0_paragraphs=1)
     code, findings, pdf = build_volume(manifest, tmp_path / "out", kdp=True)
@@ -220,6 +235,7 @@ def test_kdp_volume_strips_links_and_reverifies(tmp_path):
         assert not any(v for k, v in doc.metadata.items() if k not in ("format", "encryption"))
 
 
+@pytest.mark.requires_typst
 def test_draft_line_only_in_student_edition(odd_build):
     page_map = _map(odd_build[2])
     with pymupdf.open(odd_build[2]) as doc:
@@ -235,6 +251,7 @@ def test_volume_schema_rejects_missing_parts(tmp_path):
         load_volume(path)
 
 
+@pytest.mark.requires_typst
 def test_template_rules_at_least_0_75pt(odd_build):
     with pymupdf.open(odd_build[2]) as doc:
         widths = [d["width"] for page in doc for d in page.get_drawings()
@@ -242,6 +259,7 @@ def test_template_rules_at_least_0_75pt(odd_build):
     assert widths and min(widths) >= 0.75 - 1e-6
 
 
+@pytest.mark.requires_typst
 def test_cli_build_volume_locate_and_preflight(tmp_path, capsys):
     from casebook.cli import main
     manifest = make_volume(tmp_path, part0_paragraphs=1)
@@ -258,6 +276,7 @@ def test_cli_build_volume_locate_and_preflight(tmp_path, capsys):
     assert "page-count" in capsys.readouterr().out
 
 
+@pytest.mark.requires_typst
 def test_colophon_page_follows_copyright_on_a_recto(tmp_path):
     root = tmp_path / "colophon"
     manifest = make_volume(root, part0_paragraphs=1, colophon=True)
@@ -274,6 +293,7 @@ def test_colophon_page_follows_copyright_on_a_recto(tmp_path):
     assert page_map["page_labels"][4] == "v"
 
 
+@pytest.mark.requires_typst
 def test_imprint_printed_under_isbn(tmp_path):
     import yaml
     manifest = make_volume(tmp_path, part0_paragraphs=1)
@@ -288,6 +308,7 @@ def test_imprint_printed_under_isbn(tmp_path):
     assert copyright.index("000-0-00-000000-0") < copyright.index("Independently published")
 
 
+@pytest.mark.requires_typst
 def test_each_sources_mark_precedes_its_parts_subhead(odd_build):
     """A part's sources text spans several lines; every mark after the
     first still lands at its own part's subhead (Codex D5)."""

@@ -107,6 +107,7 @@ def test_wheel_contains_the_schemas_and_the_fonts_and_their_licence(wheel):
     assert "casebook/fonts/GUST-FONT-LICENSE.txt" in names
 
 
+@pytest.mark.requires_typst
 def test_a_build_runs_from_an_installed_wheel(wheel, tmp_path):
     venv = tmp_path / "venv"
     subprocess.run(

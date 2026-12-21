@@ -131,12 +131,14 @@ def _body(page):
 
 # --- geometry ---------------------------------------------------------------
 
+@pytest.mark.requires_typst
 def test_page_size_504x720(unit_pdf):
     assert len(unit_pdf) >= 4
     for page in unit_pdf:
         assert (round(page.rect.width), round(page.rect.height)) == (W, H)
 
 
+@pytest.mark.requires_typst
 def test_mirrored_margins(unit_pdf):
     for idx, page in enumerate(unit_pdf):
         folio = idx + 1
@@ -156,6 +158,7 @@ def test_mirrored_margins(unit_pdf):
             assert abs(right - (W - 76)) <= 2, (folio, right)
 
 
+@pytest.mark.requires_typst
 def test_opener_has_no_running_head_and_bottom_folio(unit_pdf):
     opener = unit_pdf[0]
     assert _head(opener) == ""
@@ -166,6 +169,7 @@ def test_opener_has_no_running_head_and_bottom_folio(unit_pdf):
     assert "2" not in _foot(unit_pdf[1]).split()
 
 
+@pytest.mark.requires_typst
 def test_running_heads_alternate(unit_pdf):
     assert "Part 4. Nonobviousness" in _head(unit_pdf[1])
     odd_heads = [_head(unit_pdf[i]) for i in range(2, len(unit_pdf), 2)]
@@ -180,6 +184,7 @@ def test_running_heads_alternate(unit_pdf):
 
 # --- type ---------------------------------------------------------------------
 
+@pytest.mark.requires_typst
 def test_fonts_embedded_no_fallback(unit_pdf):
     names = set()
     for page in unit_pdf:
@@ -207,6 +212,7 @@ def _dash_fonts(doc, ch):
     return body, foot
 
 
+@pytest.mark.requires_typst
 def test_greek_and_em_dash_set_in_libertinus(unit_pdf):
     kappa, _ = _dash_fonts(unit_pdf, "\u03ba")
     assert kappa and all("Libertinus" in f for f in kappa)
@@ -215,6 +221,7 @@ def test_greek_and_em_dash_set_in_libertinus(unit_pdf):
     assert body and all("Libertinus" in f for f in body), body
 
 
+@pytest.mark.requires_typst
 def test_em_dash_in_sans_keeps_its_face(unit_pdf):
     # Ruling 12: the draft line is Cabin; its dash stays Cabin
     _, foot = _dash_fonts(unit_pdf, "\u2014")
@@ -222,6 +229,7 @@ def test_em_dash_in_sans_keeps_its_face(unit_pdf):
     assert not any("Libertinus" in f for f in foot)
 
 
+@pytest.mark.requires_typst
 def test_min_font_size_7(unit_pdf):
     for page in unit_pdf:
         for block in page.get_text("dict")["blocks"]:
@@ -231,11 +239,13 @@ def test_min_font_size_7(unit_pdf):
                         assert span["size"] >= 6.95, (span["text"], span["size"])
 
 
+@pytest.mark.requires_typst
 def test_draft_line_on_every_page(unit_pdf):
     for page in unit_pdf:
         assert "Draft · Part 4 — Nonobviousness · v9" in _foot(page)
 
 
+@pytest.mark.requires_typst
 def test_footnote_keeps_court_number(unit_pdf):
     text = "".join(p.get_text() for p in unit_pdf).replace("\u2019", "'")
     flat = " ".join(text.split())
@@ -247,6 +257,7 @@ def test_footnote_keeps_court_number(unit_pdf):
     assert "1. The court's own" not in flat and "1 The court's own" not in flat
 
 
+@pytest.mark.requires_typst
 def test_statute_callout(unit_pdf):
     text = "".join(p.get_text() for p in unit_pdf)
     assert "STATUTE:" in text
@@ -254,6 +265,7 @@ def test_statute_callout(unit_pdf):
     assert "35 U.S.C. § 103 — Conditions for patentability" in flat
 
 
+@pytest.mark.requires_typst
 def test_text_after_block_quote_has_no_indent(unit_pdf):
     for page in unit_pdf:
         for l in _body(page):
@@ -264,6 +276,7 @@ def test_text_after_block_quote_has_no_indent(unit_pdf):
     pytest.fail("continuation line not found")
 
 
+@pytest.mark.requires_typst
 def test_raw_text_uses_book_fonts(unit_pdf):
     for page in unit_pdf:
         for block in page.get_text("dict")["blocks"]:
@@ -277,11 +290,13 @@ def test_raw_text_uses_book_fonts(unit_pdf):
 
 # --- KDP mode -----------------------------------------------------------------
 
+@pytest.mark.requires_typst
 def test_draft_build_has_footnote_links(unit_pdf):
     # Typst links each footnote marker to its entry; KDP mode must remove it
     assert any(page.get_links() for page in unit_pdf)
 
 
+@pytest.mark.requires_typst
 def test_kdp_mode_strips_metadata_and_toc(tmp_path):
     _png(tmp_path / "figures" / "knob.png")
     (tmp_path / "units").mkdir()
@@ -301,10 +316,12 @@ def test_kdp_mode_strips_metadata_and_toc(tmp_path):
     assert sorted(p.name for p in out.parent.iterdir()) == ["p.pdf", "p.typ"]
 
 
+@pytest.mark.requires_typst
 def test_typ_source_written_beside_pdf(unit_pdf):
     assert Path(unit_pdf.name).with_suffix(".typ").is_file()
 
 
+@pytest.mark.requires_typst
 def test_out_dir_outside_content_gets_no_template(unit_pdf):
     # Ruling 11: the template and the compiled source live under the
     # content root, not in the out dir
@@ -312,6 +329,7 @@ def test_out_dir_outside_content_gets_no_template(unit_pdf):
     assert sorted(p.name for p in out_dir.iterdir()) == ["part04.pdf", "part04.typ"]
 
 
+@pytest.mark.requires_typst
 def test_private_build_does_not_write_to_content_root(tmp_path):
     content = tmp_path / "casebook"
     _png(content / "figures" / "knob.png")
@@ -354,6 +372,7 @@ def _figures_md():
     return "\n".join(parts)
 
 
+@pytest.mark.requires_typst
 def test_figure_keeps_credit_on_same_page(tmp_path):
     # width 0.5 of the 358 pt measure = 179 pt; height = 179 * h / w
     for k in range(N_FIGS):
@@ -392,6 +411,7 @@ def _captions_md(n=10):
     return "\n".join(parts)
 
 
+@pytest.mark.requires_typst
 def test_caption_kept_with_first_lines(tmp_path):
     (tmp_path / "units").mkdir()
     out = render_typst_pdf(_captions_md(), tmp_path / "out" / "c.pdf",
@@ -436,6 +456,7 @@ def _pair_md(img_h, lead_sentences):
     return "\n".join(parts)
 
 
+@pytest.mark.requires_typst
 @pytest.mark.parametrize("img_h,lead", [(290, 9), (300, 12), (280, 20), (250, 14), (330, 6), (200, 30)])
 def test_two_large_figures_in_one_paragraph_land_within_a_page(tmp_path, img_h, lead):
     # Two consecutive figures after one paragraph; neither fits in what is
@@ -503,6 +524,7 @@ def _line_after(lines, line):
     return lines[i + 1]
 
 
+@pytest.mark.requires_typst
 def test_claim_hangs_number_and_labels(tmp_path):
     (tmp_path / "units").mkdir()
     out = render_typst_pdf(_claim_md(), tmp_path / "out" / "cl.pdf",
@@ -555,6 +577,7 @@ def _flat_text(page):
     return re.sub(r"\s+", " ", page.get_text())
 
 
+@pytest.mark.requires_typst
 def test_three_large_figures_pack_two_then_one(tmp_path):
     # Three 179 x 300 figures after one paragraph cannot share one page even
     # at 85%; they must pack greedily (two, then one), never one per page.
@@ -581,6 +604,7 @@ def test_three_large_figures_pack_two_then_one(tmp_path):
             assert bbox[3] < H - BOTTOM + 1
 
 
+@pytest.mark.requires_typst
 def test_second_claim_in_span_gets_its_own_preamble(tmp_path):
     md = "\n".join([
         "# Part 4 — Nonobviousness", "", "# 4.1 Claims", "", _filler(610, 2), "",
@@ -623,6 +647,7 @@ def _claim_sweep_md(n_trials, elements):
     return "\n".join(parts)
 
 
+@pytest.mark.requires_typst
 def test_short_claim_never_breaks_and_preamble_keeps_first_element(tmp_path):
     (tmp_path / "units").mkdir()
     n = 12
@@ -654,6 +679,7 @@ def _spans(page):
             for s in l["spans"] if s["text"].strip()]
 
 
+@pytest.mark.requires_typst
 def test_subdivision_heads_styled_by_kind(tmp_path):
     # The book face is a variable font, so bold and small capitals do not
     # show in font names or span sizes. They are read from widths instead:
@@ -716,6 +742,7 @@ def test_subdivision_heads_styled_by_kind(tmp_path):
         assert lines.index(a_line) + 1 < len(lines)
 
 
+@pytest.mark.requires_typst
 def test_same_stem_concurrent_render_has_private_source(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
@@ -755,6 +782,7 @@ def test_same_stem_concurrent_render_has_private_source(tmp_path, monkeypatch):
         assert "VERSION-A" not in doc[0].get_text()
 
 
+@pytest.mark.requires_typst
 def test_claim_continuation_prints_inside_footnote(tmp_path):
     from casebook.verify import verify_pdf
     md = ('The court cited the claim.[1]\n\n[1] The claim recites:\n\n::: claim\n'
@@ -770,6 +798,7 @@ def test_claim_continuation_prints_inside_footnote(tmp_path):
         assert not any('primary mark' in t for p in pages for t in p['body'])
 
 
+@pytest.mark.requires_typst
 def test_figure_title_stays_with_figure(tmp_path):
     """A "Figure N.N" head near the foot of a page moves with its text and
     figure to the next page instead of leaving the figure behind."""

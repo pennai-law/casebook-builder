@@ -74,6 +74,7 @@ def _headings(page):
     return found
 
 
+@pytest.mark.requires_typst
 def test_recto_head_is_the_section_in_force_at_the_top(pdf):
     in_force = None
     mid_page_seen = top_seen = False

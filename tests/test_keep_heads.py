@@ -54,6 +54,7 @@ def _pages(tmp_path, markup):
         return [" ".join(p.get_text().split()) for p in doc]
 
 
+@pytest.mark.requires_typst
 def test_no_heading_left_at_page_foot(tmp_path):
     filler = ("The court considered the record and the arguments of the parties at "
               "length before reaching its conclusion on this point. ")
@@ -69,6 +70,7 @@ def test_no_heading_left_at_page_foot(tmp_path):
                 pytest.fail(f"heading alone at foot of page {k + 1} with n={n}")
 
 
+@pytest.mark.requires_typst
 def test_consecutive_statutory_heads_keep_with_body(tmp_path):
     filler = ("The court considered the record and the arguments of the parties at "
               "length before reaching its conclusion on this point. ")

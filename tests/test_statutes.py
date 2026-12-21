@@ -20,6 +20,7 @@ def built(tmp_path_factory):
     return pdf, json.loads((pdf.parent / "page-map.json").read_text()), run
 
 
+@pytest.mark.requires_typst
 def test_statutes_section_sits_between_sources_and_table_of_cases(built):
     pdf, pm, _ = built
     st = pm["statutes"]
@@ -35,6 +36,7 @@ def test_statutes_section_sits_between_sources_and_table_of_cases(built):
     assert "statutes" not in pm["hooks"]
 
 
+@pytest.mark.requires_typst
 def test_statutes_range_is_verified(built):
     _, _, run = built
     ranges = {r["part"]: r for r in run["verify_ranges"]}
@@ -42,6 +44,7 @@ def test_statutes_range_is_verified(built):
     assert any(i["kind"] == "statutes" for i in run["inputs"])
 
 
+@pytest.mark.requires_typst
 def test_summary_of_contents_lists_statutes(built):
     pdf, pm, _ = built
     folio = pm["page_labels"][pm["statutes"]["first_page"] - 1]
@@ -60,6 +63,7 @@ def _spans(pdf, page, needle):
             for sp in l["spans"] if needle in sp["text"]]
 
 
+@pytest.mark.requires_typst
 def test_appendix_style_no_callout_bold_cite_rule_and_nesting(built):
     pdf, pm, _ = built
     st = pm["statutes"]

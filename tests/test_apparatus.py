@@ -151,6 +151,7 @@ def test_loc_in_level1_heading_moves_after_block(tmp_path):
 
 # --- the fixture volume -------------------------------------------------------------
 
+@pytest.mark.requires_typst
 def test_page_map_records_both_sections(app_build):
     pdf, page_map = app_build
     toc, index, sources = page_map["table_of_cases"], page_map["index"], page_map["sources"]
@@ -170,6 +171,7 @@ def test_page_map_records_both_sections(app_build):
     assert all(r["findings"] == 0 for r in run["verify_ranges"])
 
 
+@pytest.mark.requires_typst
 def test_marker_pages_match_the_text(app_build):
     pdf, page_map = app_build
     toc, index = ledgers()
@@ -189,6 +191,7 @@ def test_marker_pages_match_the_text(app_build):
                 (lid, o["anchor"], page)
 
 
+@pytest.mark.requires_typst
 def test_table_of_cases_order_runs_and_bold(app_build):
     pdf, page_map = app_build
     first = page_map["table_of_cases"]["first_page"]
@@ -218,6 +221,7 @@ def test_table_of_cases_order_runs_and_bold(app_build):
     assert zebra == "In re Zebra Widget, " + ", ".join(pages)
 
 
+@pytest.mark.requires_typst
 def test_index_entries_subentries_and_cross_references(app_build):
     pdf, page_map = app_build
     first = page_map["index"]["first_page"]
@@ -243,6 +247,7 @@ def test_index_entries_subentries_and_cross_references(app_build):
     assert _is_bold(obv_w, plain + toc_plain, at)       # its defined page is bold
 
 
+@pytest.mark.requires_typst
 def test_running_heads_name_the_sections(tmp_path):
     toc, index = ledgers()
     # enough entries to run the table of cases onto a second page
@@ -295,6 +300,7 @@ def test_bad_cross_reference_fails(tmp_path):
     assert any("Nonexistent heading" in e.message for e in errors)
 
 
+@pytest.mark.requires_typst
 def test_allow_unresolved_builds_and_preflight_flags_unplaced(tmp_path):
     toc, index = copy.deepcopy(ledgers())
     toc[3]["occurrences"] = [{"part": "p1", "anchor": "text that is nowhere", "form": "full"}]
@@ -308,6 +314,7 @@ def test_allow_unresolved_builds_and_preflight_flags_unplaced(tmp_path):
     assert any(f.check == "apparatus-unplaced" for f in kdp_preflight(pdf, page_map))
 
 
+@pytest.mark.requires_typst
 def test_ledgers_recorded_as_inputs(app_build):
     pdf, _ = app_build
     run = json.loads((pdf.parent / "run.json").read_text())

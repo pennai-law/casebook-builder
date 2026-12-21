@@ -19,6 +19,7 @@ def _compile(tmp_path, body):
     return out
 
 
+@pytest.mark.requires_typst
 def test_find_typst_version():
     exe = find_typst()
     text = subprocess.run([str(exe), "--version"], capture_output=True,
@@ -38,6 +39,7 @@ def test_font_dir_has_vendored_fonts():
     assert (FONT_DIR / "OFL.txt").is_file()
 
 
+@pytest.mark.requires_typst
 def test_compile_embeds_only_vendored_fonts(tmp_path):
     out = _compile(tmp_path,
                    '#set text(font: "Baskervville", fallback: false)\nHello world')
@@ -49,6 +51,7 @@ def test_compile_embeds_only_vendored_fonts(tmp_path):
     assert any("Baskervville" in f[3] for f in fonts)
 
 
+@pytest.mark.requires_typst
 def test_em_dash_uses_embedded_libertinus(tmp_path):
     out = _compile(tmp_path,
                    '#set text(font: "Libertinus Serif", fallback: false)\na\u2014b')
@@ -56,6 +59,7 @@ def test_em_dash_uses_embedded_libertinus(tmp_path):
     assert any("Libertinus" in n for n in names), names
 
 
+@pytest.mark.requires_typst
 def test_missing_glyph_fails(tmp_path):
     # Baskervville has no kappa (verified with fontTools).
     with pytest.raises(TypstError) as ei:
@@ -65,6 +69,7 @@ def test_missing_glyph_fails(tmp_path):
     assert "\u03ba" in msg or "glyph" in msg
 
 
+@pytest.mark.requires_typst
 def test_bold_is_real_face(tmp_path):
     out = _compile(tmp_path,
                    '#set text(font: "Baskervville", fallback: false)\n*bold*')
@@ -75,9 +80,28 @@ def test_bold_is_real_face(tmp_path):
     assert any("Baskervville" in n for n in names), names
 
 
+@pytest.mark.requires_typst
 def test_compile_returns_typst_warnings(tmp_path):
     src = tmp_path / "doc.typ"
     # an unknown font family is a warning, not an error, in Typst
     src.write_text('#set text(font: "NoSuchFontAnywhere")\nHello.\n', encoding="utf-8")
     warnings = compile_typst(src, tmp_path / "doc.pdf", tmp_path)
     assert warnings and any("NoSuchFontAnywhere" in w or "font" in w for w in warnings)
+
+
+def test_toolchain_missing_skips(monkeypatch):
+    """Without Typst on PATH, toolchain tests skip with one shared reason
+    instead of erroring, so the suite runs on a fresh machine."""
+    import shutil
+
+    import conftest
+
+    real_which = shutil.which
+    monkeypatch.setattr(shutil, "which",
+                        lambda name, *a, **k: None if name == "typst" else real_which(name, *a, **k))
+    assert conftest.typst_skip_reason() == "typst not installed"
+    with pytest.raises(pytest.skip.Exception, match="typst not installed"):
+        conftest.require_typst()
+    monkeypatch.setattr(shutil, "which", real_which)
+    if real_which("typst"):
+        assert conftest.typst_skip_reason() is None
