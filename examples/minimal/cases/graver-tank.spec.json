@@ -1,0 +1,189 @@
+{
+  "id": "graver-tank",
+  "case_name": "Graver Tank & Mfg. Co. v. Linde Air Products Co.",
+  "citation": "339 U.S. 605 (1950)",
+  "status": "draft",
+  "strip_citations": [
+    "parallel",
+    "record",
+    "pins"
+  ],
+  "fixes": {
+    ".\"[2]Graver Mfg.": ".\"[2] Graver Mfg.",
+    "provides in part:\n\n\"Findings": "provides in part: \"Findings",
+    " (R. 287, 669)": "",
+    " (R. 831-832)": "",
+    " (R. 297)": "",
+    " (R. 332)": "",
+    " (R. 969, 971)": "",
+    " (R. 1346)": ""
+  },
+  "source": {
+    "provider": "courtlistener",
+    "retrieved": "2026-12-20",
+    "url": "https://www.courtlistener.com/api/rest/v4/opinions/104802/",
+    "rights": "judicial-opinion"
+  },
+  "blocks": [
+    {
+      "type": "heading",
+      "level": 2,
+      "text": "Graver Tank & Mfg. Co. v. Linde Air Products Co., 339 U.S. 605 (1950)"
+    },
+    {
+      "type": "omit",
+      "start": "339 U.S. 605 (1950)",
+      "end": "Decided May 29, 1950. ON REHEARING.",
+      "notice": "none",
+      "category": "caption-citation"
+    },
+    {
+      "type": "omit",
+      "start": "*606 Thomas v. Koykka",
+      "end": "Loftus E. Becker.",
+      "notice": "none",
+      "category": "counsel-block"
+    },
+    {
+      "type": "keep",
+      "start": "MR. JUSTICE JACKSON delivered the opinio",
+      "end": "and in the opinions of the courts below."
+    },
+    {
+      "type": "keep",
+      "start": "In determining whether an accused device",
+      "end": "rt. And, as we have heretofore observed,"
+    },
+    {
+      "type": "keep",
+      "start": "\"To no type of case",
+      "end": "heard many experts and other witnesses.\"",
+      "role": "quote"
+    },
+    {
+      "type": "keep",
+      "start": "336 U. S. 271, 274-275.\n\nThe trial judge",
+      "end": "ainly they are not clearly erroneous.[2]"
+    },
+    {
+      "type": "keep",
+      "start": "It is difficult to conceive of a case mo",
+      "end": "ior decision on this aspect of the case."
+    },
+    {
+      "type": "keep",
+      "start": "Affirmed.",
+      "end": "Affirmed.",
+      "role": "disposition"
+    },
+    {
+      "type": "omit",
+      "start": "MR. JUSTICE MINTON took no part",
+      "end": "decision of this case.",
+      "notice": "none",
+      "category": "judge-block"
+    },
+    {
+      "type": "keep",
+      "start": "MR. JUSTICE BLACK, with whom MR. JUSTICE",
+      "end": "ss without even discussing that mandate."
+    },
+    {
+      "type": "keep",
+      "start": "R. S. § 4888, as amended, 35 U. S. C. § 3",
+      "end": ". 47, 51, forbids treating a patent claim"
+    },
+    {
+      "type": "keep",
+      "start": "\"like a nose of wax",
+      "end": "plain import of its terms.\"",
+      "role": "quote"
+    },
+    {
+      "type": "keep",
+      "start": "Giving this patentee the benefit of a gr",
+      "end": "e name of the \"doctrine of equivalents.\""
+    },
+    {
+      "type": "keep",
+      "start": "In seeking to justify its emasculation o",
+      "end": "which Congress itself *615 has provided."
+    },
+    {
+      "type": "keep",
+      "start": "35 U. S. C. § 64 authorizes reissue of p",
+      "end": ", accident, or mistake\" of the patentee."
+    },
+    {
+      "type": "omit",
+      "start": "And while the section does not expressly permit",
+      "end": "barred suits for retroactive infringement based on such expansion.",
+      "notice": "ellipsis"
+    },
+    {
+      "type": "keep",
+      "start": "Like the Court's opinion, this congressi",
+      "end": "hat which a patent expressly authorizes."
+    },
+    {
+      "type": "omit",
+      "start": "The plan is just, fair, and reasonable.",
+      "end": "the \"rule\" rather than the \"exception.\"",
+      "notice": "ellipsis"
+    },
+    {
+      "type": "keep",
+      "start": "Whatever the merits of the \"doctrine of e",
+      "end": "ent invalidation of respondent's patent."
+    },
+    {
+      "type": "keep",
+      "start": "Under these circumstances I think petiti",
+      "end": "tive economy that is our professed goal."
+    },
+    {
+      "type": "omit",
+      "start": "The way specific problems are approached",
+      "end": "the initial installment on the cost of that retreat.",
+      "notice": "ellipsis"
+    },
+    {
+      "type": "keep",
+      "start": "MR. JUSTICE DOUGLAS, dissenting.\n\nThe Co",
+      "end": "n an unpatented and unpatentable article."
+    },
+    {
+      "type": "omit",
+      "start": "NOTES",
+      "end": "NOTES",
+      "notice": "none",
+      "category": "source-statement"
+    },
+    {
+      "type": "keep",
+      "start": "[1] L. Hand in Royal Typewriter Co. v. R",
+      "end": "ge of the credibility of the witnesses.\""
+    },
+    {
+      "type": "omit",
+      "start": "[1] For this reason the tidbits",
+      "end": "the specifications themselves.",
+      "notice": "none",
+      "category": "footnote-body"
+    },
+    {
+      "type": "omit",
+      "start": "[2] This Court's approval",
+      "end": "336 U. S. 271, 277.",
+      "notice": "none",
+      "category": "footnote-body"
+    },
+    {
+      "type": "omit",
+      "start": "[3] \"This provision was inserted",
+      "end": "Keystone Bridge Co. v. Phoenix Iron Co., 95 U. S. 274, 278.",
+      "notice": "none",
+      "category": "footnote-body"
+    }
+  ]
+}

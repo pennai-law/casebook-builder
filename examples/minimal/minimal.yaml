@@ -1,0 +1,15 @@
+id: minimal
+title: "Minimal Example — Two Supreme Court Patent Opinions"
+version: "v1"
+components:
+  - kind: apparatus
+    path: intro.md
+    rights: original-authored
+  - kind: case
+    path: cases/milburn.spec.json
+    raw: cases/raw/milburn.md
+    rights: judicial-opinion
+  - kind: case
+    path: cases/graver-tank.spec.json
+    raw: cases/raw/graver-tank.md
+    rights: judicial-opinion

@@ -13,6 +13,9 @@ built from them live in separate content repositories. Worked guides to the
 manifests, specs and workflow live in [`docs/`](docs/README.md); start with
 [How a book gets made](docs/how-a-book-gets-made.md).
 
+A runnable offline example (two Supreme Court opinions, one unit) is in
+[`examples/minimal/`](examples/minimal/README.md).
+
 ## Quickstart
 
 ```bash
