@@ -57,3 +57,27 @@ A case spec takes only the first six (the options that change text). The page op
 `wagner-patent` reproduces *Patent Law & Policy* exactly. `--preset NAME` on `casebook build` or `casebook build-volume` replaces the resolved preset for one run; explicit settings in the manifests still apply. `casebook preflight --trim` checks a PDF set at a trim other than 7 x 10 (the volume build passes its own).
 
 Every option that changes the court's text is read the same way by assembly and by verification, and each removal is recorded in the audit as a declared transform that the verifier checks on its own terms. An option can change what a book prints; it cannot turn verification off.
+
+## The `cover:` block
+
+Optional, in a volume (or unit) manifest; read only by `casebook cover`. Every field may be left out: `title`, `author`, `edition` and `institution` fall back to the manifest's own fields, and `volume` and `subtitle` to the two halves of `volume_label` ("Volume I — Patentability"). `back_text` and `author_bio` are Markdown. `front_art` is an SVG, PDF, PNG or JPEG, relative to the manifest, fitted into the frame between the subtitle and the author's name. `mark: false` (or the manifest's `credit: false`) leaves off the Casebook Builder lockup and spine icon; `credit.icon`, `credit.text` and `credit.url` shape them as they do the copyright-page credit. The schema is `cover.schema.json`.
+
+```yaml
+cover:
+  title: ["Patent Law", "& Policy"]     # a list sets the front cover's line breaks
+  volume: "Volume I"                     # default: from volume_label
+  subtitle: "Patentability"
+  series:
+    label: "Penn Carey Law Course Companion"
+    other_volumes: ["Volume II — Enforcement"]
+  back_text: |
+    Volume I examines the conditions under which an invention qualifies for a patent.
+
+    This book is a companion to the Patent Law & Policy course at Penn Carey Law.
+  author_bio: "R. Polk Wagner is the Michael A. Fitts Professor of Law at the University of Pennsylvania Carey Law School."
+  colors: {background: "#551a29", accent: "#d5b986", text: "#f2ecdb"}  # default background #132b42
+  front_art: {path: "../cover/elevation.svg", caption: "An original elevation"}
+  trim: "7x10"                 # default: editorial.layout.trim
+  spine_text_min_pages: 80     # the default
+  mark: true                   # the default
+```

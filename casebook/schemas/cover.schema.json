@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Casebook cover block",
+  "description": "Optional `cover:` block of a volume or unit manifest, read by `casebook cover` to build a KDP paperback wrap. Every field is optional; title, author, edition and institution fall back to the manifest's own fields, and the volume line falls back to the manifest's volume_label. Paths are relative to the manifest.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "title": {
+      "description": "Book title. A list sets the front cover's line breaks (e.g. ['Patent Law', '& Policy']); the back and spine join the lines with a space.",
+      "oneOf": [
+        {"type": "string", "minLength": 1},
+        {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+      ]
+    },
+    "volume": {"type": "string", "minLength": 1,
+               "description": "Short volume line, e.g. 'Volume I'. Default: the part of the manifest's volume_label before ' — '."},
+    "subtitle": {"type": "string", "minLength": 1,
+                 "description": "Subtitle set large under the volume line, e.g. 'Patentability'. Default: the part of the manifest's volume_label after ' — '."},
+    "author": {"type": "string", "minLength": 1},
+    "author_bio": {"type": "string", "minLength": 1,
+                   "description": "Back-cover author note (Markdown)."},
+    "back_text": {"type": "string", "minLength": 1,
+                  "description": "Back-cover description (Markdown; blank lines separate paragraphs)."},
+    "series": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "label": {"type": "string", "minLength": 1,
+                  "description": "Series line printed in capitals at the top of the front and back, e.g. 'Penn Carey Law Course Companion'."},
+        "other_volumes": {"type": "array", "items": {"type": "string", "minLength": 1},
+                          "description": "Listed on the back under 'Also in this series'."}
+      }
+    },
+    "edition": {"type": "string", "minLength": 1},
+    "institution": {"type": "string", "minLength": 1},
+    "colors": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "background": {"$ref": "#/$defs/color"},
+        "accent": {"$ref": "#/$defs/color"},
+        "text": {"$ref": "#/$defs/color"}
+      }
+    },
+    "front_art": {
+      "description": "Optional front-cover art (SVG, PDF or PNG), fitted into the frame between the subtitle and the author's name. A string is the path.",
+      "oneOf": [
+        {"type": "string", "minLength": 1},
+        {
+          "type": "object",
+          "required": ["path"],
+          "additionalProperties": false,
+          "properties": {
+            "path": {"type": "string", "minLength": 1},
+            "caption": {"type": "string", "minLength": 1}
+          }
+        }
+      ]
+    },
+    "mark": {"type": "boolean",
+             "description": "The Casebook Builder lockup on the back and the icon at the spine foot (default true). The manifest's `credit: false` also turns it off; `credit.icon: false` drops the icon; `credit.text` replaces the first line and `credit.url` the address."},
+    "trim": {"enum": ["7x10", "8x10", "6x9", "8.5x11"],
+             "description": "Trim size. Default: the manifest's resolved editorial layout trim (7x10 unless set)."},
+    "spine_text_min_pages": {"type": "integer", "minimum": 1,
+                             "description": "Page count below which the spine carries no text (default 80: KDP prints spine text only on books with more than 79 pages)."}
+  },
+  "$defs": {
+    "color": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"}
+  }
+}

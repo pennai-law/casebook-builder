@@ -18,8 +18,8 @@ from casebook.typst.render import FigureOutsideRoot
 from casebook.typst.toolchain import TypstError, TypstMissing
 
 COMMANDS = ("fetch", "assemble", "verify", "render", "build", "preview",
-            "build-volume", "preflight", "locate")
-IMPLEMENTED = ("build", "preview", "build-volume", "preflight", "locate")
+            "build-volume", "preflight", "locate", "cover")
+IMPLEMENTED = ("build", "preview", "build-volume", "preflight", "locate", "cover")
 
 # Errors that mean "the operator's input is wrong", as opposed to a bug in
 # the engine. AnchorError belongs here: a spec anchor that no longer matches
@@ -276,6 +276,9 @@ def main(argv: list[str] | None = None) -> int:
         return _run_preflight(opts.args)
     if opts.command == "locate":
         return _run_locate(opts.args)
+    if opts.command == "cover":
+        from casebook.cover_cli import run_cover
+        return run_cover(opts.args, INPUT_ERRORS)
     # An unimplemented command must fail. `casebook verify anything` exiting
     # 0 is the one direction a verification tool can never take: a CI step
     # or a script calling a subcommand this build does not have would read
