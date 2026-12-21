@@ -11,6 +11,7 @@ from casebook import __version__
 from casebook.assemble import AnchorError
 from casebook.build import RENDERERS, UnitError, build_unit, default_out_dir
 from casebook.editorial import PRESETS, TRIMS, EditorialError, resolve
+from casebook.kdp import DEFAULT_PAPER, PAPERS
 from casebook.preview import render_preview
 from casebook.specs import SpecError, load_spec
 from casebook.timing import summarise
@@ -76,7 +77,7 @@ def _add_preset_flag(parser: argparse.ArgumentParser) -> None:
 
 
 def _run_build(args: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="casebook build")
+    parser = argparse.ArgumentParser(prog="casebook build", epilog=KDP_CONTRACT)
     parser.add_argument("unit", type=Path, help="path to the unit manifest (YAML)")
     parser.add_argument(
         "--out", type=Path, default=None,
@@ -90,7 +91,8 @@ def _run_build(args: list[str]) -> int:
     parser.add_argument(
         "--kdp", action="store_true",
         help="KDP interior file: no draft line, metadata, bookmarks or links; "
-             "KDP preflight run",
+             "KDP preflight run (white paper). A failed preflight still exits 0 "
+             "and promotes the PDF; see below",
     )
     _add_preset_flag(parser)
     opts = parser.parse_args(args)
@@ -128,12 +130,25 @@ def _run_build(args: list[str]) -> int:
     return exit_code
 
 
+KDP_CONTRACT = (
+    "Exit status reflects content verification only. With --kdp a failed KDP print "
+    "preflight is reported (findings as warnings, preflight.json, run.json "
+    "preflight_passed: false) but the build still exits 0 and promotes the PDF. "
+    "Before uploading, automation must require preflight_passed: true in the run's "
+    "run.json.")
+
+
 def _print_preflight_status(preflight: Path) -> None:
     """The KDP preflight verdict of a --kdp build, when it ran."""
     if preflight.is_file():
         import json
         passed = json.loads(preflight.read_text())["passed"]
-        print(f"KDP preflight: {'passed' if passed else 'FAILED (see preflight.json)'}")
+        if passed:
+            print("KDP preflight: passed")
+        else:
+            print("KDP preflight: FAILED (see preflight.json). The build still exits 0 and "
+                  "the PDF is promoted because verification is content-only; do not upload "
+                  "it: automation must require preflight_passed: true in run.json")
 
 
 def _print_findings(findings) -> None:
@@ -154,14 +169,15 @@ def _run_build_volume(args: list[str]) -> int:
     """Build one volume PDF from a volume manifest (casebook/volume.py)."""
     from casebook.volume import build_volume, default_volume_out_dir, load_volume
 
-    parser = argparse.ArgumentParser(prog="casebook build-volume")
+    parser = argparse.ArgumentParser(prog="casebook build-volume", epilog=KDP_CONTRACT)
     parser.add_argument("volume", type=Path, help="path to the volume manifest (YAML)")
     parser.add_argument("--out", type=Path, default=None,
                         help="output directory (default: <manifest dir>/build/<volume id>)")
     parser.add_argument("--kdp", action="store_true",
                         help="KDP print interior: no draft line; links, metadata and "
                              "bookmarks stripped and the stripped file reverified; "
-                             "KDP preflight run")
+                             "KDP preflight run (white paper). A failed preflight still "
+                             "exits 0 and promotes the PDF; see below")
     _add_preset_flag(parser)
     opts = parser.parse_args(args)
     run_id = uuid.uuid4().hex
@@ -197,9 +213,11 @@ def _run_preflight(args: list[str]) -> int:
                         help="the volume's page map (default: found beside the PDF)")
     parser.add_argument("--trim", choices=sorted(TRIMS), default=None,
                         help="the trim size the PDF was set at (default: the page map's, else 7x10)")
+    parser.add_argument("--paper", choices=PAPERS, default=DEFAULT_PAPER,
+                        help="the KDP paper, which sets the page-count limit (default: white)")
     opts = parser.parse_args(args)
     try:
-        findings = kdp_preflight(opts.pdf, opts.page_map, trim=opts.trim)
+        findings = kdp_preflight(opts.pdf, opts.page_map, trim=opts.trim, paper=opts.paper)
     except INPUT_ERRORS as exc:
         print(f"preflight failed: {exc}")
         return 1

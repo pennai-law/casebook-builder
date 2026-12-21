@@ -70,7 +70,13 @@ Six subcommands are implemented:
   file: no draft line, metadata, bookmarks or links, then the KDP print
   preflight (`preflight.json` in the run bundle; the command prints
   `KDP preflight: passed` or `FAILED`). Without it the PDF is a review
-  draft.
+  draft. **Exit status reflects content verification only.** A failed KDP
+  preflight is reported (warnings, `preflight.json`, `preflight_passed:
+  false` in the run's `run.json`) but the build still exits 0 and promotes
+  the PDF. Automation must require `preflight_passed: true` in `run.json`
+  before uploading. The same holds for `build-volume --kdp`. Builds
+  preflight for white paper; check a cream-paper interior with `casebook
+  preflight --paper cream`.
 - `casebook preview <spec.json> <raw.md>` writes the human-review preview:
   the raw text with omitted spans struck through and every editorial
   insertion marked, so a reviewer can see at a glance what is source and

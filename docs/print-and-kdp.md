@@ -33,7 +33,9 @@ Put the ISBN and imprint in the volume manifest (`units/volume-N.yaml`), then:
 casebook build-volume units/volume-1.yaml --kdp --out units/build/kdp/volume-1
 ```
 
-The `--kdp` build drops the draft line, strips links and bookmarks, reverifies the stripped file and runs the print preflight: fonts embedded, page size, folio parity and no leftover `TODO-METADATA` markers. Run `casebook preflight <pdf>` to repeat the check by itself.
+The `--kdp` build drops the draft line, strips links and bookmarks, reverifies the stripped file and runs the print preflight: fonts embedded, page size, folio parity, a page count KDP prints at the trim (white paper by default) and no leftover `TODO-METADATA` markers. Run `casebook preflight <pdf>` to repeat the check by itself (`--paper cream` for a cream interior, whose page limit is lower).
+
+**The build's exit status reflects content verification only.** A failed preflight is reported (its findings print as warnings, `preflight.json` records `passed: false`, the run's `run.json` records `preflight_passed: false`, and the command prints `KDP preflight: FAILED`), but `build-volume --kdp` and `build --kdp` still exit 0 and promote the PDF. Do not upload a PDF whose preflight failed. Any automation that uploads must require `preflight_passed: true` in `run.json` first.
 
 Note the page count. **KDP pads an odd-length interior with a blank last page**, so a 433-page PDF prints as 434. Size the cover for the padded count.
 
@@ -60,7 +62,7 @@ casebook cover units/volume-1.yaml --pages 422 --out units/build/kdp/volume-1-co
 casebook cover units/volume-1.yaml --from-pdf units/build/kdp/volume-1/volume-1.pdf
 ```
 
-- `--pages N` or `--from-pdf INTERIOR.pdf` gives the page count. An odd count is padded by one blank page, as KDP pads it, and the command says so. A count outside KDP's paperback range (24 to 828 pages, the range `casebook preflight` enforces) is refused.
+- `--pages N` or `--from-pdf INTERIOR.pdf` gives the page count. An odd count is padded by one blank page, as KDP pads it, and the command says so. A count KDP will not print at the trim and paper is refused, checked after padding. The limits are KDP's black-ink paperback table, shared with `casebook preflight`: 24 pages minimum; at most 828 on white and 776 on cream for 6 × 9, 7 × 10 and 8 × 10; at 8.5 × 11, 590 on white and 550 on cream. `cover --check` reports the same limit as an `interior-pages` error.
 - `--paper white|cream` (default white) sets the spine: pages × 0.002252 in on white, × 0.0025 in on cream.
 - The trim: with `--from-pdf`, the interior's own page size (every page must be one supported trim); otherwise `cover.trim`, else the manifest's `editorial.layout.trim`, else 7 × 10. `--trim` overrides it, but with `--from-pdf` a `--trim` or an explicit `cover.trim` that disagrees with the interior is an error, since the wrap would not fit the book. 7 × 10, 8 × 10, 6 × 9 and 8.5 × 11 are supported.
 - Output (default `<manifest dir>/build/<id>-cover/`): `cover.pdf` (the upload file, metadata stripped), `cover-preview.png` (100 dpi) and `cover-check.json`, written only when the check passes. A cover that fails leaves any earlier passing files untouched and writes the candidate as `cover.failed.pdf`, `cover-preview.failed.png` and `cover-check.failed.json`; the next passing build removes them.

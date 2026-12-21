@@ -10,7 +10,7 @@ import argparse
 from pathlib import Path
 
 from casebook.cover import (
-    SPINE_PER_PAGE_IN, TRIMS_IN, CoverError, build_cover, check_page_range,
+    SPINE_PER_PAGE_IN, TRIMS_IN, CoverError, build_cover,
     page_count_from_pdf, padded_page_count, trim_from_pdf,
 )
 
@@ -57,7 +57,6 @@ def run_cover(args: list[str], input_errors: tuple) -> int:
     try:
         pages = opts.pages if opts.pages is not None else page_count_from_pdf(opts.from_pdf)
         interior_trim = trim_from_pdf(opts.from_pdf) if opts.from_pdf is not None else None
-        check_page_range(pages)
         if opts.check is not None:
             return _check_only(opts, pages, interior_trim)
         if opts.manifest is None:

@@ -180,7 +180,7 @@ def test_minimal_example_cover(tmp_path):
 
 # ---------------------------------------------------- page range (KDP 24-828)
 
-@pytest.mark.parametrize("pages", [8, 23, 829])
+@pytest.mark.parametrize("pages", [8, 22, 829])
 def test_cover_rejects_a_page_count_kdp_cannot_print(tmp_path, pages, capsys):
     with pytest.raises(CoverError, match="outside KDP's paperback range"):
         build_cover(manifest(tmp_path), tmp_path / "out", pages=pages)
@@ -293,3 +293,33 @@ def test_credit_show_url_false_leaves_the_url_off_the_cover(tmp_path):
 def test_cover_mark_prints_the_url_by_default(tmp_path):
     build_cover(manifest(tmp_path), tmp_path / "out", pages=300)
     assert "pennai.law/casebook" in page_text(tmp_path / "out" / "cover.pdf")
+
+
+@pytest.mark.parametrize("trim, paper, ok, bad", [
+    ("7x10", "cream", 776, 777), ("8.5x11", "white", 590, 591), ("8.5x11", "cream", 550, 551),
+])
+def test_cover_build_limit_depends_on_trim_and_paper(tmp_path, trim, paper, ok, bad):
+    with pytest.raises(CoverError, match=f"{trim} on {paper} paper"):
+        build_cover(manifest(tmp_path), tmp_path / "bad", pages=bad, trim=trim, paper=paper)
+    report = build_cover(manifest(tmp_path), tmp_path / "ok", pages=ok, trim=trim, paper=paper)
+    assert report["passed"], report["findings"]
+
+
+def _report_matches_its_file(out, report_name):
+    import hashlib
+    report = json.loads((out / report_name).read_text())
+    named = out / report["file"]
+    assert named.is_file()
+    assert hashlib.sha256(named.read_bytes()).hexdigest() == report["sha256"]
+    return report
+
+
+def test_cover_reports_name_the_file_they_describe(tmp_path):
+    out = tmp_path / "out"
+    build_cover(manifest(tmp_path), out, pages=300)
+    assert _report_matches_its_file(out, "cover-check.json")["file"] == "cover.pdf"
+    with pytest.raises(CoverError):
+        build_cover(_failing(tmp_path), out, pages=300)
+    failed = _report_matches_its_file(out, "cover-check.failed.json")
+    assert failed["file"] == "cover.failed.pdf" and not failed["passed"]
+    _report_matches_its_file(out, "cover-check.json")   # the passing pair is intact

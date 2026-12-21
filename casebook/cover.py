@@ -50,14 +50,19 @@ class CoverError(ValueError):
     manifest, or a failed check)."""
 
 
-def check_page_range(pages: int) -> None:
-    """KDP prints a paperback of PAGES_MIN to PAGES_MAX interior pages (the
-    same range casebook/preflight.py enforces); refuse a cover for any other
-    count rather than check a wrap nobody can print."""
-    from casebook.preflight import PAGES_MAX, PAGES_MIN
-    if not PAGES_MIN <= pages <= PAGES_MAX:
-        raise CoverError(f"{pages} pages is outside KDP's paperback range "
-                         f"({PAGES_MIN}-{PAGES_MAX}); no printable cover exists for it")
+def check_page_range(pages: int, trim: str = DEFAULT_TRIM, paper: str = "white") -> None:
+    """Refuse a cover for a count KDP will not print at this trim and paper
+    (casebook/kdp.py, the limits casebook/preflight.py also uses; the odd
+    count is checked as KDP pads it) rather than check a wrap nobody can
+    print."""
+    from casebook.kdp import page_count_problem
+    if trim not in TRIMS_IN:
+        raise CoverError(f"unknown trim {trim!r}; choose from {', '.join(TRIMS_IN)}")
+    if paper not in SPINE_PER_PAGE_IN:
+        raise CoverError(f"unknown paper {paper!r}; choose white or cream")
+    problem = page_count_problem(pages, trim, paper)
+    if problem:
+        raise CoverError(f"{problem}; no printable cover exists for it")
 
 
 def padded_page_count(pages: int) -> tuple[int, bool]:
@@ -383,9 +388,9 @@ def build_cover(manifest_path: Path, out_dir: Path, *, pages: int, paper: str = 
     from casebook.cover_check import check_cover, write_report
     from casebook.typst.toolchain import compile_typst
 
-    check_page_range(pages)
     content = resolve_cover(manifest_path)
     trim = _resolve_trim(content, trim, interior_trim)
+    check_page_range(pages, trim, paper)
     min_pages = spine_text_min_pages or content["spine_text_min_pages"]
     padded, was_padded = padded_page_count(pages)
     g = cover_geometry(padded, trim=trim, paper=paper, spine_text_min_pages=min_pages)
@@ -421,6 +426,9 @@ def build_cover(manifest_path: Path, out_dir: Path, *, pages: int, paper: str = 
             notes.append(f"trim {trim}, measured from the interior PDF")
         report["notes"] = notes
         report["manifest"] = str(Path(manifest_path).resolve())
+        # The report names the file it describes as it will sit in out_dir:
+        # a failed candidate is promoted as cover.failed.pdf, not cover.pdf.
+        report["file"] = "cover.pdf" if report["passed"] else FAILED_NAMES["cover.pdf"]
         write_report(report, build / "cover-check.json")
         names = (FAILED_NAMES.items() if not report["passed"]
                  else ((n, n) for n in FAILED_NAMES))

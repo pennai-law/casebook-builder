@@ -3,6 +3,8 @@ verify-cover.py, generalised to any trim, paper and page count.
 
 Errors (any one fails the cover):
   page-count       exactly one page
+  interior-pages   the interior page count (padded) is one KDP prints at
+                   this trim and paper (casebook/kdp.py)
   page-size        the media box is the KDP sheet for the page count, trim
                    and paper (within 0.02 pt)
   fonts-embedded   every font on the page is embedded
@@ -67,6 +69,11 @@ def check_cover(pdf: Path, pages: int, trim: str = DEFAULT_TRIM, paper: str = "w
 
     def add(check, severity, message):
         findings.append({"check": check, "severity": severity, "message": message})
+
+    from casebook.kdp import page_count_problem
+    problem = page_count_problem(pages, trim, paper)
+    if problem:
+        add("interior-pages", "error", problem)
 
     measured: dict = {}
     with pymupdf.open(pdf) as doc:

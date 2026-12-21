@@ -330,7 +330,9 @@ def test_cli_kdp_flag(tmp_path, capsys):
     with pymupdf.open(out_dir / "part00.pdf") as doc:
         assert not any(p.get_links() for p in doc)
         assert not any(v for k, v in doc.metadata.items() if k != "format")
-    assert "KDP preflight: FAILED (see preflight.json)" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "KDP preflight: FAILED (see preflight.json)" in printed
+    assert "require preflight_passed: true in run.json" in printed
 
 
 def test_cli_renderer_reportlab_is_rejected(tmp_path, capsys):
@@ -376,3 +378,12 @@ def test_top_level_help_exits_zero(capsys):
 
 def test_top_level_usage_error_exits_two():
     assert main(["--no-such-flag"]) == 2
+
+
+@pytest.mark.parametrize("command", ["build", "build-volume"])
+def test_kdp_contract_is_in_help(command, capsys):
+    with pytest.raises(SystemExit):
+        main([command, "--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert "content verification only" in text
+    assert "preflight_passed: true" in text and "exits 0" in text

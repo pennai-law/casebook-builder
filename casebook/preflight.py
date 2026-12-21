@@ -15,8 +15,10 @@ Checks, each its own `check` name:
   (odd physical) page and even on a left-hand one;
 - image-resolution: every placed image at least 300 dpi at its placed size;
 - stroke-weight: no drawn line thinner than 0.75 pt;
-- page-count: 24 to 828 pages (error), above 550 a warning (the hardcover
-  ceiling);
+- page-count: within KDP's black-ink paperback range for the trim and paper
+  (casebook/kdp.py; 24 to 828 on white at 7 x 10, odd counts checked as KDP
+  pads them; `paper` defaults to white) (error), above 550 a warning (the
+  hardcover ceiling);
 - blank-page: a page with nothing on it is allowed only as a left-hand page
   immediately before a right-hand opener. With a page map (the volume
   build's `page-map.json`, found beside the PDF when not passed) the
@@ -37,13 +39,14 @@ import re
 from pathlib import Path
 
 from casebook.editorial import trim_geometry
+from casebook.kdp import page_count_problem
 from casebook.verify import Finding
 
 DEFAULT_TRIM = "7x10"
 MIN_SIZE = 7.0
 MIN_DPI = 300
 MIN_STROKE = 0.75
-PAGES_MIN, PAGES_MAX, PAGES_HARDCOVER = 24, 828, 550
+PAGES_HARDCOVER = 550
 _ROMAN = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
 
 
@@ -112,14 +115,15 @@ def _body_empty(page, band: float) -> bool:
 
 
 def kdp_preflight(pdf: Path, page_map: dict | Path | None = None,
-                  trim: str | None = None) -> list[Finding]:
+                  trim: str | None = None, paper: str = "white") -> list[Finding]:
     import pymupdf
 
     from casebook.volume import TODO_MARKS
 
     pdf = Path(pdf)
     page_map = _load_map(pdf, page_map)
-    geometry = trim_geometry(trim or (page_map or {}).get("trim") or DEFAULT_TRIM)
+    trim = trim or (page_map or {}).get("trim") or DEFAULT_TRIM
+    geometry = trim_geometry(trim)
     size = (geometry.width, geometry.height)
     band = geometry.top           # the head and foot bands are the top and bottom margins
     findings: list[Finding] = []
@@ -129,8 +133,9 @@ def kdp_preflight(pdf: Path, page_map: dict | Path | None = None,
 
     with pymupdf.open(pdf) as doc:
         n = len(doc)
-        if n < PAGES_MIN or n > PAGES_MAX:
-            add("page-count", f"{n} pages; KDP paperback allows {PAGES_MIN}-{PAGES_MAX}")
+        problem = page_count_problem(n, trim, paper)
+        if problem:
+            add("page-count", problem)
         elif n > PAGES_HARDCOVER:
             add("page-count", f"{n} pages, above the {PAGES_HARDCOVER}-page hardcover ceiling",
                 "warning")
