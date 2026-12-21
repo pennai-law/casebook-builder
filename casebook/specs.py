@@ -8,6 +8,8 @@ from pathlib import Path
 
 import jsonschema
 
+from casebook.editorial import validator_for
+
 SCHEMA_PATH = Path(__file__).parent / "schemas" / "case-spec.schema.json"
 
 
@@ -67,7 +69,7 @@ def _narrow_error(error: jsonschema.exceptions.ValidationError) -> jsonschema.ex
 
 
 def validate_spec(spec: dict) -> None:
-    validator = jsonschema.Draft202012Validator(_schema())
+    validator = validator_for(_schema())
     errors = sorted(validator.iter_errors(spec), key=lambda e: list(e.path))
     if not errors:
         return

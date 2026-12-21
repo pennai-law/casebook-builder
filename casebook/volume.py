@@ -72,6 +72,7 @@ from casebook.build import (
     _atomic_json, _changed_inputs, _complete_run, _engine_identity, _file_hash,
     _parse_unit, _sha256, assemble_components, join_pieces, verify_components,
 )
+from casebook.editorial import validator_for
 from casebook.figures import IMAGE_RE, figure_caption, parse_image_attrs
 from casebook.timing import stage as _stage
 from casebook.typst.render import CREDIT_ICON  # noqa: F401  (re-exported)
@@ -106,7 +107,7 @@ def load_volume(path: Path) -> dict:
 def _parse_volume(source: bytes) -> dict:
     volume = yaml.safe_load(source)
     schema = json.loads(VOLUME_SCHEMA_PATH.read_text())
-    errors = sorted(jsonschema.Draft202012Validator(schema).iter_errors(volume),
+    errors = sorted(validator_for(schema).iter_errors(volume),
                     key=lambda e: list(e.path))
     if errors:
         raise VolumeError("Volume manifest failed validation:\n" + "\n".join(

@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "editorial.schema.json",
+  "title": "Casebook editorial options",
+  "description": "The `editorial:` block of a volume manifest (book level), a unit manifest (part level) or a case spec (case level). Resolution: case overrides part overrides book overrides the preset's defaults. `preset` picks the named bundle the rest adjusts; with none named anywhere the preset is `neutral`. Integrity is not an option: verification, declared cuts, rights and no-fabrication apply under every preset. See docs/editorial-rules.md for each option and its value per preset.",
+  "$defs": {
+    "text_options": {
+      "omission_mark": {
+        "description": "The mark printed where opinion text is cut: '. . .' (spaced periods) or '\u2026' (the single ellipsis character).",
+        "enum": [". . .", "\u2026"]
+      },
+      "deletion_notice": {
+        "description": "Template for the notice printed in place of an omitted separate opinion. Must be bracketed, name the omission ('omitted' or 'deleted') and use {author} and {kind}; {title} is the judge title. Placeholders other than these three are errors.",
+        "type": "string",
+        "minLength": 8,
+        "maxLength": 120,
+        "pattern": "^\\[(?=[^\\]]*\\{author\\})(?=[^\\]]*\\{kind\\})(?=[^\\]]*(?:omitted|deleted))(?:[^\\[\\]{}\\n]|\\{(?:title|author|kind)\\})+\\]$"
+      },
+      "judge_title": {
+        "description": "The title in a deletion notice. 'auto': 'Justice' for a United States Reports, S. Ct. or L. Ed. citation, 'Judge' for a federal court of appeals, district court or claims court citation; any other citation falls back to 'Justice' with a warning (set the case's own judge_title to settle it).",
+        "enum": ["Justice", "Judge", "auto"]
+      },
+      "block_quote_min_words": {
+        "description": "Quotations at least this long should be declared block quotes (role 'quote'); verify warns either way. null keeps the source's own formatting and turns the warning off.",
+        "oneOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]
+      },
+      "citations": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "string_cite_keep_first": {
+            "description": "In a string of three or more consecutive case citations joined by semicolons, keep only the first. A declared, audited transform: verify replays and checks each removal.",
+            "type": "boolean"
+          },
+          "drop_citation_only_footnotes": {
+            "description": "Remove a footnote whose whole text is citations, with its markers. A declared, audited transform: verify replays and checks each removal.",
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "case": {
+      "description": "Case-level options (in a case spec): only options that change a case's text.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "omission_mark": {"$ref": "#/$defs/text_options/omission_mark"},
+        "deletion_notice": {"$ref": "#/$defs/text_options/deletion_notice"},
+        "judge_title": {"$ref": "#/$defs/text_options/judge_title"},
+        "block_quote_min_words": {"$ref": "#/$defs/text_options/block_quote_min_words"},
+        "citations": {"$ref": "#/$defs/text_options/citations"}
+      }
+    },
+    "book": {
+      "description": "Book- and part-level options (volume and unit manifests).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "preset": {"enum": ["neutral", "wagner-patent", "baker-torts"]},
+        "omission_mark": {"$ref": "#/$defs/text_options/omission_mark"},
+        "deletion_notice": {"$ref": "#/$defs/text_options/deletion_notice"},
+        "judge_title": {"$ref": "#/$defs/text_options/judge_title"},
+        "block_quote_min_words": {"$ref": "#/$defs/text_options/block_quote_min_words"},
+        "citations": {"$ref": "#/$defs/text_options/citations"},
+        "notes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "banner": {
+              "description": "The text of a bare Notes head (an authored '### Notes'), printed in capitals. 'Notes on <topic>' heads print as written.",
+              "type": "string", "minLength": 1, "maxLength": 40,
+              "pattern": "^[A-Za-z][A-Za-z ,&'\u2019-]*$"
+            }
+          }
+        },
+        "case_heading": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "style": {
+              "description": "'ruled-sans': name in sans over a full-width rule, citation below. 'centered-bold': name centered in bold serif, citation centered below.",
+              "enum": ["ruled-sans", "centered-bold"]
+            },
+            "court_line": {
+              "description": "Print the court's name under the citation, derived from the citation (United States Reports, the federal circuits, the C.C.P.A., Court of Claims, Federal Claims). A citation the engine cannot place prints no court line.",
+              "type": "boolean"
+            }
+          }
+        },
+        "layout": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "trim": {
+              "description": "Trim size in inches. Margins scale with it from the 7 x 10 design. KDP preflight checks the configured trim.",
+              "enum": ["7x10", "8x10", "8.5x11"]
+            }
+          }
+        }
+      }
+    }
+  }
+}

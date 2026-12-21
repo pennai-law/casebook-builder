@@ -31,6 +31,7 @@ import jsonschema
 import yaml
 
 from casebook.assemble import AssembleResult, assemble
+from casebook.editorial import validator_for
 from casebook.render import render_pdf
 from casebook.figures import IMAGE_RE
 from casebook.specs import validate_spec
@@ -64,7 +65,7 @@ def load_unit(path: Path) -> dict:
 
 def _parse_unit(source: bytes) -> dict:
     unit = yaml.safe_load(source)
-    validator = jsonschema.Draft202012Validator(_unit_schema())
+    validator = validator_for(_unit_schema())
     errors = sorted(validator.iter_errors(unit), key=lambda e: list(e.path))
     if errors:
         lines = [

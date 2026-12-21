@@ -12,6 +12,7 @@
   ],
   "additionalProperties": false,
   "properties": {
+    "editorial": {"description": "Case-level editorial options (book > part > case; this level wins). Only options that change the case's text. See editorial.schema.json.", "$ref": "editorial.schema.json#/$defs/case"},
     "id": {
       "type": "string",
       "pattern": "^[a-z0-9-]+$"

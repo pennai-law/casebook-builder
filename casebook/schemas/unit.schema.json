@@ -5,6 +5,7 @@
   "required": ["id", "title", "version", "components"],
   "additionalProperties": false,
   "properties": {
+    "editorial": {"description": "Part-level editorial options: they override the volume's and are overridden by a case spec's. Building this unit alone, they apply over the preset. See editorial.schema.json.", "$ref": "editorial.schema.json#/$defs/book"},
     "id": {"type": "string", "pattern": "^[a-z0-9-]+$"},
     "title": {"type": "string", "minLength": 1},
     "version": {"type": "string", "minLength": 1},
