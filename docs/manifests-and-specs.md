@@ -60,7 +60,7 @@ Every option that changes the court's text is read the same way by assembly and 
 
 ## The `cover:` block
 
-Optional, in a volume (or unit) manifest; read only by `casebook cover`. Every field may be left out: `title`, `author`, `edition` and `institution` fall back to the manifest's own fields, and `volume` and `subtitle` to the two halves of `volume_label` ("Volume I — Patentability"). `back_text` and `author_bio` are Markdown. `front_art` is an SVG, PDF, PNG or JPEG, relative to the manifest, fitted into the frame between the subtitle and the author's name. `mark: false` (or the manifest's `credit: false`) leaves off the Casebook Builder lockup and spine icon; `credit.icon`, `credit.text` and `credit.url` shape them as they do the copyright-page credit. The schema is `cover.schema.json`.
+Optional, in a volume (or unit) manifest; read only by `casebook cover`. Every field may be left out: `title`, `author`, `edition` and `institution` fall back to the manifest's own fields, and `volume` and `subtitle` to the two halves of `volume_label` ("Volume I — Patentability"). `back_text` and `author_bio` are Markdown. `front_art` is an SVG, PDF, PNG or JPEG, relative to the manifest, fitted into the frame between the subtitle and the author's name. `mark: false` leaves off the Casebook Builder lockup and spine icon. `credit` is a volume-manifest key (the unit schema does not allow it): in a volume manifest, `credit: false` also leaves them off, and `credit.icon`, `credit.text`, `credit.url` and `credit.show_url` shape them as they do the copyright-page credit. For a unit's cover, use `cover.mark: false`. The schema is `cover.schema.json`.
 
 ```yaml
 cover:

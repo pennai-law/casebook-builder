@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0 (first public release)
+## 1.0.0 (first public release)
 
 - Engine: fetch, assemble against a validated extraction spec, verify every excerpt against the source, render with Typst.
 - Editorial options at book, part and case level, with presets `neutral` (default), `wagner-patent` and `baker-torts`.
@@ -9,12 +9,12 @@
 - `casebook cover`: builds and checks a KDP paperback cover wrap.
 - Credit line and colophon lockup, configurable with `credit:`.
 
-## 1.1 (planned)
+## 1.1.0 (planned)
 
 - Currency register: per-source check date and citator status, with a build warning when a check is stale.
 - Openly licensed text reprinted with license checks and required attribution.
 - Hyperlinked digital edition PDF, word-exact to the print edition.
 
-## 2 (planned)
+## 2.0.0 (planned)
 
 - AI-drafted book text with anchored, verified claims and recorded review.

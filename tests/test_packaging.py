@@ -29,8 +29,8 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # With PYTHONPATH pointing at the repo (as README.md instructs, since the
-# package isn't installed), the repo's own open_casebook.egg-info/ makes
-# importlib.metadata.version("open-casebook") resolve to 0.1.0 even though
+# package isn't installed), the repo's own *.egg-info/ makes
+# importlib.metadata.version("casebook-builder") resolve even though
 # nothing is installed in the subprocess's environment. pip then judges the
 # requirement already satisfied and skips the install, so venv/bin/casebook
 # never gets written. Every subprocess this test spawns must run without
@@ -85,7 +85,7 @@ def _build_wheel(dest: Path) -> Path:
          "--no-build-isolation", "--no-cache-dir", "-w", str(dest), str(src)],
         check=True, capture_output=True, text=True, env=CLEAN_ENV,
     )
-    wheels = list(dest.glob("open_casebook-*.whl"))
+    wheels = list(dest.glob("casebook_builder-*.whl"))
     assert len(wheels) == 1, f"expected one wheel, got {wheels}"
     return wheels[0]
 
@@ -184,3 +184,17 @@ def test_project_metadata_for_public_release():
     assert {"name": "Penn Carey Law AI Project"} in meta["authors"]
     assert meta["urls"]["Homepage"] == "https://pennai.law/casebook"
     assert meta["urls"]["Repository"] == "https://github.com/pennai-law/casebook-builder"
+
+
+def test_distribution_name_and_version_match_the_release():
+    import tomllib
+    from casebook import __version__
+    meta = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]
+    assert meta["name"] == "casebook-builder"
+    assert meta["version"] == __version__ == "1.0.0"
+    assert "## 1.0.0" in (REPO_ROOT / "CHANGELOG.md").read_text()
+    assert (REPO_ROOT / "README.md").read_text().startswith("# Casebook Builder")
+    deps = meta["dependencies"]
+    assert not any(d.startswith("reportlab") for d in deps)
+    assert any(d.startswith("referencing") for d in deps)
+    assert "pymupdf>=1.24" in deps

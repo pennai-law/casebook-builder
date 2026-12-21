@@ -164,10 +164,14 @@
     let lines = {
       set par(leading: 0pt, spacing: 0pt)
       set text(size: 8pt, top-edge: "cap-height", bottom-edge: "baseline")
+      // credit.show_url: false leaves the URL off, as on the copyright page
+      let second = if d.mark.name != none and d.mark.url != none [#text(weight: "semibold", d.mark.name) · #d.mark.url]
+        else if d.mark.name != none [#text(weight: "semibold", d.mark.name)]
+        else if d.mark.url != none [#d.mark.url]
+        else { none }
       stack(dir: ttb, spacing: 4.4pt,
         text(d.mark.line),
-        if d.mark.name != none [#text(weight: "semibold", d.mark.name) · #d.mark.url]
-        else [#d.mark.url])
+        ..(if second != none { (second,) } else { () }))
     }
     if d.mark.icon != none {
       grid(columns: (auto, auto), column-gutter: .10in, align: horizon,

@@ -187,6 +187,8 @@ def _mark(manifest: dict, block: dict) -> dict | None:
     url = DEFAULT_MARK_URL
     if "url" in credit:
         url = credit["url"].split("://", 1)[-1].rstrip("/")
+    if credit.get("show_url", True) is False:
+        url = None      # as on the copyright page: the text without the URL
     return {"icon": credit.get("icon", True), "line": line, "name": name, "url": url}
 
 

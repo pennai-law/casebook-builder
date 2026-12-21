@@ -76,10 +76,10 @@ def test_credit_false_removes_the_mark(tmp_path):
 
 
 def test_credit_settings_shape_the_mark(tmp_path):
-    data = dict(VOLUME, credit={"icon": False, "text": "Made with open-casebook",
+    data = dict(VOLUME, credit={"icon": False, "text": "Made with Casebook Builder",
                                 "url": "https://example.org/casebook/"})
     c = resolve_cover(write(tmp_path, data))
-    assert c["mark"] == {"icon": False, "line": "Made with open-casebook",
+    assert c["mark"] == {"icon": False, "line": "Made with Casebook Builder",
                          "name": None, "url": "example.org/casebook"}
 
 

@@ -276,3 +276,20 @@ def test_failed_first_build_writes_no_upload_file(tmp_path):
     assert not (out / "cover-preview.png").exists()
     assert not (out / "cover-check.json").exists()
     assert (out / "cover.failed.pdf").is_file()
+
+
+def test_credit_show_url_false_leaves_the_url_off_the_cover(tmp_path):
+    path = manifest(tmp_path)
+    data = yaml.safe_load(path.read_text())
+    data["credit"] = {"show_url": False}
+    path.write_text(yaml.safe_dump(data, allow_unicode=True))
+    report = build_cover(path, tmp_path / "out", pages=300)
+    assert report["passed"], report["findings"]
+    text = page_text(tmp_path / "out" / "cover.pdf")
+    assert "Casebook Builder" in text
+    assert "pennai.law/casebook" not in text
+
+
+def test_cover_mark_prints_the_url_by_default(tmp_path):
+    build_cover(manifest(tmp_path), tmp_path / "out", pages=300)
+    assert "pennai.law/casebook" in page_text(tmp_path / "out" / "cover.pdf")

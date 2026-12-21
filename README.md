@@ -1,14 +1,19 @@
-# open-casebook
+# Casebook Builder
 
-`casebook` is a Python engine that assembles law school casebooks from
-public-domain judicial opinions. It fetches opinion text from sources such as
-CourtListener and the Harvard Caselaw Access Project, assembles it against a
-JSON-Schema-validated extraction spec, runs verification checks, and renders
-the result to PDF. All book-level configuration (which cases, which
-excerpts, front matter) lives in a content manifest supplied at run time —
-the engine itself has no course- or institution-specific content baked in.
+Casebook Builder (the `casebook` command and Python package) is an engine
+that assembles law school casebooks from public-domain judicial opinions. It
+fetches opinion text from sources such as CourtListener and the Harvard
+Caselaw Access Project, assembles it against a JSON-Schema-validated
+extraction spec, runs verification checks, and renders the result to PDF
+with Typst. Book-level configuration (which cases, which excerpts, front
+matter) lives in a content manifest supplied at run time, and course text
+lives in separate content repositories, not in the engine. The engine does
+ship a few house-style presets (`wagner-patent`, `baker-torts`) and a
+default credit line naming the Penn Carey Law AI Project, which a manifest
+can change or turn off (`credit:`).
 
-This repository is MIT-licensed code; content manifests and the casebooks
+This repository's own code is MIT-licensed; see [License](#license) for the
+third-party components it depends on. Content manifests and the casebooks
 built from them live in separate content repositories. Worked guides to the
 manifests, specs and workflow live in [`docs/`](docs/README.md); start with
 [How a book gets made](docs/how-a-book-gets-made.md).
@@ -24,20 +29,26 @@ A runnable offline example (two Supreme Court opinions, one unit) is in
 
 ## Quickstart
 
+Requirements: Python 3.11 or newer, and [Typst](https://github.com/typst/typst#installation)
+0.15.1 or newer on PATH (`brew install typst` on macOS; release binaries,
+`cargo install`, winget and Linux packages are listed on that page).
+
+From a fresh checkout:
+
 ```bash
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -e .
 casebook --version
-casebook build path/to/manifest.yaml
+typst --version                    # must report 0.15.1 or newer
+casebook build examples/minimal/minimal.yaml --out /tmp/minimal-build
 ```
 
-On a PEP 668 "externally managed" Python (e.g. Homebrew's), `pip install -e .`
-into the system interpreter will refuse to run. Install into a virtualenv
-instead (`python3 -m venv .venv && .venv/bin/pip install -e .`), or, if
-running `python3 -m casebook.cli ...` directly without installing, set
-`PYTHONPATH` to the repo root first — otherwise `casebook` is not importable
-from outside it and every invocation fails with `ModuleNotFoundError`.
+The last command builds the offline example and writes
+`/tmp/minimal-build/minimal.pdf`, its audit and its run record. Commands
+below assume the virtualenv is active (or call `.venv/bin/casebook`).
 
-Two subcommands are implemented:
+Six subcommands are implemented:
 
 - `casebook build <manifest.yaml>` runs a unit end to end — load and
   validate the manifest, assemble each case from its spec and raw text,
@@ -53,23 +64,33 @@ Two subcommands are implemented:
   and convenience copies intact. The timing log remains in the output
   directory. The command prints its findings and exits non-zero if any
   finding is error severity. Typst compiles with a private temporary root
-  and immutable copies of the referenced figure assets.
-  The page-setting back end is Typst by default (the KDP-ready book; needs
-  `typst` 0.15.1 or newer on PATH, `brew install typst`). `--renderer
-  reportlab` selects the legacy ReportLab back end, kept for one release.
-  `--kdp` builds the KDP interior file: no draft line, metadata, bookmarks
-  or links (Typst only). Without it the PDF is a review draft.
+  and immutable copies of the referenced figure assets. Typst is the only
+  page-setting back end (the legacy ReportLab renderer has been removed;
+  `--renderer` accepts only `typst`). `--kdp` builds the KDP interior
+  file: no draft line, metadata, bookmarks or links, then the KDP print
+  preflight (`preflight.json` in the run bundle; the command prints
+  `KDP preflight: passed` or `FAILED`). Without it the PDF is a review
+  draft.
 - `casebook preview <spec.json> <raw.md>` writes the human-review preview:
   the raw text with omitted spans struck through and every editorial
   insertion marked, so a reviewer can see at a glance what is source and
   what is not.
   Pass `--preset NAME` to preview under a book's house style (without it,
   the neutral preset).
+- `casebook build-volume <volume.yaml>` builds a continuous volume (front
+  matter, parts, statutes, table of cases, index); `--kdp` adds print
+  preflight. See [print-and-kdp.md](docs/print-and-kdp.md).
+- `casebook preflight <interior.pdf>` runs the KDP print preflight on a PDF.
+- `casebook locate <page-map.json> <component> <snippet>` prints the page
+  and folio where a snippet of a component starts in a built volume.
+- `casebook cover <manifest.yaml> --pages N` (or `--from-pdf
+  interior.pdf`) builds and checks a KDP paperback cover wrap; `casebook
+  cover --check cover.pdf --pages N` checks an existing one.
 
-`fetch`, `assemble`, `verify` and `render` have no subcommand yet — the
-library functions behind them are implemented and used by `build`, but
-invoking them from the CLI prints to stderr and exits non-zero rather than
-reporting a success it did not perform.
+`fetch`, `assemble`, `verify` and `render` have no subcommand yet — they are
+library-only: the functions behind them are implemented and used by
+`build`, but invoking them from the CLI prints to stderr and exits non-zero
+rather than reporting a success it did not perform.
 
 ## Structural roles
 
@@ -83,7 +104,7 @@ marks (see below).
 | `claim`       | a patent claim reproduced in the opinion                      |
 | `subdivision` | an opinion subdivision line (`I.`, `II.`, `A.`)               |
 | `disposition` | the court's disposition (`AFFIRMED`, `REVERSED`, and the like) |
-| `quote`       | a quotation of 50 or more words, set as a block quote          |
+| `quote`       | a quotation set as a block quote (50 or more words by default) |
 
 ```json
 {"type": "keep", "start": "It is so ordered.", "end": "It is so ordered.", "role": "disposition"}
@@ -112,7 +133,9 @@ mid-line, and blank lines at the edges of a role span are trimmed.
 ### Block quotes (the `quote` role)
 
 Companion rule 27: a quotation of 50 or more words is a block quote, with no
-outer quotation marks; 49 or fewer stays inline in quotation marks. Mark the
+outer quotation marks; 49 or fewer stays inline in quotation marks. Fifty
+words is the neutral preset's threshold: the `block_quote_min_words`
+editorial option changes it, and `null` turns the check off. Mark the
 quotation with `"role": "quote"`. The span may start or end mid-paragraph, the
 normal case for an inline quotation being lifted out, so `verify` does not
 give `quote` the mid-line role-span warning. Assembly removes only the
@@ -132,7 +155,8 @@ marks inside) keeps them. A figure anchored on the lifted closing mark still
 places: the anchor resolves without the mark. `verify` warns
 (`quoted-block-quote`) on a claim fence that still prints wrapped in marks.
 
-`verify` and `verify_unit` also warn, never fail, when:
+`verify` and `verify_unit` also warn, never fail, when (at the default
+threshold of 50 words):
 
 - `long-inline-quote`: an inline quotation of 50 or more words, in kept
   opinion text or apparatus;
@@ -262,6 +286,18 @@ provenance check re-derives the figure's placement independently, the
 assembly audit records each figure, and the content-loss check expects a
 printed caption and credit on the page.
 
-**Accessibility limit.** reportlab cannot write a tagged PDF, so there is no
-structure tree to carry `/Alt`. Alt text lives in the spec, the component
-markdown and the assembled `.md`, not in the PDF itself.
+**Alt text.** The Typst book passes each figure's alt text to Typst's
+`image` element. It also lives in the spec, the component markdown and the
+assembled `.md`, so it can be reviewed without opening the PDF.
+
+## License
+
+Casebook Builder's own code and documentation are released under the MIT
+License ([LICENSE](LICENSE)). The MIT License covers this project's original
+work only. The engine depends on third-party components under their own
+terms; [NOTICE](NOTICE) lists them. In particular, it requires PyMuPDF,
+which Artifex licenses under the GNU AGPL-3.0 or a commercial license.
+Anyone who redistributes the combined application (for example, a bundled
+or hosted build that includes PyMuPDF) must comply with PyMuPDF's license
+terms. The bundled fonts are under the SIL Open Font License; the judicial
+opinions in the example and test fixtures are public domain.

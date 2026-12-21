@@ -1,12 +1,18 @@
 [project]
-name = "open-casebook"
-version = "0.1.0"
+name = "casebook-builder"
+version = "1.0.0"
 description = "Assemble law school casebooks from public-domain judicial opinions"
 readme = "README.md"
 license = {text = "MIT"}
 authors = [{name = "R. Polk Wagner"}, {name = "Penn Carey Law AI Project"}]
 requires-python = ">=3.11"
-dependencies = ["requests", "jsonschema", "pyyaml", "pymupdf"]
+dependencies = [
+    "requests",
+    "jsonschema",
+    "referencing>=0.28",   # imported directly by casebook/editorial.py
+    "pyyaml",
+    "pymupdf>=1.24",       # tested on 1.28.2 and 2.3; AGPL-3.0 or Artifex commercial, see NOTICE
+]
 
 [project.urls]
 Homepage = "https://pennai.law/casebook"

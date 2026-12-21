@@ -1,0 +1,55 @@
+Casebook Builder
+Copyright (c) 2026 R. Polk Wagner and the Penn Carey Law AI Project.
+Original code and documentation released under the MIT License (see LICENSE).
+
+The MIT License covers this project's original work only. This file lists
+third-party components and source material that the repository uses or
+ships, and the terms they come under. It does not claim ownership of any
+of them, or of public-domain material.
+
+----------------------------------------------------------------------
+Runtime dependency: PyMuPDF
+----------------------------------------------------------------------
+
+Casebook Builder requires PyMuPDF (installed from PyPI as a dependency, not
+bundled in this repository). Artifex Software licenses PyMuPDF under the
+GNU Affero General Public License v3.0 (AGPL-3.0) or under an Artifex
+commercial license. Anyone who redistributes the combined application, for
+example a bundled, packaged or network-hosted build that includes PyMuPDF,
+must comply with PyMuPDF's license terms (or hold a commercial license).
+See https://pymupdf.readthedocs.io/en/latest/about.html and
+https://artifex.com/licensing.
+
+The other runtime dependencies (requests, jsonschema, referencing, PyYAML)
+and the Typst compiler (an external program, not bundled) are distributed
+under their own licenses by their authors.
+
+----------------------------------------------------------------------
+Bundled fonts (casebook/fonts/)
+----------------------------------------------------------------------
+
+Baskervville, Cabin and Source Sans 3 are licensed under the
+SIL Open Font License, Version 1.1. The per-font copyright notices and the full license
+text are in casebook/fonts/OFL.txt.
+
+Earlier development versions also shipped TeX Gyre Termes (GUST Font
+License) for a legacy ReportLab renderer. That renderer and those fonts
+have been removed and are not part of this release.
+
+----------------------------------------------------------------------
+Judicial opinions: example and test fixtures
+----------------------------------------------------------------------
+
+The opinions in examples/minimal/cases/raw/ are U.S. Supreme Court opinions,
+fetched from CourtListener (Free Law Project); each spec records its source
+URL and retrieval date. Judicial opinions are not subject to copyright.
+Free Law Project describes its case data as free of known copyright
+restrictions (https://free.law/).
+
+tests/fixtures/cap_graham.json is recorded API response data from the
+Harvard Law School Library Caselaw Access Project (CAP), which releases its
+data under CC0 and asks that users attribute it (https://case.law/terms/).
+Source: Caselaw Access Project, Harvard Law School Library.
+
+tests/fixtures/cl_graham.json is a recorded CourtListener API search
+response (Free Law Project, https://www.courtlistener.com/).

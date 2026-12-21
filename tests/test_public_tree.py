@@ -35,3 +35,12 @@ def test_rights_guidance_does_not_call_every_patent_public_domain():
     assert "in their entirety" not in desc
     assert "mask-work" in desc and "copyright" in desc
     assert "records the actual rights basis" in desc
+
+
+def test_notice_discloses_third_party_terms():
+    notice = (REPO_ROOT / "NOTICE").read_text()
+    for needle in ("PyMuPDF", "AGPL-3.0", "commercial", "SIL Open Font License",
+                   "Caselaw Access Project", "CC0", "CourtListener", "Free Law Project"):
+        assert needle in notice, needle
+    readme = (REPO_ROOT / "README.md").read_text()
+    assert "AGPL-3.0" in readme and "NOTICE" in readme
