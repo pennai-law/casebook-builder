@@ -909,16 +909,17 @@
 
 // Pages for `ids`, with the pages of `bold` ids in bold (a principal
 // case's opening page; where an index term is defined). A bold page
-// always starts its own run, so it is never hidden inside one. With
-// `places` (cb-loc-places), each printed page number links to its page.
-#let cb-pages(ids, folios, bold: (), places: (:)) = {
-  let dest = (:)
-  for i in ids {
-    if i in places and i in folios and str(folios.at(i)) not in dest {
-      dest.insert(str(folios.at(i)), places.at(i))
-    }
-  }
-  let num(p, body) = maybe-link(dest.at(str(p), default: none), body)
+// always starts its own run, so it is never hidden inside one.
+//
+// With links on, each printed page number links to its page (`places`,
+// from cb-loc-places), and `tail` (what follows the last number, e.g.
+// ". " before "See") is set inside the last link. A link reaches from its
+// number to the next number, punctuation and space included: a link that
+// ended between a number and the comma after it would change how the line
+// breaks (the comma no longer hangs), and the digital edition must break
+// every line where the print edition does. Links off, the print text,
+// built exactly as before.
+#let cb-pages(ids, folios, bold: (), places: (:), tail: none) = {
   let pages = ids.filter(i => i in folios).map(i => folios.at(i)).dedup().sorted()
   let ital = bold.filter(i => i in folios).map(i => folios.at(i))
   let runs = ()
@@ -929,10 +930,29 @@
     } else { runs.push((p, p)) }
   }
   if runs.len() == 0 { return none }
-  runs.map(((a, b)) => {
-    let first = num(a, if a in ital { strong(str(a)) } else { str(a) })
-    if a == b { first } else { first + "\u{2013}" + num(b, str(b)) }
-  }).join(", ")
+  if not links-on {
+    return runs.map(((a, b)) => {
+      let first = if a in ital { strong(str(a)) } else { str(a) }
+      if a == b { first } else { first + "\u{2013}" + str(b) }
+    }).join(", ")
+  }
+  let dest = (:)
+  for i in ids {
+    if i in places and i in folios and str(folios.at(i)) not in dest {
+      dest.insert(str(folios.at(i)), places.at(i))
+    }
+  }
+  let num(p, body) = maybe-link(dest.at(str(p), default: none), body)
+  let items = ()
+  for (k, (a, b)) in runs.enumerate() {
+    let after = if k == runs.len() - 1 { if tail == none { [] } else { tail } } else { [, ] }
+    let first = if a in ital { strong(str(a)) } else { str(a) }
+    if a == b { items.push(num(a, first + after)) } else {
+      items.push(num(a, first + "\u{2013}"))
+      items.push(num(b, str(b) + after))
+    }
+  }
+  items.join()
 }
 
 #let apparatus-letter(letter) = block(above: 9pt, below: 5pt, sticky: true, breakable: false,
@@ -984,17 +1004,22 @@
         letter = e.letter
         apparatus-letter(letter)
       }
-      let pages = cb-pages(e.ids, folios, bold: e.defined, places: places)
-      let line = e.heading
-      if pages != none { line = line + [, ] + pages }
-      if e.see.len() > 0 {
-        line = line + [. ] + emph[See] + [ ] + e.see.join([; ])
-      }
       // Chicago 16.20: without subentries "See also" follows the pages;
       // with them it closes the entry as its last subentry line.
       let trailing = e.subs.len() > 0 and e.see-also.len() > 0
+      // with links on, the ". " after the pages goes inside the last link
+      let follows = e.see.len() > 0 or (e.see-also.len() > 0 and not trailing)
+      let pages = cb-pages(e.ids, folios, bold: e.defined, places: places,
+                           tail: if links-on and follows { [. ] } else { none })
+      let dot = if links-on and follows and pages != none { [] } else { [. ] }
+      let line = e.heading
+      if pages != none { line = line + [, ] + pages }
+      if e.see.len() > 0 {
+        line = line + dot + emph[See] + [ ] + e.see.join([; ])
+        dot = [. ]
+      }
       if e.see-also.len() > 0 and not trailing {
-        line = line + [. ] + emph[See also] + [ ] + e.see-also.join([; ])
+        line = line + dot + emph[See also] + [ ] + e.see-also.join([; ])
       }
       block(above: 0pt, below: 0pt, sticky: e.subs.len() > 0,
             par(hanging-indent: 2em, line))

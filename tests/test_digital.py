@@ -2,6 +2,7 @@
 print interior's pages and text with live links, a PDF outline and document
 metadata, checked page by page against the print interior."""
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -109,13 +110,16 @@ def test_table_of_cases_and_index_pages_link_to_the_pages_they_name(digital):
     pdf, _run, page_map = digital
     toc_links = _goto_links(pdf, page_map["table_of_cases"]["first_page"])
     assert toc_links
-    for folio, target in toc_links:
-        assert folio == page_map["page_labels"][target - 1]
+    for text, target in toc_links:
+        # a link runs from its number to the next (", " and "–" included)
+        assert re.search(r"\d+", text).group() == page_map["page_labels"][target - 1]
     zebra = [p for p in range(1, page_map["pages"] + 1) if "Zebra Widget" in _text(pdf, p)]
     assert any(target in zebra for _f, target in toc_links)
     index_links = _goto_links(pdf, page_map["index"]["first_page"])
     assert index_links
-    prior_art = [t for f, t in index_links if f.startswith(page_map["page_labels"][t - 1])]
+    prior_art = [t for f, t in index_links
+                 if re.search(r"\d+", f).group() == page_map["page_labels"][t - 1]]
+    assert len(prior_art) == len(index_links)
     assert prior_art
     assert any("Filler 0.1" in _text(pdf, t) for t in prior_art)
 

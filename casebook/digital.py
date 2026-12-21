@@ -47,7 +47,8 @@ def case_urls(markdown: str, components: list[tuple[dict, int | None]], all_star
     part in order; `all_starts` the first lines of all of them (to bound
     the caption search); `read_meta(component)` returns the parsed
     `<raw>.meta.json` or None. Returns the map and a list of problems (a
-    case with no meta, no URL or no caption)."""
+    captioned case with no meta file or no URL). A case component with no
+    caption of its own (a dissent set as its own component) is skipped."""
     problems: list[str] = []
     starts_sorted = sorted(s for s in all_starts if s is not None)
     lines = markdown.split("\n")
@@ -62,8 +63,8 @@ def case_urls(markdown: str, components: list[tuple[dict, int | None]], all_star
         meta = read_meta(component)
         url = meta.get("url") if isinstance(meta, dict) else None
         if caption is None:
-            problems.append(f"{component['path']}: no case caption found to link")
-        elif not url:
+            continue  # a component without its own caption (e.g. a separate dissent)
+        if not url:
             problems.append(f"{component['path']}: no source URL "
                             f"({meta_path_for(component['raw']).as_posix()} "
                             f"{'has no url' if meta is not None else 'is missing'})")
