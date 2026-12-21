@@ -111,6 +111,12 @@ def test_wheel_contains_the_schemas_and_the_fonts_and_their_licence(wheel):
     # the legacy ReportLab renderer and its TeX Gyre fonts are gone
     assert not any("texgyre" in n or "GUST" in n for n in names)
     assert "casebook/render.py" not in names
+    # PEP 639: LICENSE and NOTICE travel in the wheel's dist-info
+    assert any(n.endswith(".dist-info/licenses/LICENSE") for n in names)
+    assert any(n.endswith(".dist-info/licenses/NOTICE") for n in names)
+    meta = next(zipfile.ZipFile(wheel).read(n).decode() for n in names
+                if n.endswith(".dist-info/METADATA"))
+    assert "License-Expression: MIT" in meta
 
 
 @pytest.mark.requires_typst
@@ -180,7 +186,8 @@ def test_project_metadata_for_public_release():
     import tomllib
     meta = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]
     assert meta["readme"] == "README.md"
-    assert meta["license"] == {"text": "MIT"}
+    assert meta["license"] == "MIT"
+    assert meta["license-files"] == ["LICENSE", "NOTICE"]
     assert {"name": "Penn Carey Law AI Project"} in meta["authors"]
     assert meta["urls"]["Homepage"] == "https://pennai.law/casebook"
     assert meta["urls"]["Repository"] == "https://github.com/pennai-law/casebook-builder"
@@ -197,4 +204,6 @@ def test_distribution_name_and_version_match_the_release():
     deps = meta["dependencies"]
     assert not any(d.startswith("reportlab") for d in deps)
     assert any(d.startswith("referencing") for d in deps)
-    assert "pymupdf>=1.24" in deps
+    assert "pymupdf>=1.24.3" in deps
+    build = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["build-system"]
+    assert build["requires"] == ["setuptools>=77"]

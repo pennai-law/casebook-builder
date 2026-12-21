@@ -5,7 +5,7 @@
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install --upgrade pip
-.venv/bin/pip install setuptools wheel   # tests/test_packaging.py builds a wheel with --no-build-isolation
+.venv/bin/pip install 'setuptools>=77' wheel   # tests/test_packaging.py builds a wheel with --no-build-isolation
 .venv/bin/pip install -e . pytest
 .venv/bin/pytest -q
 ```

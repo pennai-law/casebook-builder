@@ -3,7 +3,8 @@ name = "casebook-builder"
 version = "1.0.0"
 description = "Assemble law school casebooks from public-domain judicial opinions"
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE", "NOTICE"]
 authors = [{name = "R. Polk Wagner"}, {name = "Penn Carey Law AI Project"}]
 requires-python = ">=3.11"
 dependencies = [
@@ -11,7 +12,7 @@ dependencies = [
     "jsonschema",
     "referencing>=0.28",   # imported directly by casebook/editorial.py
     "pyyaml",
-    "pymupdf>=1.24",       # tested on 1.28.2 and 2.3; AGPL-3.0 or Artifex commercial, see NOTICE
+    "pymupdf>=1.24.3",     # first release with the `pymupdf` import name; tested on 1.28.2 and 2.3; AGPL-3.0 or Artifex commercial, see NOTICE
 ]
 
 [project.urls]
@@ -33,5 +34,5 @@ casebook = ["schemas/*.json", "fonts/*", "assets/*"]
 "casebook.typst" = ["book.typ", "cover.typ"]
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]   # PEP 639 license / license-files
 build-backend = "setuptools.build_meta"
